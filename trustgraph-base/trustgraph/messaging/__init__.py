@@ -37,6 +37,17 @@ from .translators.sparql_query import SparqlQueryRequestTranslator, SparqlQueryR
 from .translators.ontology import OntologyRequestTranslator, OntologyResponseTranslator
 from .translators.nl_sparql import QuestionToSparqlRequestTranslator, QuestionToSparqlResponseTranslator
 from .translators.sparql_nl_query import SparqlNLQueryRequestTranslator, SparqlNLQueryResponseTranslator
+from .translators.concept_extraction import ConceptExtractionRequestTranslator, ConceptExtractionResponseTranslator
+from .translators.knowledge_retrieval import KnowledgeRetrievalRequestTranslator, KnowledgeRetrievalResponseTranslator
+from .translators.planner import PlannerRequestTranslator, PlannerResponseTranslator
+from .translators.verification import VerificationRequestTranslator, VerificationResponseTranslator
+from .translators.policy_engine import PolicyEngineRequestTranslator, PolicyEngineResponseTranslator
+from .translators.action import ActionRequestTranslator, ActionResponseTranslator
+from .translators.orchestrator import OrchestratorRequestTranslator, OrchestratorResponseTranslator
+from .translators.document_decoder import DocumentDecoderRequestTranslator, DocumentDecoderResponseTranslator
+from .translators.chunker import ChunkerRequestTranslator, ChunkerResponseTranslator
+from .translators.extraction import ExtractionRequestTranslator, ExtractionResponseTranslator
+from .translators.query_formulation import QueryFormulationRequestTranslator, QueryFormulationResponseTranslator
 
 # Register all service translators
 TranslatorRegistry.register_service(
@@ -217,6 +228,72 @@ TranslatorRegistry.register_service(
     "sparql-nl-query",
     SparqlNLQueryRequestTranslator(),
     SparqlNLQueryResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "concept-extraction",
+    ConceptExtractionRequestTranslator(),
+    ConceptExtractionResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "knowledge-retrieval",
+    KnowledgeRetrievalRequestTranslator(),
+    KnowledgeRetrievalResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "planner",
+    PlannerRequestTranslator(),
+    PlannerResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "verification",
+    VerificationRequestTranslator(),
+    VerificationResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "policy",
+    PolicyEngineRequestTranslator(),
+    PolicyEngineResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "action",
+    ActionRequestTranslator(),
+    ActionResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "document-decode",
+    DocumentDecoderRequestTranslator(),
+    DocumentDecoderResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "chunker",
+    ChunkerRequestTranslator(),
+    ChunkerResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "extraction",
+    ExtractionRequestTranslator(),
+    ExtractionResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "orchestrator",
+    OrchestratorRequestTranslator(),
+    OrchestratorResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "query-formulation",
+    QueryFormulationRequestTranslator(),
+    QueryFormulationResponseTranslator()
 )
 
 # Register single-direction translators for document loading

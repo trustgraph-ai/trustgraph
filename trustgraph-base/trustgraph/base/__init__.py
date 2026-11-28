@@ -9,7 +9,7 @@ from . flow_processor import FlowProcessor
 from . consumer_spec import ConsumerSpec
 from . parameter_spec import ParameterSpec
 from . producer_spec import ProducerSpec
-from . request_response_spec import RequestResponseSpec
+from . request_response_spec import RequestResponseSpec, ServiceNotConfiguredError
 from . llm_service import LlmService, LlmResult, LlmChunk
 from . librarian_spec import LibrarianSpec
 from . chunking_service import ChunkingService
@@ -55,4 +55,29 @@ from . receiver_pool import ReceiverPool, ConsumerRegistration
 from . sender_pool import SenderPool, ProducerHandle
 from . request_response_client import RequestResponseClient
 from . async_librarian_client import AsyncLibrarianClient
+from . concept_extraction_service import ConceptExtractionService
+from . concept_extraction_client import ConceptExtractionClientSpec
+from . knowledge_retrieval_service import KnowledgeRetrievalService
+from . knowledge_retrieval_client import KnowledgeRetrievalClientSpec
+from . planner_service import PlannerService
+from . query_formulation_service import QueryFormulationService
+from . query_formulation_client import QueryFormulationClientSpec
+from . verification_service import VerificationService
+from . policy_engine_service import PolicyEngineService
+from . action_service import ActionService
+from . document_rag_client import DocumentRagClientSpec
+from . document_decoder_client import DocumentDecoderClientSpec
+from . document_decoder_base import DocumentDecoderBase
+from . chunker_client import ChunkerClientSpec
+from . extraction_client import ExtractionClientSpec
+from . extraction_service import ExtractionServiceBase
+from . cloze_client import ClozeClientSpec
+from . decision_scoring_client import DecisionScoringClientSpec
+from . field_extraction_client import FieldExtractionClientSpec
+from . remote_action_service import RemoteActionService
+from . remote_action_client import RemoteActionClient
+from . planner_client import PlannerClientSpec
+from . policy_engine_client import PolicyEngineClientSpec
+from . action_client import ActionClientSpec
+from . verification_client import VerificationClientSpec
 

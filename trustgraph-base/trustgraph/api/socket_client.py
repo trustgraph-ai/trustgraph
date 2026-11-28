@@ -1009,6 +1009,8 @@ class SocketFlowInstance:
         request.update(kwargs)
 
         result = self.client._send_request_sync("triples", self.flow_id, request, False)
+        if request.get("operation"):
+            return result
         if isinstance(result, dict) and "response" in result:
             return result["response"]
         return result
@@ -1228,3 +1230,141 @@ class SocketFlowInstance:
         request.update(kwargs)
 
         return self.client._send_request_sync("sparql-nl-query", self.flow_id, request, False)
+
+    def document_decode(self, document_id: str, mode: str = "page"):
+        """Decode a document from the librarian into sections.
+
+        Streams section responses. Returns a list of section dicts,
+        each with document_id, page, and section_type.
+        """
+        request = {
+            "document_id": document_id,
+            "mode": mode,
+        }
+
+        sections = []
+        for resp in self.client._send_request_sync(
+            "document-decode", self.flow_id, request,
+            streaming_raw=True,
+        ):
+            if resp.get("end_of_stream"):
+                break
+            if resp.get("error"):
+                err = resp["error"]
+                raise RuntimeError(
+                    f"{err.get('type', 'error')}: {err.get('message', '')}"
+                )
+            if resp.get("document_id"):
+                sections.append({
+                    "document_id": resp["document_id"],
+                    "page": resp.get("page", 0),
+                    "section_type": resp.get("section_type", "text"),
+                })
+
+        return sections
+
+    def chunk(self, document_id: str, chunk_size: int = 0,
+              chunk_overlap: int = 0):
+        """Chunk a document from the librarian.
+
+        Streams chunk responses. Returns a list of chunk dicts,
+        each with document_id, index, char_offset, and char_length.
+        """
+        request = {
+            "document_id": document_id,
+            "chunk_size": chunk_size,
+            "chunk_overlap": chunk_overlap,
+        }
+
+        chunks = []
+        for resp in self.client._send_request_sync(
+            "chunker", self.flow_id, request,
+            streaming_raw=True,
+        ):
+            if resp.get("end_of_stream"):
+                break
+            if resp.get("error"):
+                err = resp["error"]
+                raise RuntimeError(
+                    f"{err.get('type', 'error')}: {err.get('message', '')}"
+                )
+            if resp.get("document_id"):
+                chunks.append({
+                    "document_id": resp["document_id"],
+                    "index": resp.get("index", 0),
+                    "char_offset": resp.get("char_offset", 0),
+                    "char_length": resp.get("char_length", 0),
+                })
+
+        return chunks
+
+    def extract(self, kind: str, text: str, document_id: str = ""):
+        """Run extraction (definitions, relationships, or ontology).
+
+        Streams extraction responses. Returns a dict with triples,
+        entity_contexts, and provenance_triples lists.
+        """
+        request = {
+            "text": text,
+            "document_id": document_id,
+        }
+
+        result = {
+            "triples": [],
+            "entity_contexts": [],
+            "provenance_triples": [],
+        }
+
+        for resp in self.client._send_request_sync(
+            f"extract-{kind}", self.flow_id, request,
+            streaming_raw=True,
+        ):
+            if resp.get("error"):
+                err = resp["error"]
+                raise RuntimeError(
+                    f"{err.get('type', 'error')}: {err.get('message', '')}"
+                )
+            resp_kind = resp.get("kind", "")
+            if resp_kind == "triples":
+                result["triples"].extend(resp.get("triples", []))
+            elif resp_kind == "entity-contexts":
+                result["entity_contexts"].extend(
+                    resp.get("entity_contexts", [])
+                )
+            elif resp_kind == "provenance":
+                result["provenance_triples"].extend(
+                    resp.get("triples", [])
+                )
+            if resp.get("end_of_stream"):
+                break
+
+        return result
+
+    def orchestrator(
+        self,
+        goal: str,
+        run_id: str = "",
+        **kwargs: Any
+    ) -> Dict[str, Any]:
+        """Execute an orchestrated plan for a goal.
+
+        Returns a dict with run-id, plan-id, and artifacts.
+        """
+        request: Dict[str, Any] = {
+            "goal": goal,
+        }
+        if run_id:
+            request["run-id"] = run_id
+        request.update(kwargs)
+
+        result = self.client._send_request_sync(
+            "orchestrator", self.flow_id, request,
+        )
+
+        if isinstance(result, dict) and result.get("error"):
+            err = result["error"]
+            raise RuntimeError(
+                f"{err.get('type', 'error')}: {err.get('message', '')}"
+            )
+
+        return result

@@ -45,6 +45,17 @@ from . nl_sparql import NlSparqlRequestor
 from . sparql_nl_query import SparqlNLQueryRequestor
 from . decision_scoring import DecisionScoringRequestor
 from . field_extraction import FieldExtractionRequestor
+from . concept_extraction import ConceptExtractionRequestor
+from . knowledge_retrieval import KnowledgeRetrievalRequestor
+from . planner import PlannerRequestor
+from . verification import VerificationRequestor
+from . policy_engine import PolicyEngineRequestor
+from . action import ActionRequestor
+from . document_decode import DocumentDecodeRequestor
+from . chunker import ChunkerRequestor
+from . extraction import ExtractionRequestor
+from . orchestrator import OrchestratorRequestor
+from . query_formulation import QueryFormulationRequestor
 from . passthrough import PassthroughRequestor
 from . text_load import TextLoad
 from . document_load import DocumentLoad
@@ -91,6 +102,19 @@ request_response_dispatchers = {
     "ontology": OntologyRequestor,
     "nl-sparql": NlSparqlRequestor,
     "sparql-nl-query": SparqlNLQueryRequestor,
+    "concept-extraction": ConceptExtractionRequestor,
+    "knowledge-retrieval": KnowledgeRetrievalRequestor,
+    "planner": PlannerRequestor,
+    "verification": VerificationRequestor,
+    "policy": PolicyEngineRequestor,
+    "action": ActionRequestor,
+    "document-decode": DocumentDecodeRequestor,
+    "chunker": ChunkerRequestor,
+    "extract-definitions": ExtractionRequestor,
+    "extract-relationships": ExtractionRequestor,
+    "extract-ontology": ExtractionRequestor,
+    "orchestrator": OrchestratorRequestor,
+    "query-formulation": QueryFormulationRequestor,
 }
 
 system_dispatchers = {

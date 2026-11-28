@@ -49,7 +49,7 @@ class TriplesClient:
     async def query_gen(self, s=None, p=None, o=None, limit=20,
                         collection="default",
                         batch_size=20, timeout=30, g=None,
-                        user_context=None):
+                        version=None, user_context=None):
         """Async generator yielding Triple objects as batches arrive."""
         queue = asyncio.Queue()
         done = False
@@ -59,7 +59,7 @@ class TriplesClient:
                 raise RuntimeError(resp.error.message)
 
             batch = [
-                Triple(v.s, v.p, v.o)
+                Triple(v.s, v.p, v.o, v.g)
                 for v in resp.triples
             ]
             await queue.put(batch)
@@ -80,6 +80,7 @@ class TriplesClient:
                 streaming=True,
                 batch_size=batch_size,
                 g=g,
+                version=version or "",
                 user_context=user_context,
             ),
             timeout=timeout,
@@ -128,6 +129,29 @@ class TriplesClient:
         ]
 
         return triples
+
+    async def query_terms(self, s=None, p=None, o=None, limit=20,
+                    collection="default",
+                    timeout=30, g=None,
+                    user_context=None):
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                s = from_value(s),
+                p = from_value(p),
+                o = from_value(o),
+                limit = limit,
+                collection = collection,
+                g = g,
+                user_context = user_context,
+            ),
+            timeout=timeout
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+        return resp.triples
 
     async def query_stream(self, s=None, p=None, o=None, limit=20,
                            collection="default",
@@ -187,9 +211,214 @@ class TriplesClient:
         if not batch_callback:
             return all_triples
 
+    async def version_bump(self, collection, named_graph, description="",
+                           timeout=30):
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="version-bump",
+                collection=collection,
+                named_graph=named_graph,
+                description=description,
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+        return resp.version
+
+    async def version_map(self, collection, timeout=30):
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="version-map",
+                collection=collection,
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+        return resp.version_map
+
+    async def version_list(self, collection, named_graph, timeout=30):
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="version-list",
+                collection=collection,
+                named_graph=named_graph,
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+        return resp.version_log
+
+    async def version_label(self, collection, named_graph, version, name,
+                            timeout=30):
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="version-label",
+                collection=collection,
+                named_graph=named_graph,
+                version=version,
+                name=name,
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+    async def version_describe(self, collection, named_graph, version,
+                               description, timeout=30):
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="version-describe",
+                collection=collection,
+                named_graph=named_graph,
+                version=version,
+                description=description,
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+    async def diff(self, collection, named_graph, v1, v2, timeout=60):
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="diff",
+                collection=collection,
+                named_graph=named_graph,
+                v1=v1,
+                v2=v2,
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+        return resp.added, resp.removed
+
+    async def revert(self, collection, named_graph, version, timeout=60):
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="revert",
+                collection=collection,
+                named_graph=named_graph,
+                version=version,
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+        return resp.version
+
+    async def purge(self, collection, named_graph, version, timeout=120):
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="purge",
+                collection=collection,
+                named_graph=named_graph,
+                version=str(version),
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+    async def delete_triples(self, collection, named_graph, triples,
+                             timeout=60):
+        from .. schema import Triple as SchemaTriple
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="delete",
+                collection=collection,
+                named_graph=named_graph,
+                triples=[
+                    SchemaTriple(
+                        s=from_value(t.s), p=from_value(t.p), o=from_value(t.o),
+                    )
+                    for t in triples
+                ],
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+    async def sync_triples(self, collection, named_graph, triples,
+                           s_start=None, s_end=None, sync=True,
+                           timeout=120):
+        from .. schema import Triple as SchemaTriple
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="sync-triples",
+                collection=collection,
+                named_graph=named_graph,
+                triples=[
+                    SchemaTriple(
+                        s=from_value(t["s"]), p=from_value(t["p"]),
+                        o=from_value(t["o"]),
+                    )
+                    for t in triples
+                ],
+                s_start=s_start,
+                s_end=s_end,
+                sync=sync,
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+        return resp.version
+
+    async def delete_by_pattern(self, collection, named_graph,
+                                s=None, p=None, o=None, g=None,
+                                timeout=60):
+
+        resp = await self.request(
+            TriplesQueryRequest(
+                operation="delete",
+                collection=collection,
+                named_graph=named_graph,
+                s=from_value(s),
+                p=from_value(p),
+                o=from_value(o),
+                g=g,
+            ),
+            timeout=timeout,
+        )
+
+        if resp.error:
+            raise RuntimeError(resp.error.message)
+
+
 class TriplesClientSpec(RequestResponseSpec):
     def __init__(
-            self, request_name, response_name,
+            self, request_name, response_name, optional=False,
     ):
         super(TriplesClientSpec, self).__init__(
             request_name = request_name,
@@ -197,5 +426,6 @@ class TriplesClientSpec(RequestResponseSpec):
             response_name = response_name,
             response_schema = TriplesQueryResponse,
             impl = TriplesClient,
+            optional = optional,
         )
 
