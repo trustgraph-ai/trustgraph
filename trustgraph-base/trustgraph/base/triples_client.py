@@ -105,7 +105,7 @@ class TriplesClient:
     async def query(self, s=None, p=None, o=None, limit=20,
                     collection="default",
                     timeout=30, g=None,
-                    user_context=None):
+                    user_context=None, version=None):
 
         resp = await self.request(
             TriplesQueryRequest(
@@ -116,6 +116,7 @@ class TriplesClient:
                 collection = collection,
                 g = g,
                 user_context = user_context,
+                version = version or "",
             ),
             timeout=timeout
         )
@@ -157,7 +158,7 @@ class TriplesClient:
                            collection="default",
                            batch_size=20, timeout=30,
                            batch_callback=None, g=None,
-                           user_context=None):
+                           user_context=None, version=None):
         """
         Streaming triple query - calls callback for each batch as it arrives.
 
@@ -203,6 +204,7 @@ class TriplesClient:
                 batch_size=batch_size,
                 g=g,
                 user_context=user_context,
+                version=version or "",
             ),
             timeout=timeout,
             recipient=recipient,

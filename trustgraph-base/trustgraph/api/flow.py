@@ -412,6 +412,8 @@ class FlowInstance:
             graph_seeds=None,
             languages=None,
             traversal_instructions=None,
+            graph=None,
+            version=None,
     ):
         """
         Execute graph-based Retrieval-Augmented Generation (RAG) query.
@@ -473,6 +475,10 @@ class FlowInstance:
             input["languages"] = languages
         if traversal_instructions:
             input["traversal-instructions"] = traversal_instructions
+        if graph is not None:
+            input["graph"] = graph
+        if version is not None:
+            input["version"] = version
 
         result = self.request(
             "service/graph-rag",

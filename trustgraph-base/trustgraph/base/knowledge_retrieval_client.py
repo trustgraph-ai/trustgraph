@@ -12,6 +12,7 @@ class KnowledgeRetrievalClient:
         max_path_length=2, edge_limit=25,
         max_reranker_input=350,
         languages=None, graph="",
+        version="",
         timeout=300,
     ):
 
@@ -27,6 +28,7 @@ class KnowledgeRetrievalClient:
                 max_reranker_input=max_reranker_input,
                 languages=languages or [],
                 graph=graph,
+                version=version,
             ),
             timeout=timeout,
         )

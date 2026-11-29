@@ -50,7 +50,7 @@ def _question_explainable_api(
         edge_limit=25, max_reranker_input=350, token=None, debug=False,
         workspace="default",
         grounding_seeds=None, graph_seeds=None, languages=None,
-        traversal_instructions=None, graph=None,
+        traversal_instructions=None, graph=None, version=None,
 ):
     """Execute graph RAG with explainability using the new API classes."""
     api = Api(url=url, token=token, workspace=workspace)
@@ -77,6 +77,7 @@ def _question_explainable_api(
             languages=languages,
             traversal_instructions=traversal_instructions,
             graph=graph,
+            version=version,
         ):
             if isinstance(item, RAGChunk):
                 # Print response content
@@ -173,7 +174,7 @@ def question(
         explainable=False, debug=False, show_usage=False,
         workspace="default",
         grounding_seeds=None, graph_seeds=None, languages=None,
-        traversal_instructions=None, graph=None,
+        traversal_instructions=None, graph=None, version=None,
 ):
 
     # Explainable mode uses the API to capture and process provenance events
@@ -198,6 +199,7 @@ def question(
             languages=languages,
             traversal_instructions=traversal_instructions,
             graph=graph,
+            version=version,
         )
         return
 
@@ -226,6 +228,7 @@ def question(
                 languages=languages,
                 traversal_instructions=traversal_instructions,
                 graph=graph,
+                version=version,
             )
 
             # Stream output
@@ -266,6 +269,7 @@ def question(
             languages=languages,
             traversal_instructions=traversal_instructions,
             graph=graph,
+            version=version,
         )
         print(result.text)
 
@@ -430,6 +434,13 @@ def main():
         help='Named graph IRI to query (default: all graphs)'
     )
 
+    parser.add_argument(
+        '-V', '--version',
+        type=str,
+        default=None,
+        help='Query at a specific graph version number or name (default: current)'
+    )
+
     args = parser.parse_args()
 
     try:
@@ -474,6 +485,7 @@ def main():
             languages=languages,
             traversal_instructions=traversal_instructions,
             graph=args.graph,
+            version=args.version,
         )
 
     except Exception as e:

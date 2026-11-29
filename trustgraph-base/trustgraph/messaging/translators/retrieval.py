@@ -144,6 +144,7 @@ class GraphRagRequestTranslator(MessageTranslator):
             languages=data.get("languages", []),
             traversal_instructions=self._decode_traversal_instructions(raw_ti),
             graph=data.get("graph", None),
+            version=data.get("version", None),
         )
 
     def encode(self, obj: GraphRagQuery) -> Dict[str, Any]:
@@ -171,6 +172,8 @@ class GraphRagRequestTranslator(MessageTranslator):
             result["traversal-instructions"] = self._encode_traversal_instructions(obj.traversal_instructions)
         if obj.graph is not None:
             result["graph"] = obj.graph
+        if obj.version is not None:
+            result["version"] = obj.version
         return result
 
 

@@ -35,6 +35,7 @@ class KnowledgeRetrievalRequest:
     max_reranker_input: int = 350
     languages: list[str] = field(default_factory=list)
     graph: str = ""
+    version: str = ""
 
 @dataclass
 class KnowledgeRetrievalResponse:
