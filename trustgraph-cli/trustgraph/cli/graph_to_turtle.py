@@ -35,8 +35,8 @@ def term_to_rdflib(term):
         return rdflib.term.URIRef(iri)
     elif t == "l":  # Literal
         value = term.get("v", "")
-        datatype = term.get("d")
-        language = term.get("l")
+        datatype = term.get("dt")
+        language = term.get("ln")
         if language:
             # Skip malformed tags: Literal(lang=...) raises on them, and
             # the graph is only serialized once the whole stream has been

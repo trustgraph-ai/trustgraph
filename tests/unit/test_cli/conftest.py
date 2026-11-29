@@ -56,7 +56,7 @@ def lit(v, d=None, lang=None):
     """Wire-format literal term dict (optional datatype / language)."""
     t = {"t": "l", "v": v}
     if d:
-        t["d"] = d
+        t["dt"] = d
     if lang:
-        t["l"] = lang
+        t["ln"] = lang
     return t
