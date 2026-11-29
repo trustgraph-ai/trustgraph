@@ -245,7 +245,7 @@ class TestClaudeProcessorSimple(IsolatedAsyncioTestCase):
         processor = Processor(**config)
 
         # Assert
-        assert processor.default_model == 'claude-3-5-sonnet-20240620'  # default_model
+        assert processor.default_model == 'claude-sonnet-4-6'  # default_model
         assert processor.temperature == 0.0  # default_temperature
         assert processor.max_output == 8192  # default_max_output
         mock_anthropic_class.assert_called_once_with(api_key='test-api-key')
