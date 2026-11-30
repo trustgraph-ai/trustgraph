@@ -1,5 +1,6 @@
 from typing import Dict, Any, List, Tuple
 from ...schema import DocumentRagQuery, DocumentRagResponse, GraphRagQuery, GraphRagResponse
+from ...schema import GraphDiffRagQuery, GraphDiffRagResponse
 from ...schema import TraversalStep, UserContext
 from ...base.serialization import dict_to_dataclass, dataclass_to_dict
 from .base import MessageTranslator
@@ -244,5 +245,76 @@ class GraphRagResponseTranslator(MessageTranslator):
     def encode_with_completion(self, obj: GraphRagResponse) -> Tuple[Dict[str, Any], bool]:
         """Returns (response_dict, is_final)"""
         # Session is complete when end_of_session is True
+        is_final = getattr(obj, 'end_of_session', False)
+        return self.encode(obj), is_final
+
+
+class GraphDiffRagRequestTranslator(MessageTranslator):
+    """Translator for GraphDiffRagQuery schema objects"""
+
+    def decode(self, data: Dict[str, Any]) -> GraphDiffRagQuery:
+        return GraphDiffRagQuery(
+            query=data.get("query", ""),
+            collection=data.get("collection", "default"),
+            named_graph=data.get("named-graph", ""),
+            v1=str(data.get("v1", "")),
+            v2=str(data.get("v2", "")),
+            triple_limit=int(data.get("triple-limit", 0)),
+            streaming=data.get("streaming", False),
+        )
+
+    def encode(self, obj: GraphDiffRagQuery) -> Dict[str, Any]:
+        result: Dict[str, Any] = {
+            "collection": obj.collection,
+            "named-graph": obj.named_graph,
+            "v1": obj.v1,
+            "v2": obj.v2,
+            "streaming": obj.streaming,
+        }
+        if obj.query:
+            result["query"] = obj.query
+        if obj.triple_limit:
+            result["triple-limit"] = obj.triple_limit
+        return result
+
+
+class GraphDiffRagResponseTranslator(MessageTranslator):
+    """Translator for GraphDiffRagResponse schema objects"""
+
+    def decode(self, data: Dict[str, Any]) -> GraphDiffRagResponse:
+        raise NotImplementedError("Response translation to Pulsar not typically needed")
+
+    def encode(self, obj: GraphDiffRagResponse) -> Dict[str, Any]:
+        result: Dict[str, Any] = {}
+
+        message_type = getattr(obj, "message_type", "")
+        if message_type:
+            result["message_type"] = message_type
+
+        if obj.response is not None:
+            result["response"] = obj.response
+
+        if obj.added_count:
+            result["added-count"] = obj.added_count
+        if obj.removed_count:
+            result["removed-count"] = obj.removed_count
+
+        result["end_of_stream"] = getattr(obj, "end_of_stream", False)
+        result["end_of_session"] = getattr(obj, "end_of_session", False)
+
+        if hasattr(obj, 'error') and obj.error and obj.error.message:
+            result["error"] = {"message": obj.error.message, "type": obj.error.type}
+
+        if obj.in_token is not None:
+            result["in_token"] = obj.in_token
+        if obj.out_token is not None:
+            result["out_token"] = obj.out_token
+        if obj.model is not None:
+            result["model"] = obj.model
+
+        return result
+
+    def encode_with_completion(self, obj: GraphDiffRagResponse) -> Tuple[Dict[str, Any], bool]:
+        """Returns (response_dict, is_final)"""
         is_final = getattr(obj, 'end_of_session', False)
         return self.encode(obj), is_final

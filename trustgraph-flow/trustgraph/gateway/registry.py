@@ -565,6 +565,7 @@ _FLOW_SERVICES = {
     "prompt": "llm",
     "mcp-tool": "mcp",
     "graph-rag": "graph-rag:read",
+    "graph-diff-rag": "graph-diff-rag:read",
     "document-rag": "document-rag:read",
     "embeddings": "embeddings",
     "graph-embeddings": "graph-embeddings:read",

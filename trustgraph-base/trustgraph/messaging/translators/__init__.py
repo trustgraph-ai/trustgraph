@@ -6,6 +6,7 @@ from .embeddings import EmbeddingsRequestTranslator, EmbeddingsResponseTranslato
 from .text_completion import TextCompletionRequestTranslator, TextCompletionResponseTranslator
 from .retrieval import DocumentRagRequestTranslator, DocumentRagResponseTranslator
 from .retrieval import GraphRagRequestTranslator, GraphRagResponseTranslator
+from .retrieval import GraphDiffRagRequestTranslator, GraphDiffRagResponseTranslator
 from .triples import TriplesQueryRequestTranslator, TriplesQueryResponseTranslator
 from .knowledge import KnowledgeRequestTranslator, KnowledgeResponseTranslator
 from .library import LibraryRequestTranslator, LibraryResponseTranslator

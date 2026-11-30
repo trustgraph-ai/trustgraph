@@ -61,6 +61,7 @@ _READER_CAPS = {
     "triples:read",
     "sparql:read",
     "graph-rag:read",
+    "graph-diff-rag:read",
     "graph-embeddings:read",
     "documents:read",
     "document-rag:read",
