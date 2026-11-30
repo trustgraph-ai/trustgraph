@@ -76,6 +76,7 @@ class GraphRag:
             graph_seeds=None,
             languages=None,
             graph=None,
+            version=None,
     ):
         total_in = 0
         total_out = 0
@@ -157,6 +158,7 @@ class GraphRag:
             max_reranker_input=max_reranker_input,
             languages=languages or [],
             graph=graph or "",
+            version=version or "",
             timeout=300,
         )
 
@@ -211,7 +213,7 @@ class GraphRag:
         # Step 3: Document tracing
         try:
             source_documents, sources = await self.trace_source_documents(
-                edge_uris, collection, graph, user_context,
+                edge_uris, collection, graph, user_context, version,
             )
         except Exception as e:
             logger.warning(f"Document tracing failed: {e}")
@@ -315,7 +317,7 @@ class GraphRag:
         return resp, usage, sources
 
     async def trace_source_documents(
-        self, edge_uris, collection, graph, user_context,
+        self, edge_uris, collection, graph, user_context, version=None,
     ):
         """Trace selected edges back to source documents via provenance."""
 

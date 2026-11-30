@@ -110,6 +110,7 @@ class TraversalEngine:
         max_reranker_text_length=240,
         languages=None,
         graph=None,
+        version=None,
     ):
         self.embeddings_client = embeddings_client
         self.graph_embeddings_client = graph_embeddings_client
@@ -124,6 +125,7 @@ class TraversalEngine:
         self.max_reranker_text_length = max_reranker_text_length
         self.languages = languages or []
         self.graph = graph or None
+        self.version = version or None
 
         self.label_cache = LRUCacheWithTTL()
 
@@ -187,6 +189,7 @@ class TraversalEngine:
             s=e, p=LABEL, o=None, limit=1,
             collection=self.collection,
             g=self.graph if self.graph is not None else "",
+            version=self.version,
         )
 
         if len(res) == 0:
@@ -216,6 +219,7 @@ class TraversalEngine:
                         limit=limit_per_entity,
                         collection=self.collection,
                         batch_size=20, g=g,
+                        version=self.version,
                     ),
                 )
                 directions.append(FROM_S)
@@ -226,6 +230,7 @@ class TraversalEngine:
                         limit=limit_per_entity,
                         collection=self.collection,
                         batch_size=20, g=g,
+                        version=self.version,
                     ),
                 )
                 directions.append(FROM_P)
@@ -236,6 +241,7 @@ class TraversalEngine:
                         limit=limit_per_entity,
                         collection=self.collection,
                         batch_size=20, g=g,
+                        version=self.version,
                     ),
                 )
                 directions.append(FROM_O)

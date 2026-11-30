@@ -34,6 +34,7 @@ class GraphRagQuery:
     languages: list[str] = field(default_factory=list)
     traversal_instructions: list[TraversalStep] = field(default_factory=list)
     graph: str | None = None
+    version: str | None = None
 
 @dataclass
 class Source:
