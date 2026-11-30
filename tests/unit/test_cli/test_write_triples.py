@@ -47,3 +47,33 @@ def test_unicode_escapes():
 
 def test_unknown_escape_is_kept():
     assert _object(r"a\qb") == r"a\qb"
+
+
+def test_uchar_escapes_in_subject_and_object_iris_are_decoded():
+    s, p, o = parse_ntriples_line(
+        r'<http://ex.org/caf\u00E9> <http://ex.org/p> <http://ex.org/\u00F6> .'
+    )
+    assert s == {"t": "i", "i": "http://ex.org/caf\u00e9"}
+    assert o == {"t": "i", "i": "http://ex.org/\u00f6"}
+
+
+def test_uchar_escapes_in_datatype_iri_are_decoded():
+    s, p, o = parse_ntriples_line(
+        r'<http://ex.org/s> <http://ex.org/p> "1"^^<http://www.w3.org/2001/XMLSchema#inte\u0067er> .'
+    )
+    assert o["dt"] == "http://www.w3.org/2001/XMLSchema#integer"
+
+
+def test_escaped_backslash_before_u_is_not_decoded_as_uchar():
+    s, p, o = parse_ntriples_line(
+        r'<http://ex.org/plain\\u1234> <http://ex.org/p> "x" .'
+    )
+    assert s == {"t": "i", "i": r"http://ex.org/plain\u1234"}
+
+
+def test_uchar_in_iri_does_not_change_ordinary_iri():
+    s, p, o = parse_ntriples_line(
+        r'<http://ex.org/s> <http://ex.org/p> "x" .'
+    )
+    assert s == {"t": "i", "i": "http://ex.org/s"}
+    assert p == {"t": "i", "i": "http://ex.org/p"}
