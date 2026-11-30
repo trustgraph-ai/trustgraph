@@ -58,6 +58,33 @@ class GraphRagResponse:
 
 ############################################################################
 
+# Graph Diff RAG
+
+@dataclass
+class GraphDiffRagQuery:
+    query: str = ""
+    collection: str = ""
+    named_graph: str = ""
+    v1: str = ""
+    v2: str = ""
+    triple_limit: int = 0
+    streaming: bool = False
+
+@dataclass
+class GraphDiffRagResponse:
+    error: Error | None = None
+    response: str | None = ""
+    added_count: int = 0
+    removed_count: int = 0
+    end_of_stream: bool = False
+    end_of_session: bool = False
+    message_type: str = ""
+    in_token: int | None = None
+    out_token: int | None = None
+    model: str | None = None
+
+############################################################################
+
 # Document RAG text retrieval
 
 @dataclass

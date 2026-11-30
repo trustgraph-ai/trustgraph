@@ -778,6 +778,41 @@ class SocketFlowInstance:
                 sources=result.get("sources", []),
             )
 
+    def graph_diff_rag(
+        self,
+        named_graph: str,
+        v1: str,
+        v2: str,
+        query: str = "What changed?",
+        collection: str = "default",
+        triple_limit: int = 0,
+        streaming: bool = False,
+        **kwargs: Any
+    ) -> Union[TextCompletionResult, Iterator[RAGChunk]]:
+        """Execute graph diff RAG query with optional streaming."""
+        request = {
+            "query": query,
+            "collection": collection,
+            "named-graph": named_graph,
+            "v1": v1,
+            "v2": v2,
+            "triple-limit": triple_limit,
+            "streaming": streaming,
+        }
+        request.update(kwargs)
+
+        result = self.client._send_request_sync("graph-diff-rag", self.flow_id, request, streaming)
+
+        if streaming:
+            return self._rag_generator(result)
+        else:
+            return TextCompletionResult(
+                text=result.get("response", ""),
+                in_token=result.get("in_token"),
+                out_token=result.get("out_token"),
+                model=result.get("model"),
+            )
+
     def graph_rag_explain(
         self,
         query: str,

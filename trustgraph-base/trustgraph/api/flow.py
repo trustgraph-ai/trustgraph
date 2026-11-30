@@ -493,6 +493,33 @@ class FlowInstance:
             sources=result.get("sources", []),
         )
 
+    def graph_diff_rag(
+            self, named_graph, v1, v2,
+            query="What changed?",
+            collection="default",
+            triple_limit=0,
+    ):
+        input = {
+            "query": query,
+            "collection": collection,
+            "named-graph": named_graph,
+            "v1": v1,
+            "v2": v2,
+            "triple-limit": triple_limit,
+        }
+
+        result = self.request(
+            "service/graph-diff-rag",
+            input
+        )
+
+        return TextCompletionResult(
+            text=result.get("response", ""),
+            in_token=result.get("in_token"),
+            out_token=result.get("out_token"),
+            model=result.get("model"),
+        )
+
     def document_rag(
             self, query,collection="default",
             doc_limit=10, fetch_limit=0,
