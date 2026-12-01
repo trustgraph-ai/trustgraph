@@ -9,10 +9,11 @@ from .. knowledge import Uri, Literal
 
 
 class Triple:
-    def __init__(self, s, p, o):
+    def __init__(self, s, p, o, g=None):
         self.s = s
         self.p = p
         self.o = o
+        self.g = g
 
 
 def to_value(x: Any) -> Any:
@@ -125,7 +126,7 @@ class TriplesClient:
             raise RuntimeError(resp.error.message)
 
         triples = [
-            Triple(to_value(v.s), to_value(v.p), to_value(v.o))
+            Triple(to_value(v.s), to_value(v.p), to_value(v.o), v.g)
             for v in resp.triples
         ]
 
@@ -182,7 +183,7 @@ class TriplesClient:
                 raise RuntimeError(resp.error.message)
 
             batch = [
-                Triple(to_value(v.s), to_value(v.p), to_value(v.o))
+                Triple(to_value(v.s), to_value(v.p), to_value(v.o), v.g)
                 for v in resp.triples
             ]
 
