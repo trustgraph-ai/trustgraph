@@ -53,8 +53,8 @@ class TriplesQueryRequest:
     version: str = ""        # For version-label, revert, point-in-time queries
     name: str = ""           # For version-label (symbolic name)
     description: str = ""    # For version-describe, version-bump
-    v1: int = 0              # For diff (first version)
-    v2: int = 0              # For diff (second version)
+    v1: str = ""             # For diff (first version — number or label)
+    v2: str = ""             # For diff (second version — number or label)
     triples: list[Triple] = field(default_factory=list)  # For delete (explicit), sync-triples
     s_start: str | None = None   # For sync-triples: inclusive lower bound on subject
     s_end: str | None = None     # For sync-triples: exclusive upper bound on subject

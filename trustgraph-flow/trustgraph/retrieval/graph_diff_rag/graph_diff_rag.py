@@ -56,8 +56,8 @@ class GraphDiffRag:
     async def _fetch_diff(
         self,
         named_graph: str,
-        v1: int,
-        v2: int,
+        v1: str,
+        v2: str,
         collection: str,
     ) -> tuple[list, list]:
         added, removed = await self.triples_client.diff(
@@ -113,8 +113,8 @@ class GraphDiffRag:
         self,
         query: str,
         named_graph: str,
-        v1: int,
-        v2: int,
+        v1: str,
+        v2: str,
         collection: str = "default",
         triple_limit: int = 0,
         streaming: bool = False,
