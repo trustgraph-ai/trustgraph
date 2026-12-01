@@ -577,8 +577,15 @@ class Processor(TriplesQueryService):
                 ),
             )
 
+        v1 = await self._resolve_version(
+            tg, request.collection, named_graph, str(request.v1)
+        )
+        v2 = await self._resolve_version(
+            tg, request.collection, named_graph, str(request.v2)
+        )
+
         added, removed = await tg.async_diff_versions(
-            request.collection, named_graph, request.v1, request.v2
+            request.collection, named_graph, v1, v2
         )
 
         logger.info(

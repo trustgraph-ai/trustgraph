@@ -34,8 +34,8 @@ class TriplesQueryRequestTranslator(MessageTranslator):
             version=str(data.get("version", "")),
             name=data.get("name", ""),
             description=data.get("description", ""),
-            v1=int(data.get("v1", 0)),
-            v2=int(data.get("v2", 0)),
+            v1=str(data.get("v1", "")),
+            v2=str(data.get("v2", "")),
             triples=self.subgraph_translator.decode(triples_data) if triples_data else [],
             s_start=data.get("s-start"),
             s_end=data.get("s-end"),
@@ -69,9 +69,9 @@ class TriplesQueryRequestTranslator(MessageTranslator):
             result["name"] = obj.name
         if obj.description:
             result["description"] = obj.description
-        if obj.v1 is not None:
+        if obj.v1:
             result["v1"] = obj.v1
-        if obj.v2 is not None:
+        if obj.v2:
             result["v2"] = obj.v2
         if obj.triples:
             result["triples"] = self.subgraph_translator.encode(obj.triples)

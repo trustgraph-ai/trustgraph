@@ -105,13 +105,10 @@ class Processor(FlowProcessor):
 
             logger.info(f"Handling input {request_id}...")
 
-            v1_str = v.v1 or ""
-            v2_str = v.v2 or ""
-            if not v1_str or not v2_str:
+            v1 = v.v1 or ""
+            v2 = v.v2 or ""
+            if not v1 or not v2:
                 raise ValueError("Both v1 and v2 are required")
-
-            v1 = int(v1_str)
-            v2 = int(v2_str)
 
             rag = GraphDiffRag(
                 triples_client=flow("triples-request"),

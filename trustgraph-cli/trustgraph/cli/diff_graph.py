@@ -82,16 +82,14 @@ def main():
 
     parser.add_argument(
         '--v1',
-        type=int,
         required=True,
-        help='First version (older)',
+        help='First version (older) — number or label',
     )
 
     parser.add_argument(
         '--v2',
-        type=int,
         required=True,
-        help='Second version (newer)',
+        help='Second version (newer) — number or label',
     )
 
     parser.add_argument(
