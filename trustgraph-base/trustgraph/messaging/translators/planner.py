@@ -48,6 +48,7 @@ class PlannerResponseTranslator(MessageTranslator):
             {
                 "step-id": s.step_id,
                 "capability": s.capability,
+                "action": s.action,
                 "depends-on": s.depends_on,
                 "params": s.params,
             }

@@ -211,6 +211,7 @@ class Processor(FlowProcessor):
             {
                 "step-id": s.step_id,
                 "capability": s.capability,
+                "action": s.action,
                 "depends-on": s.depends_on,
                 "params": s.params,
             }
@@ -329,10 +330,11 @@ class Processor(FlowProcessor):
 
         step_id = step["step-id"]
         capability = step["capability"]
+        action_name = step.get("action", capability)
         raw_params = step.get("params", {})
 
         logger.info(
-            f"Step {step_id}: {capability}"
+            f"Step {step_id}: {capability} (action {action_name})"
         )
 
         t0 = time.monotonic()
@@ -361,7 +363,7 @@ class Processor(FlowProcessor):
         action_resp = await action.execute(
             run_id=request.run_id,
             step_id=step_id,
-            capability=capability,
+            capability=action_name,
             params=json.dumps(resolved),
             user_context=user_context,
         )
