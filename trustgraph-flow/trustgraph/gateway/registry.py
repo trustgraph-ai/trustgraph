@@ -126,14 +126,15 @@ def lookup(name: str) -> Operation | None:
     if op is not None:
         return op
 
-    # Passthrough flow services: flow-service:thru/<anything> is
-    # allowed for any authenticated caller with flow-level access.
-    # The gateway forwards the payload without interpretation; the
-    # downstream service handles its own authorisation.
+    # Passthrough flow services: flow-service:thru/<name> gets
+    # capability "thru/<name>" — a real capability string that IAM
+    # checks against the caller's role, not a sentinel that skips
+    # authorisation.  Deployers assign thru/<name> to the roles
+    # that need each passthrough service.
     if name.startswith("flow-service:thru/"):
         return Operation(
             name=name,
-            capability=AUTHENTICATED,
+            capability=name.removeprefix("flow-service:"),
             resource_level=ResourceLevel.FLOW,
             extract_resource=_flow_from_body,
             extract_parameters=_no_parameters,
