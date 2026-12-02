@@ -196,12 +196,26 @@ class SocketClient:
                 if request_id and request_id in self._pending:
                     await self._pending[request_id].put(response)
 
-        except ConnectionClosed:
-            pass
+        except ConnectionClosed as e:
+            for queue in self._pending.values():
+                try:
+                    await queue.put({
+                        "error": {
+                            "type": "connection-closed",
+                            "message": f"Connection closed: {e}",
+                        },
+                    })
+                except Exception:
+                    pass
         except Exception as e:
             for queue in self._pending.values():
                 try:
-                    await queue.put({"error": str(e)})
+                    await queue.put({
+                        "error": {
+                            "type": "client-error",
+                            "message": str(e),
+                        },
+                    })
                 except Exception:
                     pass
         finally:
