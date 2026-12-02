@@ -90,6 +90,14 @@ class _RoutedVariableEndpoint:
 
             flow = resource.get("flow", "")
 
+            # SECURITY: strip caller-supplied user-context to prevent
+            # privilege escalation via forged roles/authorities.
+            # Only the gateway may set this, from the signed identity.
+            if isinstance(data, dict):
+                data.pop("user-context", None)
+                if identity.user_context is not None:
+                    data["user-context"] = identity.user_context
+
             async def responder(x, fin):
                 pass
 
