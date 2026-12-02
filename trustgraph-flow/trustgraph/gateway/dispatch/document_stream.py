@@ -15,7 +15,9 @@ class DocumentStreamExport:
 
     async def process(self, data, error, ok, request):
 
-        workspace = request.query.get("workspace", "default")
+        workspace = request.get("resolved_workspace")
+        if workspace is None:
+            return await error("workspace not resolved")
         document_id = request.query.get("document-id")
         chunk_size = int(request.query.get("chunk-size", 1024 * 1024))
 
