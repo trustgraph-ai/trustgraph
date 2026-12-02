@@ -123,6 +123,10 @@ class RegistryRoutedVariableEndpoint:
             ):
                 raise workspace_not_found()
 
+        # SECURITY: strip caller-supplied user-context to prevent
+        # privilege escalation via forged roles/authorities.
+        # Only the gateway may set this, from the signed identity.
+        body.pop("user-context", None)
         if (
             identity is not None
             and identity.user_context is not None
