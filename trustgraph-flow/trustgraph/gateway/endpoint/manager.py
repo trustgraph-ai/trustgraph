@@ -321,6 +321,7 @@ class EndpointManager:
                 method="GET",
                 dispatcher=dispatcher_manager.dispatch_document_stream(),
                 capability="documents:read",
+                registry_key="document-stream",
             ),
         ]
 

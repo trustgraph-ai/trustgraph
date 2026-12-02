@@ -190,6 +190,13 @@ def _flow_from_body(ctx: RequestContext) -> dict:
     }
 
 
+def _workspace_from_query(ctx: RequestContext) -> dict:
+    """Workspace-level resource sourced from the query string's
+    workspace parameter, defaulting to the caller's bound workspace."""
+    raw = ctx.query.get("workspace") if ctx.query else None
+    return {"workspace": _normalise_workspace(raw, ctx.identity)}
+
+
 def _flow_from_query(ctx: RequestContext) -> dict:
     """Flow-level resource for WebSocket import/export routes.  Reads
     workspace from the query string, falling back to the caller's
@@ -510,6 +517,17 @@ for _op in (
     "begin-upload", "upload-chunk", "complete-upload", "abort-upload",
 ):
     _register_kind_op("librarian", _op, "documents:write")
+
+# Document streaming: GET /api/v1/document-stream.  Workspace-level
+# resource sourced from the query string, same capability as the
+# POST librarian:stream-document sibling.
+register(Operation(
+    name="document-stream",
+    capability="documents:read",
+    resource_level=ResourceLevel.WORKSPACE,
+    extract_resource=_workspace_from_query,
+    extract_parameters=_no_parameters,
+))
 
 
 # knowledge: knowledge-graph core service.
