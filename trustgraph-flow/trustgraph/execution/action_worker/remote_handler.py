@@ -1,0 +1,72 @@
+
+import json
+import logging
+
+from ... schema import ActionResponse, Error
+from . common import ActionHandler, HandlerError
+
+logger = logging.getLogger(__name__)
+
+
+class RemoteActionHandler(ActionHandler):
+
+    def __init__(self, client, capability):
+        self._client = client
+        self._capability = capability
+        self._sessions = {}
+
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+
+        if key not in self._sessions:
+            session = await self._client.open_session()
+            self._sessions[key] = session
+
+        session = self._sessions[key]
+
+        await session.send_input(
+            run_id=invocation.run_id,
+            step_id=invocation.step_id,
+            capability=self._capability,
+            port=port,
+            artifact=artifact,
+            is_final=is_final,
+            user_context=invocation.user_context or "",
+        )
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        session = self._sessions.get(key)
+        if session is None:
+            raise HandlerError(
+                f"No session for remote action "
+                f"{self._capability}"
+            )
+
+        await session.send_inputs_complete(
+            run_id=invocation.run_id,
+            step_id=invocation.step_id,
+            capability=self._capability,
+        )
+
+        try:
+            async for resp in session.receive():
+                if resp.error:
+                    raise HandlerError(resp.error.message)
+
+                action_resp = ActionResponse(
+                    run_id=invocation.run_id,
+                    step_id=invocation.step_id,
+                    artifacts=resp.artifacts,
+                    is_final=resp.is_final,
+                )
+                await invocation._sender(action_resp)
+        finally:
+            session.close()
+            self._sessions.pop(key, None)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        session = self._sessions.pop(key, None)
+        if session:
+            session.close()

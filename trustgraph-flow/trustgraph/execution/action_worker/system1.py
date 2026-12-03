@@ -2,7 +2,7 @@
 import json
 import logging
 
-from . common import ActionHandler, HandlerError
+from . common import ActionHandler, BufferingActionHandler, HandlerError
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +17,7 @@ def _parse_state(value):
     return {"text": value}
 
 
-class ClozeHandler(ActionHandler):
+class ClozeHandler(BufferingActionHandler):
 
     inputs = {
         "model": {"artifact-type": "TextBlobArtifact"},
@@ -27,10 +27,15 @@ class ClozeHandler(ActionHandler):
         "classification": {"artifact-type": "ClassificationArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        model = inputs["model"]["text"]
-        query = inputs["query"]["text"]
+        if "model" not in inputs:
+            raise HandlerError("cloze requires a 'model' input")
+        if "query" not in inputs:
+            raise HandlerError("cloze requires a 'query' input")
+
+        model = inputs["model"][0]["text"]
+        query = inputs["query"][0]["text"]
 
         if not query:
             raise HandlerError("cloze requires a non-empty 'query'")
@@ -40,7 +45,7 @@ class ClozeHandler(ActionHandler):
             f"query={query[:80]}..."
         )
 
-        cloze = flow("cloze-request")
+        cloze = invocation.flow("cloze-request")
         response = await cloze.predict(
             model=model,
             query=query,
@@ -55,7 +60,7 @@ class ClozeHandler(ActionHandler):
         }
 
 
-class DecisionScoringHandler(ActionHandler):
+class DecisionScoringHandler(BufferingActionHandler):
 
     inputs = {
         "state": {"artifact-type": "TextBlobArtifact"},
@@ -65,11 +70,20 @@ class DecisionScoringHandler(ActionHandler):
         "decision": {"artifact-type": "DecisionArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        state = _parse_state(inputs["state"]["text"])
+        if "state" not in inputs:
+            raise HandlerError(
+                "decision-scoring requires a 'state' input"
+            )
+        if "questions" not in inputs:
+            raise HandlerError(
+                "decision-scoring requires a 'questions' input"
+            )
 
-        questions = json.loads(inputs["questions"]["text"])
+        state = _parse_state(inputs["state"][0]["text"])
+
+        questions = json.loads(inputs["questions"][0]["text"])
         if not isinstance(questions, dict):
             raise HandlerError(
                 "'questions' must be a JSON object"
@@ -79,7 +93,7 @@ class DecisionScoringHandler(ActionHandler):
             f"Decision scoring: {len(questions)} questions"
         )
 
-        scoring = flow("decision-scoring-request")
+        scoring = invocation.flow("decision-scoring-request")
         response = await scoring.score(
             state=state,
             questions=questions,
@@ -94,7 +108,7 @@ class DecisionScoringHandler(ActionHandler):
         }
 
 
-class FieldExtractionHandler(ActionHandler):
+class FieldExtractionHandler(BufferingActionHandler):
 
     inputs = {
         "state": {"artifact-type": "TextBlobArtifact"},
@@ -104,11 +118,20 @@ class FieldExtractionHandler(ActionHandler):
         "extracted": {"artifact-type": "ExtractedFieldsArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        state = _parse_state(inputs["state"]["text"])
+        if "state" not in inputs:
+            raise HandlerError(
+                "field-extraction requires a 'state' input"
+            )
+        if "fields" not in inputs:
+            raise HandlerError(
+                "field-extraction requires a 'fields' input"
+            )
 
-        fields = json.loads(inputs["fields"]["text"])
+        state = _parse_state(inputs["state"][0]["text"])
+
+        fields = json.loads(inputs["fields"][0]["text"])
         if not isinstance(fields, dict):
             raise HandlerError(
                 "'fields' must be a JSON object"
@@ -118,7 +141,7 @@ class FieldExtractionHandler(ActionHandler):
             f"Field extraction: {len(fields)} fields"
         )
 
-        extraction = flow("field-extraction-request")
+        extraction = invocation.flow("field-extraction-request")
         response = await extraction.extract(
             state=state,
             fields=fields,

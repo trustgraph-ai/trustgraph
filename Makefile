@@ -67,7 +67,7 @@ container-bedrock container-vertexai \
 container-torch container-ocr \
 container-docling container-mcp
 
-some-containers: container-flow
+some-containers: container-base container-flow
 #container-base container-docling
 
 push:

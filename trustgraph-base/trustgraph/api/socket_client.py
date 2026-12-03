@@ -1395,15 +1395,16 @@ class SocketFlowInstance:
 
         return result
 
-    def orchestrator(
+    def orchestrator_stream(
         self,
         goal: str,
         run_id: str = "",
         **kwargs: Any
-    ) -> Dict[str, Any]:
-        """Execute an orchestrated plan for a goal.
+    ) -> Iterator[Dict[str, Any]]:
+        """Stream orchestrator results as they arrive.
 
-        Returns a dict with run-id, plan-id, and artifacts.
+        Yields raw response dicts, each with step-id, artifacts,
+        and is-final.
         """
         request: Dict[str, Any] = {
             "goal": goal,
@@ -1412,14 +1413,46 @@ class SocketFlowInstance:
             request["run-id"] = run_id
         request.update(kwargs)
 
-        result = self.client._send_request_sync(
+        for chunk in self.client._send_request_sync(
             "orchestrator", self.flow_id, request,
-        )
+            streaming_raw=True,
+        ):
+            if isinstance(chunk, dict) and chunk.get("error"):
+                err = chunk["error"]
+                raise RuntimeError(
+                    f"{err.get('type', 'error')}: "
+                    f"{err.get('message', '')}"
+                )
+            yield chunk
 
-        if isinstance(result, dict) and result.get("error"):
-            err = result["error"]
-            raise RuntimeError(
-                f"{err.get('type', 'error')}: {err.get('message', '')}"
-            )
+    def orchestrator(
+        self,
+        goal: str,
+        run_id: str = "",
+        **kwargs: Any
+    ) -> Dict[str, Any]:
+        """Execute an orchestrated plan for a goal.
+
+        Returns a dict with run-id, plan-id, and artifacts keyed
+        by step-id.
+        """
+        result: Dict[str, Any] = {
+            "run-id": "",
+            "plan-id": "",
+            "artifacts": {},
+        }
+
+        for chunk in self.orchestrator_stream(
+            goal, run_id=run_id, **kwargs,
+        ):
+            result["run-id"] = chunk.get("run-id", result["run-id"])
+            result["plan-id"] = chunk.get("plan-id", result["plan-id"])
+
+            step_id = chunk.get("step-id", "")
+            artifacts = chunk.get("artifacts", {})
+            if step_id and artifacts:
+                if step_id not in result["artifacts"]:
+                    result["artifacts"][step_id] = {}
+                result["artifacts"][step_id].update(artifacts)
 
         return result

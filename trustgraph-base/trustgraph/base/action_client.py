@@ -1,6 +1,64 @@
 
+import asyncio
+import json
+import uuid
+
 from . request_response_spec import RequestResponseSpec
 from .. schema import ActionRequest, ActionResponse
+
+
+class ActionSession:
+
+    def __init__(self, client, session_id, queue):
+        self._client = client
+        self._session_id = session_id
+        self._queue = queue
+
+    async def send_input(
+        self, run_id, step_id, capability, port, artifact,
+        is_final, user_context=None,
+    ):
+        params = ""
+        if artifact is not None:
+            params = json.dumps({"artifact": artifact})
+
+        await self._client.producer.send(
+            ActionRequest(
+                run_id=run_id,
+                step_id=step_id,
+                capability=capability,
+                port=port,
+                params=params,
+                is_final=is_final,
+                user_context=user_context,
+            ),
+            properties={"id": self._session_id},
+        )
+
+    async def send_inputs_complete(
+        self, run_id, step_id, capability,
+    ):
+        await self._client.producer.send(
+            ActionRequest(
+                run_id=run_id,
+                step_id=step_id,
+                capability=capability,
+                inputs_complete=True,
+            ),
+            properties={"id": self._session_id},
+        )
+
+    async def receive(self, timeout=300):
+        while True:
+            resp = await asyncio.wait_for(
+                self._queue.get(), timeout=timeout,
+            )
+            yield resp
+            if resp.is_final:
+                break
+
+    def close(self):
+        self._client.pending.pop(self._session_id, None)
 
 
 class ActionClient:
@@ -25,6 +83,12 @@ class ActionClient:
             raise RuntimeError(resp.error.message)
 
         return resp
+
+    async def open_session(self):
+        session_id = str(uuid.uuid4())
+        q = asyncio.Queue()
+        self._rr_client.pending[session_id] = q
+        return ActionSession(self._rr_client, session_id, q)
 
 
 class ActionClientSpec(RequestResponseSpec):

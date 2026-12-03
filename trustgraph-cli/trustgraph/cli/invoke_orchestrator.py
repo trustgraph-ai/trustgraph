@@ -75,72 +75,68 @@ def main():
         print("Error: no goal provided", file=sys.stderr)
         sys.exit(1)
 
-    request = {
-        "goal": goal,
-    }
-    if args.run_id:
-        request["run-id"] = args.run_id
-
     try:
 
         api = Api(
             url=args.url, token=args.token, workspace=args.workspace,
         )
         socket = api.socket()
+        flow = socket.flow(args.flow_id)
 
         try:
-            result = socket._send_request_sync(
-                "orchestrator", args.flow_id, request,
-            )
+            if args.json:
+                _run_json(flow, goal, args.run_id)
+            else:
+                _run_streaming(flow, goal, args.run_id)
         finally:
             socket.close()
-
-        if result.get("error"):
-            err = result["error"]
-            print(
-                f"Error: [{err.get('type', '?')}] {err.get('message', '?')}",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-
-        if args.json:
-            print(json.dumps(result, indent=2))
-        else:
-            run_id = result.get("run-id", "?")
-            plan_id = result.get("plan-id", "?")
-            artifacts = result.get("artifacts", {})
-
-            print(f"Run:  {run_id}")
-            print(f"Plan: {plan_id}")
-            artifact_count = sum(
-                len(v) for v in artifacts.values()
-            )
-            print(f"Artifacts: {artifact_count}")
-            print()
-
-            for step_id, step_arts in artifacts.items():
-                for port, art in step_arts.items():
-                    artifact_type = art.get("artifact-type", "?")
-                    artifact = art.get("artifact", {})
-
-                    print(f"--- {step_id}/{port} ({artifact_type}) ---")
-
-                    if artifact_type == "TabularArtifact":
-                        _print_tabular(artifact)
-                    elif artifact_type == "TextBlobArtifact":
-                        _print_text_blob(artifact)
-                    elif artifact_type == "SubgraphArtifact":
-                        _print_subgraph(artifact)
-                    elif artifact_type == "ReportArtifact":
-                        _print_report(artifact)
-                    else:
-                        print(json.dumps(artifact, indent=2))
-
-                    print()
 
     except Exception as e:
         print("Exception:", e, flush=True)
         sys.exit(1)
+
+
+def _run_json(flow, goal, run_id):
+    result = flow.orchestrator(goal, run_id=run_id)
+    print(json.dumps(result, indent=2))
+
+
+def _run_streaming(flow, goal, run_id):
+    header_printed = False
+    seen_ports = set()
+
+    for chunk in flow.orchestrator_stream(goal, run_id=run_id):
+        if not header_printed:
+            print(f"Run:  {chunk.get('run-id', '?')}")
+            print(f"Plan: {chunk.get('plan-id', '?')}")
+            print()
+            header_printed = True
+
+        step_id = chunk.get("step-id", "?")
+        artifacts = chunk.get("artifacts", {})
+
+        for port, art in artifacts.items():
+            artifact_type = art.get("artifact-type", "?")
+            artifact = art.get("artifact", {})
+
+            key = (step_id, port)
+            if key not in seen_ports:
+                seen_ports.add(key)
+                print(f"--- {step_id}/{port} ({artifact_type}) ---")
+
+            if artifact_type == "TabularArtifact":
+                _print_tabular(artifact)
+            elif artifact_type == "TextBlobArtifact":
+                _print_text_blob(artifact)
+            elif artifact_type == "SubgraphArtifact":
+                _print_subgraph(artifact)
+            elif artifact_type == "ReportArtifact":
+                _print_report(artifact)
+            else:
+                print(json.dumps(artifact, indent=2))
+
+        if chunk.get("is-final"):
+            print()
 
 
 def _print_tabular(artifact):

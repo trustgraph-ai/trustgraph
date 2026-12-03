@@ -5,12 +5,12 @@ This service demonstrates the remote action service integration by
 accepting execution requests with typed parameters and returning
 typed artifacts.
 
-Params:
-    topic: The topic for the joke (e.g., programming, animals, food)
-    style: Joke style (pun, dad-joke, one-liner).  Optional.
+Inputs:
+    topic: TextBlobArtifact with the topic for the joke.
+    style: TextBlobArtifact with joke style (optional).
 
-Returns:
-    TextBlobArtifact with the joke text.
+Outputs:
+    output: TextBlobArtifact with the joke text.
 
 Example remote-action config:
 {
@@ -89,14 +89,29 @@ def categorise_topic(topic):
 
 class Processor(RemoteActionService):
 
+    inputs = {
+        "topic": {"artifact-type": "TextBlobArtifact"},
+        "style": {
+            "artifact-type": "TextBlobArtifact", "optional": True,
+        },
+    }
+    outputs = {
+        "output": {"artifact-type": "TextBlobArtifact"},
+    }
+
     def __init__(self, **params):
         super(Processor, self).__init__(**params)
         logger.info("Joke action service initialized")
 
-    async def execute(self, inputs, user_context):
+    async def process(self, invocation, inputs):
 
-        topic = inputs.get("topic", {}).get("text", "")
-        style = inputs.get("style", {}).get("text", "")
+        topic = ""
+        if "topic" in inputs:
+            topic = inputs["topic"][0].get("text", "")
+
+        style = ""
+        if "style" in inputs:
+            style = inputs["style"][0].get("text", "")
 
         if not style or style not in ("pun", "dad-joke", "one-liner"):
             style = random.choice(["pun", "dad-joke", "one-liner"])
@@ -110,11 +125,10 @@ class Processor(RemoteActionService):
         joke = random.choice(jokes)
 
         logger.info(
-            f"Generated joke: style={style}, topic={topic}, "
-            f"user={user_context.user_id if user_context else 'anonymous'}"
+            f"Generated joke: style={style}, topic={topic}"
         )
 
-        return {"output": ("TextBlobArtifact", {"text": joke})}
+        return {"output": {"text": joke}}
 
     @staticmethod
     def add_args(parser):

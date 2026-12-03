@@ -1,8 +1,11 @@
 """
 Capability handler registry for the action worker.
+
+All handlers migrated to the streaming interface
+(BufferingActionHandler or ActionHandler).
 """
 
-from . common import HandlerError, ActionHandler
+from . common import HandlerError, ActionHandler, BufferingActionHandler
 
 from . retrieval import (
     ConceptExtractionHandler,
@@ -39,17 +42,17 @@ from . query_spec_summarise import QuerySpecSummariseHandler
 
 
 BUILTIN_HANDLERS = {
+    "llm-synthesis": LlmSynthesisHandler(),
+    "triples-query": TriplesQueryHandler(),
     "concept-extraction": ConceptExtractionHandler(),
     "knowledge-retrieval": KnowledgeRetrievalHandler(),
     "graph-rag-query": GraphRagQueryHandler(),
     "graph-embeddings-query": GraphEmbeddingsQueryHandler(),
     "entity-triples-query": EntityTriplesQueryHandler(),
     "rerank": RerankHandler(),
-    "llm-synthesis": LlmSynthesisHandler(),
     "tabular-redact": TabularRedactHandler(),
     "tabular-join": TabularJoinHandler(),
     "document-rag-query": DocumentRagQueryHandler(),
-    "triples-query": TriplesQueryHandler(),
     "sparql-query": SparqlQueryHandler(),
     "cloze": ClozeHandler(),
     "decision-scoring": DecisionScoringHandler(),

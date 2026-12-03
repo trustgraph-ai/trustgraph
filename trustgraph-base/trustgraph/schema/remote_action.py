@@ -11,6 +11,9 @@ class RemoteActionRequest:
     capability: str = ""
     params: str = ""
     user_context: str = ""
+    is_final: bool = False
+    port: str = ""
+    inputs_complete: bool = False
 
 
 @dataclass
@@ -19,3 +22,4 @@ class RemoteActionResponse:
     step_id: str = ""
     artifacts: str = ""
     error: Error | None = None
+    is_final: bool = False

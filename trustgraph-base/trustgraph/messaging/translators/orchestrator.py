@@ -36,7 +36,11 @@ class OrchestratorResponseTranslator(MessageTranslator):
             "run-id": obj.run_id,
             "plan-id": obj.plan_id,
             "artifacts": obj.artifacts,
+            "is-final": obj.is_final,
         }
+
+        if obj.step_id:
+            result["step-id"] = obj.step_id
 
         if obj.error:
             result["error"] = {
@@ -49,4 +53,4 @@ class OrchestratorResponseTranslator(MessageTranslator):
     def encode_with_completion(
         self, obj: OrchestratorResponse
     ) -> Tuple[Dict[str, Any], bool]:
-        return self.encode(obj), True
+        return self.encode(obj), obj.is_final
