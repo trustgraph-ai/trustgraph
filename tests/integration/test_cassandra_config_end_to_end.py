@@ -194,7 +194,7 @@ class TestConfigurationPriorityEndToEnd:
         from unittest.mock import AsyncMock
 
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_get_all = AsyncMock(return_value=[])
+        mock_tg_instance.get_all = AsyncMock(return_value=[])
         mock_kg_class.return_value = mock_tg_instance
 
         with patch.dict(os.environ, {}, clear=True):
