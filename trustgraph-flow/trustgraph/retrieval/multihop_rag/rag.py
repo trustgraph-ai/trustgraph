@@ -1,6 +1,17 @@
 """
-MultiHop RAG service, performs iterative document RAG using an LLM.
+MultiHop RAG service (Part 1: single-hop document retrieval and synthesis
+foundation; multi-hop iteration is deferred to Part 2).
 Input is query, output is response.
+
+Limit precedence & overrides:
+- Processor defaults (configured via CLI flags): ``doc_limit`` (default 20),
+  ``fetch_limit`` (default 0 -> derived from mode/reranker), ``max_hops``
+  (default 1), and ``total_doc_limit`` (default 30).
+- Per-request numeric overrides equal to ``0`` defer to the processor's
+  configured defaults; positive values override the corresponding default for
+  that request.
+- Effective document selection is always capped by ``total_doc_limit``:
+  ``effective_doc_limit = min(doc_limit, total_doc_limit)``.
 """
 
 from __future__ import annotations
@@ -9,7 +20,7 @@ import logging
 from argparse import ArgumentParser
 from typing import Any
 
-from ... schema import DocumentRagQuery, DocumentRagResponse, Error
+from ... schema import MultiHopRagQuery, MultiHopRagResponse, Error
 from ... schema import Triples, Metadata
 from ... provenance import GRAPH_RETRIEVAL
 from ... base import FlowProcessor, ConsumerSpec, ProducerSpec
@@ -22,8 +33,9 @@ from ... base import LibrarianSpec
 from . multihop_rag import (
     MultiHopRag,
     DEFAULT_MAX_HOPS,
-    DEFAULT_DOC_LIMIT_PER_HOP,
     DEFAULT_TOTAL_DOC_LIMIT,
+    validate_collection,
+    validate_max_hops,
     validate_positive_int,
     validate_non_negative_int,
     validate_positive_number,
@@ -54,9 +66,6 @@ class Processor(FlowProcessor):
         doc_limit = params.get("doc_limit", default_doc_limit)
         fetch_limit = params.get("fetch_limit", default_fetch_limit)
         max_hops = params.get("max_hops", DEFAULT_MAX_HOPS)
-        doc_limit_per_hop = params.get(
-            "doc_limit_per_hop", DEFAULT_DOC_LIMIT_PER_HOP,
-        )
         total_doc_limit = params.get(
             "total_doc_limit", DEFAULT_TOTAL_DOC_LIMIT,
         )
@@ -82,7 +91,6 @@ class Processor(FlowProcessor):
         validate_positive_number("fetch_chunk_timeout", fetch_chunk_timeout)
         validate_retrieval_config(
             max_hops=max_hops,
-            doc_limit_per_hop=doc_limit_per_hop,
             total_doc_limit=total_doc_limit,
             retrieval_mode=retrieval_mode,
             vector_weight=vector_weight,
@@ -91,6 +99,15 @@ class Processor(FlowProcessor):
             rerank_diversity_lambda=rerank_diversity_lambda,
         )
 
+        if doc_limit > total_doc_limit:
+            logger.warning(
+                "Configured doc_limit (%d) exceeds total_doc_limit (%d); "
+                "effective prompt document count will be capped at "
+                "total_doc_limit unless overridden per request",
+                doc_limit,
+                total_doc_limit,
+            )
+
         super(Processor, self).__init__(
             **params | {
                 "id": id,
@@ -98,7 +115,6 @@ class Processor(FlowProcessor):
                 "doc_limit": doc_limit,
                 "fetch_limit": fetch_limit,
                 "max_hops": max_hops,
-                "doc_limit_per_hop": doc_limit_per_hop,
                 "total_doc_limit": total_doc_limit,
                 "rerank_diversity_mode": rerank_diversity_mode,
                 "rerank_diversity_lambda": rerank_diversity_lambda,
@@ -112,7 +128,6 @@ class Processor(FlowProcessor):
         self.doc_limit = doc_limit
         self.fetch_limit = fetch_limit
         self.max_hops = max_hops
-        self.doc_limit_per_hop = doc_limit_per_hop
         self.total_doc_limit = total_doc_limit
         self.rerank_diversity_mode = rerank_diversity_mode
         self.rerank_diversity_lambda = float(rerank_diversity_lambda)
@@ -124,7 +139,7 @@ class Processor(FlowProcessor):
         self.register_specification(
             ConsumerSpec(
                 name="request",
-                schema=DocumentRagQuery,
+                schema=MultiHopRagQuery,
                 handler=self.on_request,
                 concurrency=concurrency,
             )
@@ -170,7 +185,7 @@ class Processor(FlowProcessor):
         self.register_specification(
             ProducerSpec(
                 name="response",
-                schema=DocumentRagResponse,
+                schema=MultiHopRagResponse,
             )
         )
 
@@ -193,9 +208,10 @@ class Processor(FlowProcessor):
 
         try:
             props = msg.properties() or {}
-            request_id = props.get("id")
-            if not request_id:
+            raw_id = props.get("id")
+            if not isinstance(raw_id, str) or not raw_id.strip():
                 raise ValueError("Request message missing 'id' property")
+            request_id = raw_id
 
             v = msg.value()
             if v is None:
@@ -211,12 +227,21 @@ class Processor(FlowProcessor):
                 v.fetch_limit if v.fetch_limit > 0 else self.fetch_limit
             )
 
-            if v.collection is None:
-                collection = "default"
-            elif isinstance(v.collection, str):
-                collection = v.collection.strip() or "default"
-            else:
-                raise ValueError("collection must be a string")
+            validate_non_negative_int("max_hops", v.max_hops)
+            max_hops = v.max_hops if v.max_hops > 0 else self.max_hops
+            validate_max_hops(max_hops)
+
+            validate_non_negative_int("total_doc_limit", v.total_doc_limit)
+            total_doc_limit = (
+                v.total_doc_limit
+                if v.total_doc_limit > 0
+                else self.total_doc_limit
+            )
+
+            collection = validate_collection(v.collection)
+
+            if not isinstance(v.streaming, bool):
+                raise ValueError("streaming must be a boolean")
 
             async def fetch_chunk(
                 chunk_id: str, timeout: int | float = self.fetch_chunk_timeout,
@@ -232,9 +257,8 @@ class Processor(FlowProcessor):
                 fetch_chunk=fetch_chunk,
                 reranker_client=flow("reranker-request"),
                 verbose=True,
-                max_hops=self.max_hops,
-                doc_limit_per_hop=self.doc_limit_per_hop,
-                total_doc_limit=self.total_doc_limit,
+                max_hops=max_hops,
+                total_doc_limit=total_doc_limit,
                 rerank_diversity_mode=self.rerank_diversity_mode,
                 rerank_diversity_lambda=self.rerank_diversity_lambda,
                 kw_index_client=flow("keyword-index-request"),
@@ -255,7 +279,7 @@ class Processor(FlowProcessor):
                 ))
 
                 await flow("response").send(
-                    DocumentRagResponse(
+                    MultiHopRagResponse(
                         response=None,
                         explain_id=explain_id,
                         explain_graph=GRAPH_RETRIEVAL,
@@ -278,7 +302,7 @@ class Processor(FlowProcessor):
                     chunk: str, end_of_stream: bool,
                 ) -> None:
                     await flow("response").send(
-                        DocumentRagResponse(
+                        MultiHopRagResponse(
                             response=chunk,
                             end_of_stream=end_of_stream,
                             message_type="chunk",
@@ -300,7 +324,7 @@ class Processor(FlowProcessor):
                 )
 
                 await flow("response").send(
-                    DocumentRagResponse(
+                    MultiHopRagResponse(
                         response=None,
                         end_of_session=True,
                         message_type="end",
@@ -322,10 +346,11 @@ class Processor(FlowProcessor):
                 )
 
                 await flow("response").send(
-                    DocumentRagResponse(
+                    MultiHopRagResponse(
                         response=response,
                         end_of_stream=True,
                         end_of_session=True,
+                        message_type="chunk",
                         error=None,
                         in_token=usage.get("in_token"),
                         out_token=usage.get("out_token"),
@@ -342,9 +367,17 @@ class Processor(FlowProcessor):
                 f"MultiHop RAG service exception: {e}", exc_info=True,
             )
 
+            if not request_id:
+                logger.error(
+                    "Cannot send error response: request message lacked a "
+                    "valid correlation 'id' property; dropping uncorrelated "
+                    "error response"
+                )
+                return
+
             logger.debug("Sending error response...")
 
-            error_response = DocumentRagResponse(
+            error_response = MultiHopRagResponse(
                 response=None,
                 error=Error(
                     type="multihop-rag-error",
@@ -353,8 +386,6 @@ class Processor(FlowProcessor):
                 end_of_stream=True,
                 end_of_session=True,
             )
-
-            properties = {"id": request_id} if request_id is not None else {}
 
             response_producer = flow("response")
             if response_producer is None:
@@ -366,7 +397,7 @@ class Processor(FlowProcessor):
             try:
                 await response_producer.send(
                     error_response,
-                    properties=properties,
+                    properties={"id": request_id},
                 )
             except Exception as send_err:
                 logger.error(
@@ -383,40 +414,34 @@ class Processor(FlowProcessor):
             '-d', '--doc-limit',
             type=int,
             default=default_doc_limit,
-            help=f'Default document fetch limit (default: {default_doc_limit})',
+            help=f'Default document limit selected into the prompt; capped by '
+                 f'--total-doc-limit unless overridden per request '
+                 f'(default: {default_doc_limit})',
         )
 
         parser.add_argument(
             '--fetch-limit',
             type=int,
             default=default_fetch_limit,
-            help='Candidate chunks to fetch from the vector store and rerank '
-                 'before keeping the top doc-limit for the LLM '
-                 '(default: derive from doc-limit)',
+            help='Candidate chunks to fetch before reranking (or hybrid RRF '
+                 'fusion) before keeping the top doc-limit for the LLM '
+                 '(default: 0, derive from doc-limit)',
         )
 
         parser.add_argument(
             '--max-hops',
             type=int,
             default=DEFAULT_MAX_HOPS,
-            help=f'Maximum multi-hop retrieval iterations '
-                 f'(default: {DEFAULT_MAX_HOPS})',
-        )
-
-        parser.add_argument(
-            '--doc-limit-per-hop',
-            type=int,
-            default=DEFAULT_DOC_LIMIT_PER_HOP,
-            help=f'Chunks to fetch per follow-up query '
-                 f'(default: {DEFAULT_DOC_LIMIT_PER_HOP})',
+            help=f'Maximum retrieval hops; Part 1 implements single-hop '
+                 f'retrieval only (must be {DEFAULT_MAX_HOPS})',
         )
 
         parser.add_argument(
             '--total-doc-limit',
             type=int,
             default=DEFAULT_TOTAL_DOC_LIMIT,
-            help=f'Overall cap on accumulated unique chunks '
-                 f'(default: {DEFAULT_TOTAL_DOC_LIMIT})',
+            help=f'Overall safety cap on accumulated unique chunks; bounds '
+                 f'effective --doc-limit (default: {DEFAULT_TOTAL_DOC_LIMIT})',
         )
 
         parser.add_argument(

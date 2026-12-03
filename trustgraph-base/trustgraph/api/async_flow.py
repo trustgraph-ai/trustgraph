@@ -629,6 +629,36 @@ class AsyncFlowInstance:
         result = await self.request("document-rag", request_data)
         return result.get("response", "")
 
+    async def multihop_rag(
+        self,
+        query: str,
+        collection: str = "default",
+        doc_limit: int = 0,
+        fetch_limit: int = 0,
+        max_hops: int = 0,
+        total_doc_limit: int = 0,
+    ) -> str:
+        """
+        Execute a MultiHop RAG query (non-streaming; single-hop in Part 1).
+
+        Numeric overrides default to ``0`` to use processor defaults. Values
+        of ``max_hops > 1`` raise ``ValueError`` in Part 1.
+        """
+        from .flow import build_multihop_rag_request
+
+        request_data = build_multihop_rag_request(
+            query=query,
+            collection=collection,
+            doc_limit=doc_limit,
+            fetch_limit=fetch_limit,
+            max_hops=max_hops,
+            total_doc_limit=total_doc_limit,
+            streaming=False,
+        )
+
+        result = await self.request("multihop-rag", request_data)
+        return result.get("response", "")
+
     async def graph_embeddings_query(
         self, text: str, collection: str, limit: int = 10,
         rdf_type: str = "", attributes: dict = None,

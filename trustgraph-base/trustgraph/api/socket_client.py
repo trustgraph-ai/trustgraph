@@ -938,6 +938,93 @@ class SocketFlowInstance:
             streaming=True, include_provenance=True
         )
 
+    def multihop_rag(
+        self,
+        query: str,
+        collection: str = "default",
+        doc_limit: int = 0,
+        fetch_limit: int = 0,
+        max_hops: int = 0,
+        total_doc_limit: int = 0,
+        streaming: bool = False,
+    ) -> Union[TextCompletionResult, Iterator[RAGChunk]]:
+        """Execute a MultiHop RAG query with optional streaming (single-hop in Part 1)."""
+        from .flow import build_multihop_rag_request
+
+        request = build_multihop_rag_request(
+            query=query,
+            collection=collection,
+            doc_limit=doc_limit,
+            fetch_limit=fetch_limit,
+            max_hops=max_hops,
+            total_doc_limit=total_doc_limit,
+            streaming=streaming,
+        )
+
+        if streaming:
+            result = self.client._send_request_sync(
+                "multihop-rag", self.flow_id, request, streaming=True,
+            )
+            return self._rag_generator(result)
+
+        text_parts = []
+        in_token = None
+        out_token = None
+        model = None
+        for resp in self.client._send_request_sync(
+            "multihop-rag", self.flow_id, request, streaming_raw=True,
+        ):
+            if "error" in resp:
+                raise_from_error_dict(resp["error"])
+            msg_type = resp.get("message_type")
+            if msg_type == "explain":
+                continue
+            if msg_type != "end" and resp.get("response") is not None:
+                text_parts.append(resp["response"])
+            if resp.get("in_token") is not None:
+                in_token = resp["in_token"]
+            if resp.get("out_token") is not None:
+                out_token = resp["out_token"]
+            if resp.get("model") is not None:
+                model = resp["model"]
+            if resp.get("end_of_session"):
+                break
+
+        return TextCompletionResult(
+            text="".join(text_parts),
+            in_token=in_token,
+            out_token=out_token,
+            model=model,
+        )
+
+    def multihop_rag_explain(
+        self,
+        query: str,
+        collection: str = "default",
+        doc_limit: int = 0,
+        fetch_limit: int = 0,
+        max_hops: int = 0,
+        total_doc_limit: int = 0,
+    ) -> Iterator[Union[RAGChunk, ProvenanceEvent]]:
+        """Execute a MultiHop RAG query with inline explainability provenance events."""
+        from .flow import build_multihop_rag_request
+
+        request = build_multihop_rag_request(
+            query=query,
+            collection=collection,
+            doc_limit=doc_limit,
+            fetch_limit=fetch_limit,
+            max_hops=max_hops,
+            total_doc_limit=total_doc_limit,
+            streaming=True,
+        )
+        request["explainable"] = True
+
+        return self.client._send_request_sync(
+            "multihop-rag", self.flow_id, request,
+            streaming=True, include_provenance=True,
+        )
+
     def _rag_generator(self, result: Iterator[StreamingChunk]) -> Iterator[RAGChunk]:
         for chunk in result:
             if isinstance(chunk, RAGChunk):

@@ -586,6 +586,7 @@ _FLOW_SERVICES = {
     "graph-rag": "graph-rag:read",
     "graph-diff-rag": "graph-diff-rag:read",
     "document-rag": "document-rag:read",
+    "multihop-rag": "multihop-rag:read",
     "embeddings": "embeddings",
     "graph-embeddings": "graph-embeddings:read",
     "document-embeddings": "document-embeddings:read",

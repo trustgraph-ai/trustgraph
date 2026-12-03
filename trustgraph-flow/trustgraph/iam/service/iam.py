@@ -65,6 +65,7 @@ _READER_CAPS = {
     "graph-embeddings:read",
     "documents:read",
     "document-rag:read",
+    "multihop-rag:read",
     "document-embeddings:read",
     "entity-contexts:read",
     "rows:read",

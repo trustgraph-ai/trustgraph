@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, AsyncMock, patch, ANY
 import trustgraph.retrieval.multihop_rag as multihop_rag_pkg
 from trustgraph.retrieval.multihop_rag import rag as multihop_rag_module
 from trustgraph.retrieval.multihop_rag.rag import Processor, default_ident, run
-from trustgraph.schema import DocumentRagQuery, DocumentRagResponse, Triples
+from trustgraph.schema import MultiHopRagQuery, MultiHopRagResponse, Triples
 from trustgraph.messaging import TranslatorRegistry
 from trustgraph.provenance import GRAPH_RETRIEVAL
 from trustgraph.base import (
@@ -35,9 +35,18 @@ def _make_flow():
     response_producer = AsyncMock()
     explain_producer = AsyncMock()
     prompt_client = AsyncMock()
+    prompt_client.prompt.return_value = PromptResult(
+        response_type="text",
+        text="concept-1",
+        in_token=4,
+        out_token=2,
+        model="concept-model",
+    )
     embeddings_client = AsyncMock()
+    embeddings_client.embed.return_value = [[0.1, 0.2]]
     doc_embeddings_client = AsyncMock()
-    reranker_client = AsyncMock()
+    doc_embeddings_client.query.return_value = [MagicMock(chunk_id="chunk-1")]
+    reranker_client = None
     kw_index_client = AsyncMock()
 
     mapping = {
@@ -66,8 +75,7 @@ class TestMultiHopRagProcessorInitialization:
         assert processor.concurrency == 1
         assert processor.doc_limit == 20
         assert processor.fetch_limit == 0
-        assert processor.max_hops == 3
-        assert processor.doc_limit_per_hop == 5
+        assert processor.max_hops == 1
         assert processor.total_doc_limit == 30
         assert processor.fetch_chunk_timeout == 120
         assert processor.retrieval_mode == "vector"
@@ -83,8 +91,7 @@ class TestMultiHopRagProcessorInitialization:
             concurrency=2,
             doc_limit=12,
             fetch_limit=36,
-            max_hops=4,
-            doc_limit_per_hop=6,
+            max_hops=1,
             total_doc_limit=25,
             fetch_chunk_timeout=45,
             retrieval_mode="hybrid",
@@ -98,8 +105,7 @@ class TestMultiHopRagProcessorInitialization:
         assert processor.concurrency == 2
         assert processor.doc_limit == 12
         assert processor.fetch_limit == 36
-        assert processor.max_hops == 4
-        assert processor.doc_limit_per_hop == 6
+        assert processor.max_hops == 1
         assert processor.total_doc_limit == 25
         assert processor.fetch_chunk_timeout == 45
         assert processor.retrieval_mode == "hybrid"
@@ -119,7 +125,7 @@ class TestMultiHopRagProcessorInitialization:
 
         assert len(consumer_specs) == 1
         assert consumer_specs[0].name == "request"
-        assert consumer_specs[0].schema is DocumentRagQuery
+        assert consumer_specs[0].schema is MultiHopRagQuery
         assert consumer_specs[0].handler == processor.on_request
 
         assert any(isinstance(s, EmbeddingsClientSpec) for s in specs)
@@ -133,7 +139,7 @@ class TestMultiHopRagProcessorInitialization:
 
         producer_map = {s.name: s.schema for s in producer_specs}
         assert producer_map == {
-            "response": DocumentRagResponse,
+            "response": MultiHopRagResponse,
             "explainability": Triples,
         }
 
@@ -205,8 +211,7 @@ class TestMultiHopRagProcessorInitialization:
         args = parser.parse_args([
             "--doc-limit", "15",
             "--fetch-limit", "45",
-            "--max-hops", "4",
-            "--doc-limit-per-hop", "6",
+            "--max-hops", "1",
             "--total-doc-limit", "24",
             "--rerank-diversity-mode", "mmr",
             "--rerank-diversity-lambda", "0.5",
@@ -218,8 +223,7 @@ class TestMultiHopRagProcessorInitialization:
 
         assert args.doc_limit == 15
         assert args.fetch_limit == 45
-        assert args.max_hops == 4
-        assert args.doc_limit_per_hop == 6
+        assert args.max_hops == 1
         assert args.total_doc_limit == 24
         assert args.rerank_diversity_mode == "mmr"
         assert args.rerank_diversity_lambda == 0.5
@@ -239,7 +243,7 @@ class TestMultiHopRagProcessorConfigValidation:
         ({"fetch_chunk_timeout": float("nan")}, "fetch_chunk_timeout"),
         ({"fetch_chunk_timeout": float("inf")}, "fetch_chunk_timeout"),
         ({"max_hops": 0}, "max_hops"),
-        ({"doc_limit_per_hop": 0}, "doc_limit_per_hop"),
+        ({"max_hops": 2}, "max_hops"),
         ({"total_doc_limit": 0}, "total_doc_limit"),
         ({"retrieval_mode": "invalid"}, "retrieval_mode"),
         ({"vector_weight": -1.0}, "vector_weight"),
@@ -268,8 +272,7 @@ class TestMultiHopRagProcessorRequestHandling:
             taskgroup=MagicMock(),
             id="test-multihop",
             doc_limit=15,
-            max_hops=4,
-            doc_limit_per_hop=6,
+            max_hops=1,
             total_doc_limit=24,
         )
 
@@ -281,11 +284,13 @@ class TestMultiHopRagProcessorRequestHandling:
         )
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(
+        msg.value.return_value = MultiHopRagQuery(
             query="Compare v2 and v3 auth",
             collection="arch-docs",
             doc_limit=8,
             fetch_limit=24,
+            max_hops=1,
+            total_doc_limit=16,
             streaming=False,
         )
         msg.properties.return_value = {"id": "req-123"}
@@ -301,9 +306,8 @@ class TestMultiHopRagProcessorRequestHandling:
             fetch_chunk=ANY,
             reranker_client=mapping["reranker-request"],
             verbose=True,
-            max_hops=4,
-            doc_limit_per_hop=6,
-            total_doc_limit=24,
+            max_hops=1,
+            total_doc_limit=16,
             rerank_diversity_mode="none",
             rerank_diversity_lambda=0.7,
             kw_index_client=mapping["keyword-index-request"],
@@ -327,7 +331,8 @@ class TestMultiHopRagProcessorRequestHandling:
         sent_response = response_producer.send.call_args[0][0]
         sent_props = response_producer.send.call_args.kwargs["properties"]
 
-        assert isinstance(sent_response, DocumentRagResponse)
+        assert isinstance(sent_response, MultiHopRagResponse)
+        assert sent_response.message_type == "chunk"
         assert sent_response.response == "Multi-hop answer"
         assert sent_response.end_of_stream is True
         assert sent_response.end_of_session is True
@@ -346,6 +351,7 @@ class TestMultiHopRagProcessorRequestHandling:
             taskgroup=MagicMock(),
             doc_limit=12,
             fetch_limit=30,
+            total_doc_limit=22,
         )
 
         mock_rag = AsyncMock()
@@ -356,11 +362,13 @@ class TestMultiHopRagProcessorRequestHandling:
         )
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(
+        msg.value.return_value = MultiHopRagQuery(
             query="Question using defaults",
             collection="",
             doc_limit=0,
             fetch_limit=0,
+            max_hops=0,
+            total_doc_limit=0,
             streaming=False,
         )
         msg.properties.return_value = {"id": "req-defaults"}
@@ -368,6 +376,9 @@ class TestMultiHopRagProcessorRequestHandling:
         flow, _ = _make_flow()
 
         await processor.on_request(msg, MagicMock(), flow)
+
+        assert mock_rag_class.call_args.kwargs["max_hops"] == 1
+        assert mock_rag_class.call_args.kwargs["total_doc_limit"] == 22
 
         mock_rag.query.assert_awaited_once_with(
             "Question using defaults",
@@ -401,7 +412,7 @@ class TestMultiHopRagProcessorRequestHandling:
         mock_rag_class.return_value = mock_rag
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(
+        msg.value.return_value = MultiHopRagQuery(
             query="Streaming question",
             collection="default",
             doc_limit=5,
@@ -454,7 +465,7 @@ class TestMultiHopRagProcessorRequestHandling:
         )
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(query="Timeout test")
+        msg.value.return_value = MultiHopRagQuery(query="Timeout test")
         msg.properties.return_value = {"id": "req-timeout"}
 
         flow, _ = _make_flow()
@@ -471,10 +482,13 @@ class TestMultiHopRagProcessorRequestHandling:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("payload,expected_msg", [
         (None, "Empty request payload"),
-        (DocumentRagQuery(query=""), "query must be a non-empty string"),
-        (DocumentRagQuery(query="   "), "query must be a non-empty string"),
-        (DocumentRagQuery(query="q", doc_limit=-1), "doc_limit must be an integer >= 0"),
-        (DocumentRagQuery(query="q", fetch_limit=-5), "fetch_limit must be an integer >= 0"),
+        (MultiHopRagQuery(query=""), "query must be a non-empty string"),
+        (MultiHopRagQuery(query="   "), "query must be a non-empty string"),
+        (MultiHopRagQuery(query="q", doc_limit=-1), "doc_limit must be an integer >= 0"),
+        (MultiHopRagQuery(query="q", fetch_limit=-5), "fetch_limit must be an integer >= 0"),
+        (MultiHopRagQuery(query="q", max_hops=2), "max_hops=2 is not supported yet"),
+        (MultiHopRagQuery(query="q", max_hops=-1), "max_hops must be an integer >= 0"),
+        (MultiHopRagQuery(query="q", total_doc_limit=-1), "total_doc_limit"),
     ])
     async def test_invalid_request_sends_error_response(
         self, payload, expected_msg,
@@ -492,7 +506,7 @@ class TestMultiHopRagProcessorRequestHandling:
         response_producer = mapping["response"]
         response_producer.send.assert_awaited_once()
         sent = response_producer.send.call_args[0][0]
-        assert isinstance(sent, DocumentRagResponse)
+        assert isinstance(sent, MultiHopRagResponse)
         assert sent.response is None
         assert sent.error is not None
         assert sent.error.type == "multihop-rag-error"
@@ -504,26 +518,24 @@ class TestMultiHopRagProcessorRequestHandling:
         }
 
     @pytest.mark.asyncio
-    async def test_missing_request_id_property_sends_error_response(self):
+    @pytest.mark.parametrize("bad_props", [{}, {"id": ""}, {"id": "   "}, {"id": None}])
+    async def test_missing_or_empty_request_id_logs_without_publishing_error(
+        self, bad_props, caplog,
+    ):
         processor = Processor(taskgroup=MagicMock())
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(query="Hello")
-        msg.properties.return_value = {}
+        msg.value.return_value = MultiHopRagQuery(query="Hello")
+        msg.properties.return_value = bad_props
 
         flow, mapping = _make_flow()
 
-        await processor.on_request(msg, MagicMock(), flow)
+        with caplog.at_level("ERROR"):
+            await processor.on_request(msg, MagicMock(), flow)
 
         response_producer = mapping["response"]
-        response_producer.send.assert_awaited_once()
-        sent = response_producer.send.call_args[0][0]
-        assert sent.error is not None
-        assert sent.error.type == "multihop-rag-error"
-        assert "id" in sent.error.message
-        assert sent.end_of_stream is True
-        assert sent.end_of_session is True
-        assert response_producer.send.call_args.kwargs["properties"] == {}
+        response_producer.send.assert_not_awaited()
+        assert "correlation" in caplog.text.lower() or "id" in caplog.text.lower()
 
     @patch("trustgraph.retrieval.multihop_rag.rag.MultiHopRag")
     @pytest.mark.asyncio
@@ -538,7 +550,7 @@ class TestMultiHopRagProcessorRequestHandling:
         mock_rag_class.return_value = mock_rag
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(
+        msg.value.return_value = MultiHopRagQuery(
             query="Failure test",
             streaming=streaming,
         )
@@ -566,7 +578,7 @@ class TestMultiHopRagProcessorRequestHandling:
         processor = Processor(taskgroup=MagicMock(), retrieval_mode="hybrid")
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(query="Hybrid query")
+        msg.value.return_value = MultiHopRagQuery(query="Hybrid query")
         msg.properties.return_value = {"id": "req-no-kw"}
 
         flow, mapping = _make_flow()
@@ -590,7 +602,6 @@ class TestMultiHopRagProcessorRequestHandling:
     async def test_whitespace_collection_defaults_and_non_string_errors(self):
         processor = Processor(taskgroup=MagicMock())
 
-        # Whitespace-only collection should normalize to "default"
         flow_ok, mapping_ok = _make_flow()
         mapping_ok["prompt-request"].document_prompt.return_value = PromptResult(
             response_type="text",
@@ -600,7 +611,7 @@ class TestMultiHopRagProcessorRequestHandling:
             model="m",
         )
         msg_ok = MagicMock()
-        msg_ok.value.return_value = DocumentRagQuery(
+        msg_ok.value.return_value = MultiHopRagQuery(
             query="Valid question",
             collection="   ",
         )
@@ -608,14 +619,13 @@ class TestMultiHopRagProcessorRequestHandling:
 
         await processor.on_request(msg_ok, MagicMock(), flow_ok)
 
-        sent_ok = mapping_ok["response"].send.call_args[0][0]
+        sent_ok = mapping_ok["response"].send.call_args_list[-1][0][0]
         assert sent_ok.error is None
         assert sent_ok.response == "ok"
 
-        # Non-string collection should produce a deterministic error response
         flow_bad, mapping_bad = _make_flow()
         msg_bad = MagicMock()
-        msg_bad.value.return_value = DocumentRagQuery(
+        msg_bad.value.return_value = MultiHopRagQuery(
             query="Valid question",
             collection=123,  # type: ignore[arg-type]
         )
@@ -636,18 +646,17 @@ class TestMultiHopRagProcessorRequestHandling:
         mapping["prompt-request"].document_prompt.side_effect = TimeoutError()
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(query="Timeout with empty msg")
+        msg.value.return_value = MultiHopRagQuery(query="Timeout with empty msg")
         msg.properties.return_value = {"id": "req-empty-err"}
 
         await processor.on_request(msg, MagicMock(), flow)
 
-        sent = mapping["response"].send.call_args[0][0]
+        sent = mapping["response"].send.call_args_list[-1][0][0]
         assert sent.error is not None
         assert sent.error.type == "multihop-rag-error"
         assert sent.error.message == "TimeoutError"
 
-        # Verify the upstream gateway translator preserves the error and marks final
-        translator = TranslatorRegistry.get_response_translator("document-rag")
+        translator = TranslatorRegistry.get_response_translator("multihop-rag")
         encoded, is_final = translator.encode_with_completion(sent)
         assert is_final is True
         assert encoded["error"] == {
@@ -669,7 +678,7 @@ class TestMultiHopRagProcessorRequestHandling:
         mapping["prompt-request"].document_prompt.side_effect = failing_stream
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(
+        msg.value.return_value = MultiHopRagQuery(
             query="Mid-stream failure test",
             streaming=True,
         )
@@ -677,14 +686,13 @@ class TestMultiHopRagProcessorRequestHandling:
 
         await processor.on_request(msg, MagicMock(), flow)
 
+        # Expect 3 explain frames (question, grounding, exploration) + partial chunk + error frame
         calls = mapping["response"].send.call_args_list
-        assert len(calls) == 2
-
-        chunk_msg, err_msg = calls[0][0][0], calls[1][0][0]
+        chunk_msg, err_msg = calls[-2][0][0], calls[-1][0][0]
         assert chunk_msg.message_type == "chunk"
         assert chunk_msg.response == "Partial chunk "
         assert chunk_msg.end_of_stream is False
-        assert calls[0].kwargs["properties"] == {"id": "req-mid-stream"}
+        assert calls[-2].kwargs["properties"] == {"id": "req-mid-stream"}
 
         assert err_msg.response is None
         assert err_msg.error is not None
@@ -692,7 +700,7 @@ class TestMultiHopRagProcessorRequestHandling:
         assert err_msg.error.message == "Upstream stream dropped"
         assert err_msg.end_of_stream is True
         assert err_msg.end_of_session is True
-        assert calls[1].kwargs["properties"] == {"id": "req-mid-stream"}
+        assert calls[-1].kwargs["properties"] == {"id": "req-mid-stream"}
 
     @pytest.mark.asyncio
     async def test_error_response_send_failure_does_not_raise_secondary_exception(
@@ -700,31 +708,26 @@ class TestMultiHopRagProcessorRequestHandling:
     ):
         processor = Processor(taskgroup=MagicMock())
         flow, mapping = _make_flow()
-        mapping["prompt-request"].document_prompt.side_effect = RuntimeError(
-            "Primary failure"
-        )
+        mapping["prompt-request"].prompt.side_effect = RuntimeError("Primary failure")
         mapping["response"].send.side_effect = ConnectionError("Broker gone")
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(query="Secondary failure")
+        msg.value.return_value = MultiHopRagQuery(query="Secondary failure")
         msg.properties.return_value = {"id": "req-sec-err"}
 
-        # Must not propagate secondary exception out of on_request
         await processor.on_request(msg, MagicMock(), flow)
 
-        mapping["response"].send.assert_awaited_once()
+        assert mapping["response"].send.await_count >= 1
 
     @pytest.mark.asyncio
     async def test_missing_response_producer_in_error_path_does_not_raise(self):
         processor = Processor(taskgroup=MagicMock())
         flow, mapping = _make_flow()
         mapping["response"] = None
-        mapping["prompt-request"].document_prompt.side_effect = RuntimeError(
-            "Primary failure"
-        )
+        mapping["prompt-request"].prompt.side_effect = RuntimeError("Primary failure")
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(query="No response producer")
+        msg.value.return_value = MultiHopRagQuery(query="No response producer")
         msg.properties.return_value = {"id": "req-no-prod"}
 
         await processor.on_request(msg, MagicMock(), flow)
@@ -761,18 +764,16 @@ class TestMultiHopRagProcessorRequestHandling:
                 model="model-b",
             )
 
-        mapping["prompt-request"].document_prompt.side_effect = (
-            fake_document_prompt
-        )
+        mapping["prompt-request"].document_prompt.side_effect = fake_document_prompt
 
         msg_a = MagicMock()
-        msg_a.value.return_value = DocumentRagQuery(
+        msg_a.value.return_value = MultiHopRagQuery(
             query="Question A", collection="coll-a", streaming=True,
         )
         msg_a.properties.return_value = {"id": "req-a"}
 
         msg_b = MagicMock()
-        msg_b.value.return_value = DocumentRagQuery(
+        msg_b.value.return_value = MultiHopRagQuery(
             query="Question B", collection="coll-b", streaming=False,
         )
         msg_b.properties.return_value = {"id": "req-b"}
@@ -782,10 +783,12 @@ class TestMultiHopRagProcessorRequestHandling:
             processor.on_request(msg_b, MagicMock(), flow),
         )
 
-        by_id: dict[str, list[DocumentRagResponse]] = {"req-a": [], "req-b": []}
+        by_id: dict[str, list[MultiHopRagResponse]] = {"req-a": [], "req-b": []}
         for call in mapping["response"].send.call_args_list:
             req_id = call.kwargs["properties"]["id"]
-            by_id[req_id].append(call[0][0])
+            resp = call[0][0]
+            if resp.message_type != "explain":
+                by_id[req_id].append(resp)
 
         assert len(by_id["req-a"]) == 2
         assert by_id["req-a"][0].message_type == "chunk"
@@ -823,7 +826,7 @@ class TestMultiHopRagProcessorRequestHandling:
         mock_rag_class.return_value = mock_rag
 
         msg = MagicMock()
-        msg.value.return_value = DocumentRagQuery(
+        msg.value.return_value = MultiHopRagQuery(
             query="Explainable question",
             collection="docs-coll",
             streaming=False,
@@ -832,7 +835,6 @@ class TestMultiHopRagProcessorRequestHandling:
 
         await processor.on_request(msg, MagicMock(), flow)
 
-        # Verify explainability producer received Triples with Metadata
         mapping["explainability"].send.assert_awaited_once()
         sent_triples = mapping["explainability"].send.call_args[0][0]
         assert isinstance(sent_triples, Triples)
@@ -840,7 +842,6 @@ class TestMultiHopRagProcessorRequestHandling:
         assert sent_triples.metadata.collection == "docs-coll"
         assert sent_triples.triples == sample_triples
 
-        # Verify response producer got explain frame followed by final response
         resp_calls = mapping["response"].send.call_args_list
         assert len(resp_calls) == 2
         explain_resp = resp_calls[0][0][0]
@@ -850,10 +851,76 @@ class TestMultiHopRagProcessorRequestHandling:
         assert explain_resp.explain_triples == sample_triples
         assert resp_calls[0].kwargs["properties"] == {"id": "req-explain"}
 
-        # Verify librarian saved answer
         flow.librarian.save_document.assert_awaited_once_with(
             doc_id="urn:answer:1",
             content="Final answer text",
             title="MultiHopRAG Answer: Explainable question...",
             document_type="answer",
         )
+
+    def test_startup_warns_when_doc_limit_exceeds_total_doc_limit(self, caplog):
+        with caplog.at_level("WARNING"):
+            processor = Processor(
+                taskgroup=MagicMock(),
+                doc_limit=50,
+                total_doc_limit=30,
+            )
+
+        assert processor.doc_limit == 50
+        assert processor.total_doc_limit == 30
+        assert "doc_limit (50) exceeds total_doc_limit (30)" in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw_collection,expected_collection", [
+        (None, "default"),
+        ("", "default"),
+        ("   ", "default"),
+        ("legal", "legal"),
+        ("  legal  ", "legal"),
+    ])
+    async def test_collection_normalization_contract_in_processor(
+        self, raw_collection, expected_collection,
+    ):
+        processor = Processor(taskgroup=MagicMock())
+        flow, mapping = _make_flow()
+        mapping["prompt-request"].document_prompt.return_value = PromptResult(
+            response_type="text",
+            text="ok",
+            in_token=5,
+            out_token=2,
+            model="m",
+        )
+
+        msg = MagicMock()
+        msg.value.return_value = MultiHopRagQuery(
+            query="Collection check",
+            collection=raw_collection,  # type: ignore[arg-type]
+        )
+        msg.properties.return_value = {"id": "req-coll-norm"}
+
+        await processor.on_request(msg, MagicMock(), flow)
+
+        sent = mapping["response"].send.call_args_list[-1][0][0]
+        assert sent.error is None
+        assert mapping["document-embeddings-request"].query.call_args.kwargs["collection"] == expected_collection
+        assert mapping["explainability"].send.call_args_list[0][0][0].metadata.collection == expected_collection
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad_collection", [123, True, ["default"], {"c": 1}])
+    async def test_non_string_collection_sends_error_response(self, bad_collection):
+        processor = Processor(taskgroup=MagicMock())
+        flow, mapping = _make_flow()
+
+        msg = MagicMock()
+        msg.value.return_value = MultiHopRagQuery(
+            query="Bad collection",
+            collection=bad_collection,  # type: ignore[arg-type]
+        )
+        msg.properties.return_value = {"id": "req-coll-bad"}
+
+        await processor.on_request(msg, MagicMock(), flow)
+
+        sent = mapping["response"].send.call_args[0][0]
+        assert sent.error is not None
+        assert sent.error.type == "multihop-rag-error"
+        assert "collection" in sent.error.message

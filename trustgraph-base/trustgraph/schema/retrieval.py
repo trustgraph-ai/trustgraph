@@ -113,6 +113,34 @@ class DocumentRagResponse:
 
 ############################################################################
 
+# MultiHop RAG text retrieval
+
+@dataclass
+class MultiHopRagQuery:
+    query: str = ""
+    collection: str = ""
+    doc_limit: int = 0            # chunks selected into synthesis prompt (0 = processor default)
+    fetch_limit: int = 0          # candidate pool fetched before reranking (0 = derive/default)
+    max_hops: int = 0             # max retrieval hops (0 = processor default; Part 1 supports max_hops <= 1)
+    total_doc_limit: int = 0      # overall cap on unique chunks passed to synthesis (0 = processor default)
+    streaming: bool = False
+
+@dataclass
+class MultiHopRagResponse:
+    error: Error | None = None
+    response: str | None = ""
+    end_of_stream: bool = False       # LLM response stream complete
+    explain_id: str | None = None     # Root URI for this explain step
+    explain_graph: str | None = None  # Named graph (e.g., urn:graph:retrieval)
+    explain_triples: list[Triple] = field(default_factory=list)  # Provenance triples for this step
+    message_type: str = ""            # "chunk", "explain", or "end"
+    end_of_session: bool = False      # Entire session complete
+    in_token: int | None = None
+    out_token: int | None = None
+    model: str | None = None
+
+############################################################################
+
 # Lookups
 
 @dataclass
