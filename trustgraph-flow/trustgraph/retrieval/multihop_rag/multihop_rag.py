@@ -1,26 +1,145 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+import uuid
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Any
 
-from ..document_rag.document_rag import Query
+from trustgraph.provenance import (
+    GRAPH_RETRIEVAL,
+    docrag_chunk_selection_triples,
+    docrag_exploration_triples,
+    docrag_exploration_uri,
+    docrag_focus_uri,
+    docrag_grounding_uri,
+    docrag_question_triples,
+    docrag_question_uri,
+    docrag_synthesis_triples,
+    docrag_synthesis_uri,
+    grounding_triples,
+    set_graph,
+)
+
+from ..document_rag.document_rag import OVERFETCH_FACTOR, Query, rrf_fuse
+from ..document_rag.rerank import RerankCandidate, mmr_select
 
 logger = logging.getLogger(__name__)
 
 VALID_RETRIEVAL_MODES = ("vector", "keyword", "hybrid")
 VALID_RERANK_DIVERSITY_MODES = ("none", "mmr")
 
-DEFAULT_MAX_HOPS = 3
-DEFAULT_DOC_LIMIT_PER_HOP = 5
+MAX_SUPPORTED_HOPS = 1
+DEFAULT_MAX_HOPS = 1
 DEFAULT_TOTAL_DOC_LIMIT = 30
+
+
+async def _gather_strict(*coroutines: Awaitable[Any]) -> list[Any]:
+    """Run coroutines concurrently; cancel remaining tasks cleanly on first failure or cancellation."""
+    if not coroutines:
+        return []
+
+    tasks = [asyncio.create_task(coro) for coro in coroutines]
+    pending: set[asyncio.Task[Any]] = set(tasks)
+    first_exc: BaseException | None = None
+    any_cancelled = False
+
+    try:
+        while pending:
+            done, pending = await asyncio.wait(
+                pending, return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in tasks:
+                if task not in done:
+                    continue
+                if task.cancelled():
+                    any_cancelled = True
+                else:
+                    exc = task.exception()
+                    if exc is not None and first_exc is None:
+                        first_exc = exc
+
+            if first_exc is not None or any_cancelled:
+                break
+    except BaseException:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    if first_exc is not None or any_cancelled:
+        for p in pending:
+            p.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for task in tasks:
+            if task.done() and not task.cancelled():
+                task.exception()
+        if first_exc is not None:
+            raise first_exc
+        raise asyncio.CancelledError()
+
+    return [task.result() for task in tasks]
+
+
+def validate_collection(value: Any) -> str:
+    """Normalize None/blank collections to 'default' and reject non-strings."""
+    if value is None:
+        return "default"
+    if not isinstance(value, str):
+        raise ValueError(f"collection must be a string, got {value!r}")
+    return value.strip() or "default"
+
+
+def _validate_reranker_results(
+    results: Any, doc_count: int,
+) -> list[tuple[int, float]]:
+    """Validate and deduplicate reranker results against the candidate pool."""
+    if results is None:
+        raise ValueError("Reranker returned None instead of a result list")
+
+    validated: list[tuple[int, float]] = []
+    seen: set[int] = set()
+    for r in results:
+        raw_id = getattr(r, "document_id", None)
+        if isinstance(raw_id, bool) or not isinstance(raw_id, (int, str)):
+            raise ValueError(f"Invalid reranker document_id: {raw_id!r}")
+        if isinstance(raw_id, str):
+            raw_id = raw_id.strip()
+        try:
+            idx = int(raw_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Invalid reranker document_id: {raw_id!r}"
+            ) from exc
+        if idx < 0 or idx >= doc_count:
+            raise ValueError(
+                f"Reranker document_id {idx} out of range [0, {doc_count - 1}]"
+            )
+        if idx in seen:
+            continue
+        seen.add(idx)
+        validated.append((idx, r.score))
+    return validated
 
 
 def validate_positive_int(name: str, value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be an integer >= 1, got {value!r}")
     return value
+
+
+def validate_max_hops(value: Any) -> int:
+    hops = validate_positive_int("max_hops", value)
+    if hops > MAX_SUPPORTED_HOPS:
+        raise ValueError(
+            f"max_hops={hops} is not supported yet: Part 1 implements "
+            f"single-hop retrieval only (max_hops must be {MAX_SUPPORTED_HOPS})"
+        )
+    return hops
 
 
 def validate_non_negative_int(name: str, value: Any) -> int:
@@ -54,7 +173,6 @@ def validate_non_negative_number(name: str, value: Any) -> float:
 def validate_retrieval_config(
     *,
     max_hops: int,
-    doc_limit_per_hop: int,
     total_doc_limit: int,
     retrieval_mode: str,
     vector_weight: float,
@@ -62,8 +180,7 @@ def validate_retrieval_config(
     rerank_diversity_mode: str,
     rerank_diversity_lambda: float,
 ) -> None:
-    validate_positive_int("max_hops", max_hops)
-    validate_positive_int("doc_limit_per_hop", doc_limit_per_hop)
+    validate_max_hops(max_hops)
     validate_positive_int("total_doc_limit", total_doc_limit)
 
     if retrieval_mode not in VALID_RETRIEVAL_MODES:
@@ -72,8 +189,12 @@ def validate_retrieval_config(
             f"got {retrieval_mode!r}"
         )
 
-    validate_non_negative_number("vector_weight", vector_weight)
-    validate_non_negative_number("keyword_weight", keyword_weight)
+    vw = validate_non_negative_number("vector_weight", vector_weight)
+    kw = validate_non_negative_number("keyword_weight", keyword_weight)
+    if retrieval_mode == "hybrid" and (vw + kw) <= 0.0:
+        raise ValueError(
+            "hybrid retrieval_mode requires vector_weight + keyword_weight > 0"
+        )
 
     if rerank_diversity_mode not in VALID_RERANK_DIVERSITY_MODES:
         raise ValueError(
@@ -84,23 +205,33 @@ def validate_retrieval_config(
     if (
         isinstance(rerank_diversity_lambda, bool)
         or not isinstance(rerank_diversity_lambda, (int, float))
+        or not math.isfinite(rerank_diversity_lambda)
         or not (0.0 <= rerank_diversity_lambda <= 1.0)
     ):
         raise ValueError(
-            "rerank_diversity_lambda must be a number between 0.0 and 1.0, "
+            "rerank_diversity_lambda must be a finite number between 0.0 and 1.0, "
             f"got {rerank_diversity_lambda!r}"
         )
 
 
 class MultiHopRag:
     """
-    Foundation class for iterative multi-hop document RAG.
+    Document RAG engine structured for iterative multi-hop retrieval.
 
-    Reuses the shared ``Query`` helper from ``document_rag`` for retrieval
-    operations and structures the pipeline into ``_retrieve_context`` and
-    ``_synthesize`` stages so subsequent iterations can add initial retrieval,
-    LLM reflection, follow-up queries, bounded orchestration, deduplication,
-    and provenance without changing the service boundary.
+    Part 1 implements functional single-hop retrieval with strict error
+    propagation (``max_hops=1`` only). Part 2 will extend ``_retrieve_context``
+    with LLM reflection, follow-up retrieval queries, bounded multi-hop
+    orchestration, and cross-hop chunk accumulation.
+
+    Limit semantics and precedence:
+      - ``doc_limit``: target number of chunks passed to synthesis (post-rerank).
+      - ``total_doc_limit``: safety cap on total unique chunks passed to
+        synthesis. Effective synthesis limit is ``min(doc_limit, total_doc_limit)``.
+      - ``fetch_limit``: candidate pool fetched before reranking. When ``0``
+        and a reranker is wired, derives ``OVERFETCH_FACTOR * effective_doc_limit``;
+        always raised to at least ``effective_doc_limit``. Without a reranker,
+        candidates are truncated to ``effective_doc_limit`` after deduplication.
+      - ``max_hops``: must be ``1`` in Part 1; values ``> 1`` fail fast.
     """
 
     def __init__(
@@ -112,7 +243,6 @@ class MultiHopRag:
         reranker_client: Any = None,
         verbose: bool = False,
         max_hops: int = DEFAULT_MAX_HOPS,
-        doc_limit_per_hop: int = DEFAULT_DOC_LIMIT_PER_HOP,
         total_doc_limit: int = DEFAULT_TOTAL_DOC_LIMIT,
         rerank_diversity_mode: str = "none",
         rerank_diversity_lambda: float = 0.7,
@@ -132,7 +262,6 @@ class MultiHopRag:
 
         validate_retrieval_config(
             max_hops=max_hops,
-            doc_limit_per_hop=doc_limit_per_hop,
             total_doc_limit=total_doc_limit,
             retrieval_mode=retrieval_mode,
             vector_weight=vector_weight,
@@ -157,7 +286,6 @@ class MultiHopRag:
         self.kw_index_client = kw_index_client
 
         self.max_hops = max_hops
-        self.doc_limit_per_hop = doc_limit_per_hop
         self.total_doc_limit = total_doc_limit
         self.rerank_diversity_mode = rerank_diversity_mode
         self.rerank_diversity_lambda = float(rerank_diversity_lambda)
@@ -185,6 +313,49 @@ class MultiHopRag:
             track_usage=track_usage,
         )
 
+    async def _get_vector_matches_strict(
+        self,
+        q: Query,
+        concepts: list[str],
+    ) -> list[Any]:
+        """Dense retrieval with strict error propagation and task cleanup."""
+        vectors = await q.get_vectors(concepts)
+        if not vectors:
+            return []
+
+        per_concept_limit = max(1, q.fetch_limit // len(vectors))
+
+        async def query_concept(vec: Any) -> list[Any]:
+            return await self.doc_embeddings_client.query(
+                vector=vec,
+                limit=per_concept_limit,
+                collection=q.collection,
+            )
+
+        results = await _gather_strict(*(query_concept(v) for v in vectors))
+
+        seen: set[str] = set()
+        chunk_matches: list[Any] = []
+        for matches in results:
+            for match in matches:
+                if match.chunk_id and match.chunk_id not in seen:
+                    seen.add(match.chunk_id)
+                    chunk_matches.append(match)
+        return chunk_matches
+
+    @staticmethod
+    def _deduplicate_matches(matches: list[Any], limit: int) -> list[Any]:
+        seen: set[str] = set()
+        deduped: list[Any] = []
+        for match in matches:
+            chunk_id = getattr(match, "chunk_id", None)
+            if chunk_id and chunk_id not in seen:
+                seen.add(chunk_id)
+                deduped.append(match)
+                if len(deduped) >= limit:
+                    break
+        return deduped
+
     async def _retrieve_context(
         self,
         query: str,
@@ -194,16 +365,187 @@ class MultiHopRag:
         fetch_limit: int,
         track_usage: Callable[[Any], None],
         explain_callback: Callable[[Any, str], Awaitable[None]] | None = None,
-    ) -> tuple[list[str], list[str]]:
+        *,
+        session_id: str | None = None,
+        q_uri: str | None = None,
+        gnd_uri: str | None = None,
+        exp_uri: str | None = None,
+        foc_uri: str | None = None,
+    ) -> tuple[list[str], list[str], bool]:
         """
-        Extension point for multi-hop document retrieval.
+        Execute single-hop document retrieval with strict error propagation.
 
-        Part 1 skeleton: returns an empty document set. Subsequent parts will
-        implement initial retrieval via ``_create_query``, LLM-based
-        reflection, follow-up retrieval queries, bounded multi-hop
-        orchestration, chunk deduplication, and provenance emission.
+        Reuses ``Query`` lower-level methods (``extract_concepts``,
+        ``get_vectors``, ``get_keyword_matches``), ``rrf_fuse``, and
+        ``mmr_select`` from ``document_rag`` without swallowing retrieval or
+        chunk-fetch exceptions.
+
+        Returns:
+            tuple: ``(docs, chunk_ids, reranked)`` where ``reranked`` is True
+                when the reranker executed and emitted a Focus provenance node.
         """
-        return [], []
+        reranked = False
+
+        effective_doc_limit = min(doc_limit, self.total_doc_limit)
+        if self.reranker_client is not None:
+            fl = fetch_limit or (OVERFETCH_FACTOR * effective_doc_limit)
+            fetch_count = max(fl, effective_doc_limit)
+        elif self.retrieval_mode == "hybrid":
+            fetch_count = (
+                max(fetch_limit, effective_doc_limit)
+                if fetch_limit > 0
+                else effective_doc_limit
+            )
+        else:
+            fetch_count = effective_doc_limit
+
+        q = self._create_query(
+            workspace=workspace,
+            collection=collection,
+            fetch_limit=fetch_count,
+            track_usage=track_usage,
+        )
+
+        # Grounding: skip concept extraction LLM call in keyword-only mode
+        if self.retrieval_mode == "keyword":
+            concepts = [query]
+        else:
+            concepts = await q.extract_concepts(query)
+
+        if explain_callback and q_uri and gnd_uri:
+            cu = getattr(q, "concepts_usage", None)
+            gnd_triples = set_graph(
+                grounding_triples(
+                    gnd_uri,
+                    q_uri,
+                    concepts,
+                    in_token=cu.in_token if cu else None,
+                    out_token=cu.out_token if cu else None,
+                    model=cu.model if cu else None,
+                ),
+                GRAPH_RETRIEVAL,
+            )
+            await explain_callback(gnd_triples, gnd_uri)
+
+        # Candidate retrieval (strict: any vector or keyword error fails request)
+        if self.retrieval_mode == "keyword":
+            raw_matches = await q.get_keyword_matches(query)
+        elif self.retrieval_mode == "hybrid":
+            vector_matches, keyword_matches = await _gather_strict(
+                self._get_vector_matches_strict(q, concepts),
+                q.get_keyword_matches(query),
+            )
+            raw_matches = rrf_fuse(
+                [vector_matches, keyword_matches],
+                [self.vector_weight, self.keyword_weight],
+                fetch_count,
+            )
+        else:
+            raw_matches = await self._get_vector_matches_strict(q, concepts)
+
+        candidate_limit = (
+            fetch_count
+            if self.reranker_client is not None
+            else effective_doc_limit
+        )
+        chunk_matches = self._deduplicate_matches(raw_matches, candidate_limit)
+
+        # Strict sequential chunk content fetch (matches Document RAG in Part 1;
+        # bounded-concurrency fetching is deferred to Part 2 where multiple hops
+        # may multiply librarian round-trips). Propagates any librarian error.
+        docs: list[str] = []
+        chunk_ids: list[str] = []
+        for match in chunk_matches:
+            content = await self.fetch_chunk(match.chunk_id)
+            docs.append(content)
+            chunk_ids.append(match.chunk_id)
+
+        if explain_callback and gnd_uri and exp_uri:
+            exp_triples = set_graph(
+                docrag_exploration_triples(
+                    exp_uri, gnd_uri, len(chunk_ids), chunk_ids,
+                ),
+                GRAPH_RETRIEVAL,
+            )
+            await explain_callback(exp_triples, exp_uri)
+
+        # Optional cross-encoder reranking and MMR diversity selection
+        if self.reranker_client is not None and docs:
+            use_diversity = self.rerank_diversity_mode == "mmr"
+            rerank_limit = len(docs) if use_diversity else effective_doc_limit
+
+            results = await self.reranker_client.rerank(
+                queries=[{"id": "0", "text": query}],
+                documents=[
+                    {"id": str(i), "text": d} for i, d in enumerate(docs)
+                ],
+                limit=rerank_limit,
+            )
+
+            source_docs = docs
+            source_chunk_ids = chunk_ids
+            validated_results = _validate_reranker_results(
+                results, len(source_docs),
+            )
+
+            if not validated_results:
+                # Empty reranker results are valid under RerankerResponse schema;
+                # fall back to the top retrieved documents rather than synthesizing
+                # with empty context, and do not emit a Focus node.
+                logger.warning(
+                    "Reranker returned no results for %d candidate documents; "
+                    "preserving original top-%d retrieved documents",
+                    len(source_docs),
+                    effective_doc_limit,
+                )
+                docs = source_docs[:effective_doc_limit]
+                chunk_ids = source_chunk_ids[:effective_doc_limit]
+            else:
+                if use_diversity:
+                    candidates = [
+                        RerankCandidate(
+                            index=idx,
+                            chunk_id=source_chunk_ids[idx],
+                            text=source_docs[idx],
+                            reranker_score=score,
+                        )
+                        for idx, score in validated_results
+                    ]
+                    selected_candidates = mmr_select(
+                        candidates,
+                        limit=effective_doc_limit,
+                        lambda_mult=self.rerank_diversity_lambda,
+                    )
+                    docs = [c.text for c in selected_candidates]
+                    chunk_ids = [c.chunk_id for c in selected_candidates]
+                    selected_chunks_with_scores = [
+                        {"chunk_id": c.chunk_id, "score": c.reranker_score}
+                        for c in selected_candidates
+                    ]
+                else:
+                    selected = validated_results[:effective_doc_limit]
+                    docs = [source_docs[idx] for idx, _ in selected]
+                    chunk_ids = [source_chunk_ids[idx] for idx, _ in selected]
+                    selected_chunks_with_scores = [
+                        {"chunk_id": source_chunk_ids[idx], "score": score}
+                        for idx, score in selected
+                    ]
+
+                reranked = True
+
+                if explain_callback and exp_uri and foc_uri and session_id:
+                    foc_triples = set_graph(
+                        docrag_chunk_selection_triples(
+                            foc_uri,
+                            exp_uri,
+                            selected_chunks_with_scores,
+                            session_id,
+                        ),
+                        GRAPH_RETRIEVAL,
+                    )
+                    await explain_callback(foc_triples, foc_uri)
+
+        return docs, chunk_ids, reranked
 
     async def _synthesize(
         self,
@@ -212,7 +554,7 @@ class MultiHopRag:
         track_usage: Callable[[Any], None],
         streaming: bool = False,
         chunk_callback: Callable[[str, bool], Awaitable[None]] | None = None,
-    ) -> str:
+    ) -> tuple[str, Any]:
         """Synthesize an answer from the retrieved documents."""
         if streaming and chunk_callback:
             accumulated_chunks: list[str] = []
@@ -220,7 +562,8 @@ class MultiHopRag:
             async def accumulating_callback(
                 chunk: str, end_of_stream: bool,
             ) -> None:
-                accumulated_chunks.append(chunk)
+                if chunk:
+                    accumulated_chunks.append(chunk)
                 await chunk_callback(chunk, end_of_stream)
 
             synthesis_result = await self.prompt_client.document_prompt(
@@ -230,14 +573,15 @@ class MultiHopRag:
                 chunk_callback=accumulating_callback,
             )
             track_usage(synthesis_result)
-            return "".join(accumulated_chunks)
+            return "".join(accumulated_chunks), synthesis_result
 
         synthesis_result = await self.prompt_client.document_prompt(
             query=query,
             documents=documents,
         )
         track_usage(synthesis_result)
-        return synthesis_result.text if synthesis_result and synthesis_result.text else ""
+        text = synthesis_result.text if synthesis_result and synthesis_result.text else ""
+        return text, synthesis_result
 
     async def query(
         self,
@@ -252,7 +596,7 @@ class MultiHopRag:
         save_answer_callback: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """
-        Execute a MultiHop RAG query.
+        Execute a MultiHop RAG query (single-hop in Part 1).
 
         Returns:
             tuple: (answer_text, usage) where usage is a dict with
@@ -260,6 +604,7 @@ class MultiHopRag:
         """
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")
+        collection = validate_collection(collection)
         validate_positive_int("doc_limit", doc_limit)
         validate_non_negative_int("fetch_limit", fetch_limit)
         if streaming and chunk_callback is None:
@@ -285,7 +630,24 @@ class MultiHopRag:
                 if getattr(result, "model", None) is not None:
                     last_model = result.model
 
-        docs, _chunk_ids = await self._retrieve_context(
+        session_id = str(uuid.uuid4())
+        q_uri = docrag_question_uri(session_id)
+        gnd_uri = docrag_grounding_uri(session_id)
+        exp_uri = docrag_exploration_uri(session_id)
+        foc_uri = docrag_focus_uri(session_id)
+        syn_uri = docrag_synthesis_uri(session_id)
+        timestamp = (
+            datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        )
+
+        if explain_callback:
+            q_triples = set_graph(
+                docrag_question_triples(q_uri, query, timestamp),
+                GRAPH_RETRIEVAL,
+            )
+            await explain_callback(q_triples, q_uri)
+
+        docs, _chunk_ids, reranked = await self._retrieve_context(
             query=query,
             workspace=workspace,
             collection=collection,
@@ -293,15 +655,52 @@ class MultiHopRag:
             fetch_limit=fetch_limit,
             track_usage=track_usage,
             explain_callback=explain_callback,
+            session_id=session_id,
+            q_uri=q_uri,
+            gnd_uri=gnd_uri,
+            exp_uri=exp_uri,
+            foc_uri=foc_uri,
         )
 
-        resp = await self._synthesize(
+        resp, synthesis_result = await self._synthesize(
             query=query,
             documents=docs,
             track_usage=track_usage,
             streaming=streaming,
             chunk_callback=chunk_callback,
         )
+
+        synthesis_doc_id: str | None = None
+        if save_answer_callback and resp:
+            synthesis_doc_id = f"urn:trustgraph:multihop:{session_id}/answer"
+            try:
+                await save_answer_callback(synthesis_doc_id, resp)
+                if self.verbose:
+                    logger.debug(
+                        f"Saved answer to librarian: {synthesis_doc_id}"
+                    )
+            except Exception as e:
+                logger.warning(f"Failed to save answer to librarian: {e}")
+                synthesis_doc_id = None
+
+        if explain_callback:
+            syn_parent = foc_uri if reranked else exp_uri
+            syn_triples = set_graph(
+                docrag_synthesis_triples(
+                    syn_uri,
+                    syn_parent,
+                    document_id=synthesis_doc_id,
+                    in_token=(
+                        synthesis_result.in_token if synthesis_result else None
+                    ),
+                    out_token=(
+                        synthesis_result.out_token if synthesis_result else None
+                    ),
+                    model=synthesis_result.model if synthesis_result else None,
+                ),
+                GRAPH_RETRIEVAL,
+            )
+            await explain_callback(syn_triples, syn_uri)
 
         usage = {
             "in_token": total_in if has_in else None,

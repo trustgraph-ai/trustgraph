@@ -566,6 +566,7 @@ _FLOW_SERVICES = {
     "mcp-tool": "mcp",
     "graph-rag": "graph-rag:read",
     "document-rag": "document-rag:read",
+    "multihop-rag": "multihop-rag:read",
     "embeddings": "embeddings",
     "graph-embeddings": "graph-embeddings:read",
     "document-embeddings": "document-embeddings:read",

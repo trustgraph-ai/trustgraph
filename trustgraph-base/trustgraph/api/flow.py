@@ -16,6 +16,60 @@ from . types import Triple, TextCompletionResult, ImageToTextResult
 from . exceptions import ProtocolException
 
 
+def _validate_non_negative_int(name: str, value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be an integer >= 0, got {value!r}")
+    return value
+
+
+def _validate_collection(value) -> str:
+    if value is None:
+        return "default"
+    if not isinstance(value, str):
+        raise ValueError("collection must be a string")
+    return value.strip() or "default"
+
+
+def build_multihop_rag_request(
+    *,
+    query: str,
+    collection: str = "default",
+    doc_limit: int = 0,
+    fetch_limit: int = 0,
+    max_hops: int = 0,
+    total_doc_limit: int = 0,
+    streaming: bool = False,
+) -> dict:
+    """Validate and build a MultiHop RAG wire request payload (Part 1)."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query must be a non-empty string")
+    collection = _validate_collection(collection)
+    if not isinstance(streaming, bool):
+        raise ValueError(f"streaming must be a boolean, got {streaming!r}")
+
+    doc_limit = _validate_non_negative_int("doc_limit", doc_limit)
+    fetch_limit = _validate_non_negative_int("fetch_limit", fetch_limit)
+    max_hops = _validate_non_negative_int("max_hops", max_hops)
+    if max_hops > 1:
+        raise ValueError(
+            f"max_hops={max_hops} is not supported yet: Part 1 implements "
+            "single-hop retrieval only (max_hops must be 0 or 1)"
+        )
+    total_doc_limit = _validate_non_negative_int(
+        "total_doc_limit", total_doc_limit,
+    )
+
+    return {
+        "query": query,
+        "collection": collection,
+        "doc-limit": doc_limit,
+        "fetch-limit": fetch_limit,
+        "max-hops": max_hops,
+        "total-doc-limit": total_doc_limit,
+        "streaming": streaming,
+    }
+
+
 def to_value(x):
     """Convert wire format to Uri, Literal, or QuotedTriple."""
     if x.get("t") == IRI:
@@ -529,6 +583,56 @@ class FlowInstance:
         result = self.request(
             "service/document-rag",
             input
+        )
+
+        return TextCompletionResult(
+            text=result.get("response", ""),
+            in_token=result.get("in_token"),
+            out_token=result.get("out_token"),
+            model=result.get("model"),
+        )
+
+    def multihop_rag(
+            self,
+            query,
+            collection="default",
+            doc_limit=0,
+            fetch_limit=0,
+            max_hops=0,
+            total_doc_limit=0,
+    ):
+        """
+        Execute a MultiHop RAG query (single-hop in Part 1).
+
+        Optional numeric limits default to ``0`` to defer to the processor's
+        configured defaults. Effective synthesis limit is
+        ``min(doc_limit, total_doc_limit)``. In Part 1, ``max_hops`` must be
+        ``0`` (use default ``1``) or ``1``; values ``> 1`` raise ``ValueError``.
+
+        Args:
+            query: Natural language query
+            collection: Collection identifier (default: "default")
+            doc_limit: Target chunks selected into the prompt (0 = processor default)
+            fetch_limit: Candidate chunks fetched before reranking (0 = derive/default)
+            max_hops: Maximum retrieval hops (0 or 1 in Part 1)
+            total_doc_limit: Safety cap on total unique chunks (0 = processor default)
+
+        Returns:
+            TextCompletionResult: Result with text, in_token, out_token, model
+        """
+        payload = build_multihop_rag_request(
+            query=query,
+            collection=collection,
+            doc_limit=doc_limit,
+            fetch_limit=fetch_limit,
+            max_hops=max_hops,
+            total_doc_limit=total_doc_limit,
+            streaming=False,
+        )
+
+        result = self.request(
+            "service/multihop-rag",
+            payload,
         )
 
         return TextCompletionResult(

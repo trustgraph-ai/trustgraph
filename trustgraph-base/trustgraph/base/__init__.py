@@ -66,6 +66,7 @@ from . verification_service import VerificationService
 from . policy_engine_service import PolicyEngineService
 from . action_service import ActionService
 from . document_rag_client import DocumentRagClientSpec
+from . multihop_rag_client import MultiHopRagClientSpec
 from . document_decoder_client import DocumentDecoderClientSpec
 from . document_decoder_base import DocumentDecoderBase
 from . chunker_client import ChunkerClientSpec

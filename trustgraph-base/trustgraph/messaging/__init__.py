@@ -8,6 +8,7 @@ from .translators.text_completion import TextCompletionRequestTranslator, TextCo
 from .translators.image_to_text import ImageToTextRequestTranslator, ImageToTextResponseTranslator
 from .translators.retrieval import (
     DocumentRagRequestTranslator, DocumentRagResponseTranslator,
+    MultiHopRagRequestTranslator, MultiHopRagResponseTranslator,
     GraphRagRequestTranslator, GraphRagResponseTranslator
 )
 from .translators.triples import TriplesQueryRequestTranslator, TriplesQueryResponseTranslator
@@ -78,6 +79,12 @@ TranslatorRegistry.register_service(
     "document-rag", 
     DocumentRagRequestTranslator(), 
     DocumentRagResponseTranslator()
+)
+
+TranslatorRegistry.register_service(
+    "multihop-rag",
+    MultiHopRagRequestTranslator(),
+    MultiHopRagResponseTranslator()
 )
 
 TranslatorRegistry.register_service(
