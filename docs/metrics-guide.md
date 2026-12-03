@@ -90,8 +90,7 @@ with `processor_id` and `target_service` parameters (wired by
 ### Store services (Layer 2)
 
 Write metrics are defined in the base classes and inherited by all
-backend implementations (Neo4j, Cassandra, Memgraph, FalkorDB, Qdrant,
-Milvus, Pinecone).
+backend implementations (Cassandra, Qdrant, Milvus).
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|

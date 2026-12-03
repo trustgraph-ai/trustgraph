@@ -21,7 +21,7 @@ RUN pip3 install --no-cache-dir \
     ollama \
     pymilvus \
     pulsar-client==3.13.0 scylla-driver pyyaml \
-    neo4j tiktoken falkordb && \
+    tiktoken && \
     pip3 cache purge
 
 # ----------------------------------------------------------------------------
