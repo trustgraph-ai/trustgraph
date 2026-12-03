@@ -25,7 +25,7 @@ def _make_flow(response):
 
 @pytest.mark.parametrize("graph", ["urn:graph:retrieval", "*"])
 def test_rest_triples_query_accepts_string_terms_and_graph(graph):
-    flow, parent = _make_flow({"response": []})
+    flow, parent = _make_flow({"triples": []})
 
     result = flow.triples_query(
         s="urn:entity:subject",
@@ -52,7 +52,7 @@ def test_rest_triples_query_accepts_string_terms_and_graph(graph):
 
 
 def test_rest_triples_query_preserves_typed_terms_without_graph():
-    flow, parent = _make_flow({"response": []})
+    flow, parent = _make_flow({"triples": []})
 
     flow.triples_query(
         s=Uri("urn:entity:subject"),
@@ -73,7 +73,7 @@ def test_rest_triples_query_preserves_typed_terms_without_graph():
 def test_explainability_client_uses_rest_flow_contract():
     question_uri = "urn:trustgraph:question:123"
     response = {
-        "response": [
+        "triples": [
             {
                 "s": {"t": "i", "i": question_uri},
                 "p": {"t": "i", "i": RDF_TYPE},
