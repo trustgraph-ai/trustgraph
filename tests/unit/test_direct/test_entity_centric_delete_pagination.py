@@ -1,6 +1,6 @@
-"""Pagination regression tests for EntityCentricKnowledgeGraph.async_delete_collection
+"""Pagination regression tests for EntityCentricKnowledgeGraph.delete_collection
 
-Issue #1066: async_delete_collection read the quad manifest with async_execute, which
+Issue #1066: delete_collection read the quad manifest with async_execute, which
 materialises only the FIRST result page. Deleting a collection larger than fetch_size
 therefore removed only that page while logging success and dropping the collection's
 config entry, leaving the bulk of the data behind and unreachable through the API.
@@ -123,13 +123,13 @@ def _row_deletes(graph):
     ]
 
 
-async def test_async_delete_collection_deletes_every_page(make_kg):
+async def test_delete_collection_deletes_every_page(make_kg):
     """#1066: every page of the quad manifest must be deleted, not just the first."""
     graph, session = make_kg(PAGES)
 
     RecordingBatch.instances = []
     with patch('trustgraph.direct.cassandra_kg.BatchStatement', RecordingBatch):
-        await graph.async_delete_collection('c1')
+        await graph.delete_collection('c1')
 
     deletes = _row_deletes(graph)
     assert len(deletes) == TOTAL_QUADS, (
@@ -139,32 +139,32 @@ async def test_async_delete_collection_deletes_every_page(make_kg):
     assert {p[2] for p in deletes} == {f's{i}' for i in range(1, 7)}
 
 
-async def test_async_delete_collection_drains_the_result_set(make_kg):
+async def test_delete_collection_drains_the_result_set(make_kg):
     """The scan must reach the final page, so no rows are silently left behind."""
     graph, session = make_kg(PAGES)
     RecordingBatch.instances = []
     with patch('trustgraph.direct.cassandra_kg.BatchStatement', RecordingBatch):
-        await graph.async_delete_collection('c1')
+        await graph.delete_collection('c1')
 
     assert session.execute.return_value.has_more_pages is False, \
         "result set was not drained to the last page"
 
 
-async def test_async_delete_collection_single_page_unchanged(make_kg):
+async def test_delete_collection_single_page_unchanged(make_kg):
     """A collection that fits in one page behaves exactly as before the fix."""
     graph, session = make_kg([PAGES[0]])
     RecordingBatch.instances = []
     with patch('trustgraph.direct.cassandra_kg.BatchStatement', RecordingBatch):
-        await graph.async_delete_collection('c1')
+        await graph.delete_collection('c1')
 
     assert len(_row_deletes(graph)) == 2
 
 
-def test_sync_delete_collection_spans_pages(make_kg):
-    """The sync path was already correct; pinned so the two paths stay symmetric."""
+async def test_delete_collection_spans_pages(make_kg):
+    """Pinned: delete_collection must span all pages."""
     graph, session = make_kg(PAGES)
     RecordingBatch.instances = []
     with patch('trustgraph.direct.cassandra_kg.BatchStatement', RecordingBatch):
-        graph.delete_collection('c1')
+        await graph.delete_collection('c1')
 
     assert len(_row_deletes(graph)) == TOTAL_QUADS
