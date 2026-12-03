@@ -734,7 +734,7 @@ class McpServer:
         )
 
         async for response in gen:
-            triples = response.get("response", [])
+            triples = response.get("triples", [])
             break
 
         return TriplesQueryResponse(triples=triples)
