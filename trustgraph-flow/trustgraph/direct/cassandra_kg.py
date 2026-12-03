@@ -548,8 +548,9 @@ class EntityCentricKnowledgeGraph:
             collection, g=g, version=version, limit=limit,
         )
 
-    def _scan_entity(self, stmt, params, version=None, g=None,
-                     limit=None, extra_filter=None, fetch_size=5000):
+    def _scan_entity(self, stmt, params, row_transform, version=None,
+                     g=None, limit=None, extra_filter=None,
+                     fetch_size=5000):
         """Sync entity scan with in-process version resolution."""
         stmt.fetch_size = fetch_size
         accept = self._make_entity_resolver(version, g)
@@ -559,10 +560,7 @@ class EntityCentricKnowledgeGraph:
                 continue
             if extra_filter and not extra_filter(row):
                 continue
-            results.append(QuadResult(
-                s=row.s, p=row.p, o=row.o, g=row.g,
-                otype=row.otype, dtype=row.dtype, lang=row.lang,
-            ))
+            results.append(row_transform(row))
             if limit and len(results) >= limit:
                 break
         return results
@@ -570,36 +568,60 @@ class EntityCentricKnowledgeGraph:
     def get_s(self, collection, s, g=None, version=None, limit=10):
         return self._scan_entity(
             self.get_entity_as_s_stmt, (collection, s),
+            lambda row: QuadResult(
+                s=s, p=row.p, o=row.o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
     def get_p(self, collection, p, g=None, version=None, limit=10):
         return self._scan_entity(
             self.get_entity_as_p_stmt, (collection, p),
+            lambda row: QuadResult(
+                s=row.s, p=p, o=row.o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
     def get_o(self, collection, o, g=None, version=None, limit=10):
         return self._scan_entity(
             self.get_entity_as_o_stmt, (collection, o),
+            lambda row: QuadResult(
+                s=row.s, p=row.p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
     def get_sp(self, collection, s, p, g=None, version=None, limit=10):
         return self._scan_entity(
             self.get_entity_as_s_p_stmt, (collection, s, p),
+            lambda row: QuadResult(
+                s=s, p=p, o=row.o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
     def get_po(self, collection, p, o, g=None, version=None, limit=10):
         return self._scan_entity(
             self.get_entity_as_o_p_stmt, (collection, o, p),
+            lambda row: QuadResult(
+                s=row.s, p=p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
     def get_os(self, collection, o, s, g=None, version=None, limit=10):
         return self._scan_entity(
             self.get_entity_as_s_stmt, (collection, s),
+            lambda row: QuadResult(
+                s=s, p=row.p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
             extra_filter=lambda row: row.o == o,
         )
@@ -607,6 +629,10 @@ class EntityCentricKnowledgeGraph:
     def get_spo(self, collection, s, p, o, g=None, version=None, limit=10):
         return self._scan_entity(
             self.get_entity_as_s_p_stmt, (collection, s, p),
+            lambda row: QuadResult(
+                s=s, p=p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
             extra_filter=lambda row: row.o == o,
         )
@@ -745,9 +771,9 @@ class EntityCentricKnowledgeGraph:
             collection, g=g, version=version, limit=limit,
         )
 
-    async def _async_scan_entity(self, stmt, params, version=None, g=None,
-                                limit=None, extra_filter=None,
-                                fetch_size=5000):
+    async def _async_scan_entity(self, stmt, params, row_transform,
+                                version=None, g=None, limit=None,
+                                extra_filter=None, fetch_size=5000):
         """Async entity scan with in-process version resolution."""
         def combined_filter(row):
             if not accept(row):
@@ -761,47 +787,65 @@ class EntityCentricKnowledgeGraph:
             self.session, stmt, params,
             row_filter=combined_filter, limit=limit, fetch_size=fetch_size,
         )
-        return [
-            QuadResult(
-                s=row.s, p=row.p, o=row.o, g=row.g,
-                otype=row.otype, dtype=row.dtype, lang=row.lang,
-            )
-            for row in rows
-        ]
+        return [row_transform(row) for row in rows]
 
     async def async_get_s(self, collection, s, g=None, version=None, limit=10):
         return await self._async_scan_entity(
             self.get_entity_as_s_stmt, (collection, s),
+            lambda row: QuadResult(
+                s=s, p=row.p, o=row.o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
     async def async_get_p(self, collection, p, g=None, version=None, limit=10):
         return await self._async_scan_entity(
             self.get_entity_as_p_stmt, (collection, p),
+            lambda row: QuadResult(
+                s=row.s, p=p, o=row.o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
     async def async_get_o(self, collection, o, g=None, version=None, limit=10):
         return await self._async_scan_entity(
             self.get_entity_as_o_stmt, (collection, o),
+            lambda row: QuadResult(
+                s=row.s, p=row.p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
     async def async_get_sp(self, collection, s, p, g=None, version=None, limit=10):
         return await self._async_scan_entity(
             self.get_entity_as_s_p_stmt, (collection, s, p),
+            lambda row: QuadResult(
+                s=s, p=p, o=row.o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
     async def async_get_po(self, collection, p, o, g=None, version=None, limit=10):
         return await self._async_scan_entity(
             self.get_entity_as_o_p_stmt, (collection, o, p),
+            lambda row: QuadResult(
+                s=row.s, p=p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
     async def async_get_os(self, collection, o, s, g=None, version=None, limit=10):
         return await self._async_scan_entity(
             self.get_entity_as_s_stmt, (collection, s),
+            lambda row: QuadResult(
+                s=s, p=row.p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
             extra_filter=lambda row: row.o == o,
         )
@@ -809,6 +853,10 @@ class EntityCentricKnowledgeGraph:
     async def async_get_spo(self, collection, s, p, o, g=None, version=None, limit=10):
         return await self._async_scan_entity(
             self.get_entity_as_s_p_stmt, (collection, s, p),
+            lambda row: QuadResult(
+                s=s, p=p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
             extra_filter=lambda row: row.o == o,
         )
