@@ -98,7 +98,7 @@ class TriplesQueryResponseTranslator(MessageTranslator):
     
     def encode(self, obj: TriplesQueryResponse) -> Dict[str, Any]:
         result = {
-            "response": self.subgraph_translator.encode(obj.triples or [])
+            "triples": self.subgraph_translator.encode(obj.triples or [])
         }
         if obj.error:
             result["error"] = {

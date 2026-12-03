@@ -918,7 +918,7 @@ class FlowInstance:
                 p=to_value(t["p"]),
                 o=to_value(t["o"])
             )
-            for t in object["response"]
+            for t in object["triples"]
         ]
 
     def load_document(

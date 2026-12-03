@@ -1108,8 +1108,8 @@ class SocketFlowInstance:
             if isinstance(response, dict) and "error" in response:
                 err = response["error"]
                 raise_from_error_dict(err)
-            if isinstance(response, dict) and "response" in response:
-                yield response["response"]
+            if isinstance(response, dict) and "triples" in response:
+                yield response["triples"]
             else:
                 yield response
 
