@@ -89,14 +89,23 @@ class Invocation:
 5. When all output ports are closed → framework tears down the
    invocation (removes from registry, cancels timer, signals
    completion to orchestrator).
-6. If the idle timer fires → framework calls `on_timeout`.  The
-   handler can clean up or send an error.
+6. If the idle timer fires (default 90 seconds) → framework calls
+   `on_timeout`.  The handler can clean up or send an error.
+   Action workers are multi-threaded (configurable concurrency), so
+   a few blocked invocations timing out won't freeze the system.
 
 ### Handler interface
 
 Handlers are singletons per capability — one instance handles many
 concurrent invocations.  Internal per-invocation state is the
 handler's responsibility.
+
+Handlers do not receive `flow` or any direct reference to downstream
+services.  The only way a handler communicates is through its declared
+ports — `invocation.send()` for output, incoming messages for input.
+The framework wires ports to Pulsar topics.  This keeps handlers
+decoupled from transport and makes the port contract the single
+integration surface.
 
 ```python
 class ActionHandler:
@@ -340,3 +349,28 @@ Handlers that benefit from incremental processing subclass
 - No changes to plan structure — DAG edges already carry source/
   target step IDs
 - Add port binding when a downstream step declares named input ports
+
+## Design Decisions
+
+1. **No flow access in handlers.**  Handlers communicate only through
+   declared ports.  The framework wires ports to Pulsar topics and
+   downstream services.  Passing `flow` to handlers would couple them
+   to transport internals and indicate the port abstraction is leaking.
+
+2. **Idle timeout: 90 seconds.**  Action workers run with configurable
+   concurrency (default 10 threads), so a few blocked invocations
+   timing out won't starve the system.  Timeout is per-invocation
+   and resets on each incoming message.
+
+3. **`is_final` defaults to `False`.**  Streaming is the primary
+   interface — every sender must explicitly mark the last chunk.
+   There is no backward-compatible "single message" default; the
+   execution pipeline has not shipped yet.
+
+## Open Questions
+
+1. **Orchestrator continuation with streaming.**  The current
+   orchestrator serialises step results into JSON on continuation
+   messages.  With streaming, intermediate chunks shouldn't be
+   serialised into continuations.  Needs design thought when the
+   orchestrator is converted to streaming (Phase 4).
