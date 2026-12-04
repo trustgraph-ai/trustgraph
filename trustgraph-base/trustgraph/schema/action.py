@@ -18,6 +18,7 @@ class ActionRequest:
     user_context: UserContext | None = None
     is_final: bool = False
     port: str = ""
+    inputs_complete: bool = False
 
 @dataclass
 class ActionResponse:

@@ -24,20 +24,21 @@ class Invocation:
 
         self._input_finals = {}
         self._output_closed = {}
+        self._inputs_complete = False
 
     def _mark_input(self, port, is_final):
         if is_final:
             self._input_finals[port] = True
 
-    def input_complete(self, port=None):
-        if port is not None:
-            return self._input_finals.get(port, False)
-        for name, decl in self._input_ports.items():
-            if decl.get("optional"):
-                continue
-            if not self._input_finals.get(name, False):
-                return False
-        return True
+    def _mark_inputs_complete(self):
+        self._inputs_complete = True
+
+    @property
+    def inputs_complete(self):
+        return self._inputs_complete
+
+    def input_final(self, port):
+        return self._input_finals.get(port, False)
 
     async def send(self, port, artifact, is_final=False):
         port_decl = self._output_ports.get(port)

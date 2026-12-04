@@ -13,6 +13,7 @@ class RemoteActionRequest:
     user_context: str = ""
     is_final: bool = False
     port: str = ""
+    inputs_complete: bool = False
 
 
 @dataclass

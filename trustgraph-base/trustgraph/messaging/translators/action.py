@@ -17,6 +17,7 @@ class ActionRequestTranslator(MessageTranslator):
             user_context=dict_to_dataclass(uc, UserContext) if uc else None,
             is_final=data.get("is-final", False),
             port=data.get("port", ""),
+            inputs_complete=data.get("inputs-complete", False),
         )
 
     def encode(self, obj: ActionRequest) -> Dict[str, Any]:
@@ -32,6 +33,8 @@ class ActionRequestTranslator(MessageTranslator):
             result["is-final"] = obj.is_final
         if obj.port:
             result["port"] = obj.port
+        if obj.inputs_complete:
+            result["inputs-complete"] = obj.inputs_complete
         return result
 
 

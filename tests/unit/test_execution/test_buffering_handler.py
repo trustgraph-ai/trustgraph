@@ -1,6 +1,6 @@
 """
-Tests for BufferingActionHandler — buffering, dispatch on input_complete,
-and timeout cleanup.
+Tests for BufferingActionHandler — on_input buffers, on_inputs_complete
+triggers process(), and timeout cleanup.
 """
 
 import pytest
@@ -55,49 +55,50 @@ class NoneResultHandler(BufferingActionHandler):
         return None
 
 
-class TestBuffering:
+class TestOnInput:
 
     @pytest.mark.asyncio
-    async def test_buffers_until_complete(self):
+    async def test_on_input_buffers_artifacts(self):
         handler = StubHandler()
         inv = make_invocation(handler.inputs, handler.outputs)
 
-        inv._mark_input("a", False)
-        await handler.on_message(inv, "a", {"v": 1}, False)
+        await handler.on_input(inv, "a", {"v": 1}, False)
+        await handler.on_input(inv, "a", {"v": 2}, True)
+
+        key = (inv.run_id, inv.step_id)
+        assert key in handler._buffers
+        assert handler._buffers[key]["a"] == [{"v": 1}, {"v": 2}]
         assert len(handler.process_calls) == 0
-
-        inv._mark_input("a", True)
-        await handler.on_message(inv, "a", {"v": 2}, True)
-        assert len(handler.process_calls) == 1
-
-        inputs = handler.process_calls[0]
-        assert inputs["a"] == [{"v": 1}, {"v": 2}]
-
-    @pytest.mark.asyncio
-    async def test_optional_port_buffered(self):
-        handler = StubHandler()
-        inv = make_invocation(handler.inputs, handler.outputs)
-
-        inv._mark_input("b", True)
-        await handler.on_message(inv, "b", {"opt": True}, True)
-        assert len(handler.process_calls) == 0
-
-        inv._mark_input("a", True)
-        await handler.on_message(inv, "a", {"req": True}, True)
-        assert len(handler.process_calls) == 1
-        assert "b" in handler.process_calls[0]
 
     @pytest.mark.asyncio
     async def test_none_artifact_not_buffered(self):
         handler = StubHandler()
         inv = make_invocation(handler.inputs, handler.outputs)
 
-        inv._mark_input("a", False)
-        await handler.on_message(inv, "a", None, False)
-        inv._mark_input("a", True)
-        await handler.on_message(inv, "a", None, True)
+        await handler.on_input(inv, "a", None, True)
 
-        assert handler.process_calls[0]["a"] == []
+        key = (inv.run_id, inv.step_id)
+        assert handler._buffers[key]["a"] == []
+
+
+class TestOnInputsComplete:
+
+    @pytest.mark.asyncio
+    async def test_triggers_process(self):
+        handler = StubHandler()
+        inv = make_invocation(handler.inputs, handler.outputs)
+
+        await handler.on_input(inv, "a", {"v": 1}, True)
+        await handler.on_input(inv, "b", {"v": 2}, True)
+
+        assert len(handler.process_calls) == 0
+
+        await handler.on_inputs_complete(inv)
+
+        assert len(handler.process_calls) == 1
+        inputs = handler.process_calls[0]
+        assert inputs["a"] == [{"v": 1}]
+        assert inputs["b"] == [{"v": 2}]
 
     @pytest.mark.asyncio
     async def test_process_result_sent(self):
@@ -107,8 +108,8 @@ class TestBuffering:
             handler.inputs, handler.outputs, sender=sender,
         )
 
-        inv._mark_input("a", True)
-        await handler.on_message(inv, "a", {"v": 1}, True)
+        await handler.on_input(inv, "a", {"v": 1}, True)
+        await handler.on_inputs_complete(inv)
 
         assert sender.call_count >= 1
         assert inv.all_outputs_closed is True
@@ -121,10 +122,20 @@ class TestBuffering:
             handler.inputs, handler.outputs, sender=sender,
         )
 
-        inv._mark_input("a", True)
-        await handler.on_message(inv, "a", {"v": 1}, True)
+        await handler.on_input(inv, "a", {"v": 1}, True)
+        await handler.on_inputs_complete(inv)
 
         assert inv.all_outputs_closed is True
+
+    @pytest.mark.asyncio
+    async def test_empty_inputs(self):
+        handler = StubHandler()
+        inv = make_invocation(handler.inputs, handler.outputs)
+
+        await handler.on_inputs_complete(inv)
+
+        assert len(handler.process_calls) == 1
+        assert handler.process_calls[0] == {}
 
 
 class TestTimeout:
@@ -134,8 +145,7 @@ class TestTimeout:
         handler = StubHandler()
         inv = make_invocation(handler.inputs, handler.outputs)
 
-        inv._mark_input("a", False)
-        await handler.on_message(inv, "a", {"v": 1}, False)
+        await handler.on_input(inv, "a", {"v": 1}, False)
 
         key = (inv.run_id, inv.step_id)
         assert key in handler._buffers
@@ -159,19 +169,15 @@ class TestMultipleInvocations:
             run_id="r2", step_id="s2",
         )
 
-        inv1._mark_input("a", False)
-        await handler.on_message(inv1, "a", {"from": "inv1"}, False)
+        await handler.on_input(inv1, "a", {"from": "inv1"}, True)
+        await handler.on_input(inv2, "a", {"from": "inv2"}, True)
 
-        inv2._mark_input("a", True)
-        await handler.on_message(inv2, "a", {"from": "inv2"}, True)
+        await handler.on_inputs_complete(inv2)
 
         assert len(handler.process_calls) == 1
         assert handler.process_calls[0]["a"] == [{"from": "inv2"}]
 
-        inv1._mark_input("a", True)
-        await handler.on_message(inv1, "a", {"from": "inv1-2"}, True)
+        await handler.on_inputs_complete(inv1)
 
         assert len(handler.process_calls) == 2
-        assert handler.process_calls[1]["a"] == [
-            {"from": "inv1"}, {"from": "inv1-2"},
-        ]
+        assert handler.process_calls[1]["a"] == [{"from": "inv1"}]

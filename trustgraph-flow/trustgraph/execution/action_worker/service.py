@@ -87,6 +87,10 @@ class Processor(ActionService):
 
             await self._deliver_inputs(invocation, handler, request)
 
+            if request.inputs_complete:
+                invocation._mark_inputs_complete()
+                await handler.on_inputs_complete(invocation)
+
             self._reset_timer(key, handler)
 
             if invocation.all_outputs_closed:
@@ -132,7 +136,7 @@ class Processor(ActionService):
                 artifact = params
 
             invocation._mark_input(request.port, request.is_final)
-            await handler.on_message(
+            await handler.on_input(
                 invocation, request.port, artifact, request.is_final,
             )
 
@@ -140,6 +144,7 @@ class Processor(ActionService):
             params = (
                 json.loads(request.params) if request.params else {}
             )
+
             for port_name, entry in params.items():
                 if isinstance(entry, dict) and "artifact" in entry:
                     artifact = entry["artifact"]
@@ -147,9 +152,11 @@ class Processor(ActionService):
                     artifact = entry
 
                 invocation._mark_input(port_name, True)
-                await handler.on_message(
+                await handler.on_input(
                     invocation, port_name, artifact, True,
                 )
+
+            request.inputs_complete = True
 
     def _reset_timer(self, key, handler):
         old = self._timers.pop(key, None)

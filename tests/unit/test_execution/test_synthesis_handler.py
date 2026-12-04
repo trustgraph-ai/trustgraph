@@ -1,8 +1,9 @@
 """
-Tests for LlmSynthesisHandler — input buffering, streaming LLM output
-through the report port, and error handling.
+Tests for LlmSynthesisHandler — input buffering via on_input,
+streaming LLM output via on_inputs_complete, and error handling.
 """
 
+import json
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 from dataclasses import dataclass
@@ -82,10 +83,8 @@ class TestLlmSynthesisHandler:
         sender = AsyncMock()
         inv = make_invocation(h, sender=sender)
 
-        inv._mark_input("goal", True)
-        await h.on_message(
-            inv, "goal", {"text": "Summarise revenue"}, True,
-        )
+        await h.on_input(inv, "goal", {"text": "Summarise"}, True)
+        await h.on_inputs_complete(inv)
 
         calls = sender.call_args_list
         assert len(calls) >= 3
@@ -96,7 +95,6 @@ class TestLlmSynthesisHandler:
         assert len(chunk_calls) == 2
         assert len(final_calls) == 1
 
-        import json
         first_artifacts = json.loads(chunk_calls[0][0][0].artifacts)
         assert first_artifacts["report"]["artifact"]["narrative"] == "Hello "
 
@@ -111,8 +109,8 @@ class TestLlmSynthesisHandler:
         h = LlmSynthesisHandler()
         inv = make_invocation(h)
 
-        inv._mark_input("goal", True)
-        await h.on_message(inv, "goal", {"text": "test"}, True)
+        await h.on_input(inv, "goal", {"text": "test"}, True)
+        await h.on_inputs_complete(inv)
 
         completion = inv.flow("text-completion-request")
         completion.text_completion_stream.assert_called_once()
@@ -122,12 +120,11 @@ class TestLlmSynthesisHandler:
         h = LlmSynthesisHandler()
         inv = make_invocation(h)
 
-        inv._mark_input("system", True)
-        await h.on_message(
+        await h.on_input(
             inv, "system", {"text": "You are a pirate"}, True,
         )
-        inv._mark_input("goal", True)
-        await h.on_message(inv, "goal", {"text": "Tell me"}, True)
+        await h.on_input(inv, "goal", {"text": "Tell me"}, True)
+        await h.on_inputs_complete(inv)
 
         completion = inv.flow("text-completion-request")
         call_kwargs = completion.text_completion_stream.call_args[1]
@@ -143,10 +140,9 @@ class TestLlmSynthesisHandler:
             "rows": [{"year": "2024", "revenue": "100"}],
         }
 
-        inv._mark_input("data", True)
-        await h.on_message(inv, "data", tabular, True)
-        inv._mark_input("goal", True)
-        await h.on_message(inv, "goal", {"text": "Analyse"}, True)
+        await h.on_input(inv, "data", tabular, True)
+        await h.on_input(inv, "goal", {"text": "Analyse"}, True)
+        await h.on_inputs_complete(inv)
 
         completion = inv.flow("text-completion-request")
         call_kwargs = completion.text_completion_stream.call_args[1]
@@ -158,12 +154,11 @@ class TestLlmSynthesisHandler:
         h = LlmSynthesisHandler()
         inv = make_invocation(h)
 
-        inv._mark_input("response-format", True)
-        await h.on_message(
+        await h.on_input(
             inv, "response-format", {"text": "json"}, True,
         )
-        inv._mark_input("goal", True)
-        await h.on_message(inv, "goal", {"text": "x"}, True)
+        await h.on_input(inv, "goal", {"text": "x"}, True)
+        await h.on_inputs_complete(inv)
 
         completion = inv.flow("text-completion-request")
         call_kwargs = completion.text_completion_stream.call_args[1]
@@ -175,26 +170,36 @@ class TestLlmSynthesisHandler:
         inv = make_invocation(h)
 
         with pytest.raises(HandlerError, match="at least one"):
-            await h._generate(inv, {})
+            await h.on_inputs_complete(inv)
 
     @pytest.mark.asyncio
-    async def test_buffers_until_inputs_complete(self):
+    async def test_on_input_does_not_trigger_processing(self):
         h = LlmSynthesisHandler()
-        inv = make_invocation(
-            h, sender=AsyncMock(),
-            chunks=[FakeStreamResponse(response="ok")],
-        )
+        inv = make_invocation(h, sender=AsyncMock())
 
-        inv._mark_input("goal", False)
-        await h.on_message(inv, "goal", {"text": "part1"}, False)
+        await h.on_input(inv, "goal", {"text": "part1"}, False)
+        await h.on_input(inv, "goal", {"text": "part2"}, True)
 
         completion = inv.flow("text-completion-request")
         completion.text_completion_stream.assert_not_called()
 
-        inv._mark_input("goal", True)
-        await h.on_message(inv, "goal", {"text": "part2"}, True)
+    @pytest.mark.asyncio
+    async def test_multiple_inputs_combined(self):
+        h = LlmSynthesisHandler()
+        inv = make_invocation(h)
 
-        completion.text_completion_stream.assert_called_once()
+        await h.on_input(inv, "goal", {"text": "Summarise"}, True)
+        await h.on_input(
+            inv, "context", {"text": "Some background"}, True,
+        )
+        await h.on_input(inv, "prompt", {"text": "Be detailed"}, True)
+        await h.on_inputs_complete(inv)
+
+        completion = inv.flow("text-completion-request")
+        call_kwargs = completion.text_completion_stream.call_args[1]
+        assert "Some background" in call_kwargs["prompt"]
+        assert "Be detailed" in call_kwargs["prompt"]
+        assert "Summarise" in call_kwargs["prompt"]
 
     @pytest.mark.asyncio
     async def test_empty_chunks_not_sent(self):
@@ -209,10 +214,9 @@ class TestLlmSynthesisHandler:
             ],
         )
 
-        inv._mark_input("goal", True)
-        await h.on_message(inv, "goal", {"text": "go"}, True)
+        await h.on_input(inv, "goal", {"text": "go"}, True)
+        await h.on_inputs_complete(inv)
 
-        import json
         non_final = [
             c for c in sender.call_args_list
             if not c[0][0].is_final
@@ -226,8 +230,7 @@ class TestLlmSynthesisHandler:
         h = LlmSynthesisHandler()
         inv = make_invocation(h)
 
-        inv._mark_input("goal", False)
-        await h.on_message(inv, "goal", {"text": "partial"}, False)
+        await h.on_input(inv, "goal", {"text": "partial"}, True)
 
         key = (inv.run_id, inv.step_id)
         assert key in h._buffers
@@ -240,7 +243,7 @@ class TestLlmSynthesisHandler:
         h = LlmSynthesisHandler()
         inv = make_invocation(h, sender=AsyncMock())
 
-        inv._mark_input("goal", True)
-        await h.on_message(inv, "goal", {"text": "go"}, True)
+        await h.on_input(inv, "goal", {"text": "go"}, True)
+        await h.on_inputs_complete(inv)
 
         assert inv.all_outputs_closed is True

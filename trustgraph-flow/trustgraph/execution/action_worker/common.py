@@ -14,7 +14,10 @@ class ActionHandler:
     inputs = {}
     outputs = {}
 
-    async def on_message(self, invocation, port, artifact, is_final):
+    async def on_input(self, invocation, port, artifact, is_final):
+        pass
+
+    async def on_inputs_complete(self, invocation):
         raise NotImplementedError
 
     async def on_timeout(self, invocation):
@@ -26,7 +29,7 @@ class BufferingActionHandler(ActionHandler):
     def __init__(self):
         self._buffers = {}
 
-    async def on_message(self, invocation, port, artifact, is_final):
+    async def on_input(self, invocation, port, artifact, is_final):
         key = (invocation.run_id, invocation.step_id)
 
         if key not in self._buffers:
@@ -39,16 +42,18 @@ class BufferingActionHandler(ActionHandler):
         if artifact is not None:
             buf[port].append(artifact)
 
-        if invocation.input_complete():
-            inputs = self._buffers.pop(key, {})
-            result = await self.process(invocation, inputs)
-            if result is not None:
-                for port_name, artifact_data in result.items():
-                    await invocation.send(
-                        port_name, artifact_data, is_final=True,
-                    )
-            if not invocation.all_outputs_closed:
-                await invocation.close()
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+
+        result = await self.process(invocation, inputs)
+        if result is not None:
+            for port_name, artifact_data in result.items():
+                await invocation.send(
+                    port_name, artifact_data, is_final=True,
+                )
+        if not invocation.all_outputs_closed:
+            await invocation.close()
 
     async def on_timeout(self, invocation):
         key = (invocation.run_id, invocation.step_id)

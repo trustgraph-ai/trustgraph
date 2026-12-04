@@ -1,7 +1,7 @@
 """
 Tests for ActionRequestTranslator and ActionResponseTranslator —
-encode/decode of is_final and port fields, and encode_with_completion
-fin derivation.
+encode/decode of is_final, port, and inputs_complete fields,
+and encode_with_completion fin derivation.
 """
 
 import json
@@ -32,6 +32,7 @@ class TestActionRequestTranslator:
         assert req.capability == "echo"
         assert req.is_final is False
         assert req.port == ""
+        assert req.inputs_complete is False
 
     def test_decode_with_streaming_fields(self):
         data = {
@@ -41,10 +42,12 @@ class TestActionRequestTranslator:
             "params": {},
             "is-final": True,
             "port": "goal",
+            "inputs-complete": True,
         }
         req = self.t.decode(data)
         assert req.is_final is True
         assert req.port == "goal"
+        assert req.inputs_complete is True
 
     def test_encode_basic(self):
         req = ActionRequest(
@@ -55,28 +58,31 @@ class TestActionRequestTranslator:
         assert data["run-id"] == "r1"
         assert "is-final" not in data
         assert "port" not in data
+        assert "inputs-complete" not in data
 
     def test_encode_with_streaming_fields(self):
         req = ActionRequest(
             run_id="r1", step_id="s1", capability="echo",
             params=json.dumps({}),
-            is_final=True, port="data",
+            is_final=True, port="data", inputs_complete=True,
         )
         data = self.t.encode(req)
         assert data["is-final"] is True
         assert data["port"] == "data"
+        assert data["inputs-complete"] is True
 
     def test_roundtrip(self):
         req = ActionRequest(
             run_id="r1", step_id="s1", capability="x",
             params=json.dumps({"k": "v"}),
-            is_final=True, port="p",
+            is_final=True, port="p", inputs_complete=True,
         )
         data = self.t.encode(req)
         decoded = self.t.decode(data)
         assert decoded.run_id == req.run_id
         assert decoded.is_final == req.is_final
         assert decoded.port == req.port
+        assert decoded.inputs_complete == req.inputs_complete
 
 
 class TestActionResponseTranslator:

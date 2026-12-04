@@ -1,6 +1,6 @@
 """
 Tests for the Invocation handle — port tracking, send, close,
-and input_complete logic.
+inputs_complete flag, and output lifecycle.
 """
 
 import json
@@ -33,41 +33,33 @@ def make_invocation(input_ports=None, output_ports=None, sender=None):
     )
 
 
-class TestInputComplete:
+class TestInputsComplete:
 
-    def test_no_inputs_marked(self):
+    def test_initially_false(self):
         inv = make_invocation()
-        assert inv.input_complete() is False
+        assert inv.inputs_complete is False
 
-    def test_required_port_marked(self):
+    def test_set_by_mark(self):
+        inv = make_invocation()
+        inv._mark_inputs_complete()
+        assert inv.inputs_complete is True
+
+
+class TestInputFinal:
+
+    def test_port_not_final_initially(self):
+        inv = make_invocation()
+        assert inv.input_final("goal") is False
+
+    def test_port_final_after_mark(self):
         inv = make_invocation()
         inv._mark_input("goal", True)
-        assert inv.input_complete() is True
+        assert inv.input_final("goal") is True
 
-    def test_optional_port_not_required(self):
-        inv = make_invocation()
-        inv._mark_input("goal", True)
-        assert inv.input_complete() is True
-        assert inv.input_complete("data") is False
-
-    def test_mark_non_final_does_not_complete(self):
+    def test_non_final_mark_does_not_set(self):
         inv = make_invocation()
         inv._mark_input("goal", False)
-        assert inv.input_complete() is False
-
-    def test_per_port_query(self):
-        inv = make_invocation()
-        assert inv.input_complete("goal") is False
-        inv._mark_input("goal", True)
-        assert inv.input_complete("goal") is True
-
-    def test_all_optional_inputs_complete_immediately(self):
-        ports = {
-            "a": {"artifact-type": "X", "optional": True},
-            "b": {"artifact-type": "Y", "optional": True},
-        }
-        inv = make_invocation(input_ports=ports)
-        assert inv.input_complete() is True
+        assert inv.input_final("goal") is False
 
 
 class TestSend:

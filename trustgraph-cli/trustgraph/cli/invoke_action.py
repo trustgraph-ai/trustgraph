@@ -165,6 +165,7 @@ def main():
 
         try:
             json_chunks = [] if args.json else None
+            seen_ports = set()
 
             for chunk in socket._send_request_sync(
                 "action", args.flow_id,
@@ -192,7 +193,9 @@ def main():
                     if artifacts:
                         json_chunks.append(artifacts)
                 else:
-                    _print_streaming_artifacts(artifacts)
+                    _print_streaming_artifacts(
+                        artifacts, seen_ports,
+                    )
 
         finally:
             socket.close()
@@ -270,10 +273,15 @@ def _print_report(artifact):
     print(narrative)
 
 
-def _print_streaming_artifacts(artifacts):
+def _print_streaming_artifacts(artifacts, seen_ports):
     for name, entry in artifacts.items():
         artifact_type = entry.get("artifact-type", "?")
         artifact = entry.get("artifact", {})
+
+        if name not in seen_ports:
+            seen_ports.add(name)
+            print(f"--- {name} ({artifact_type}) ---")
+            print()
 
         if artifact_type == "ReportArtifact":
             print(artifact.get("narrative", ""), end="", flush=True)

@@ -41,7 +41,7 @@ class LlmSynthesisHandler(ActionHandler):
     def __init__(self):
         self._buffers = {}
 
-    async def on_message(self, invocation, port, artifact, is_final):
+    async def on_input(self, invocation, port, artifact, is_final):
 
         key = (invocation.run_id, invocation.step_id)
 
@@ -55,9 +55,9 @@ class LlmSynthesisHandler(ActionHandler):
         if artifact is not None:
             buf[port].append(artifact)
 
-        if not invocation.input_complete():
-            return
+    async def on_inputs_complete(self, invocation):
 
+        key = (invocation.run_id, invocation.step_id)
         inputs = self._buffers.pop(key, {})
         await self._generate(invocation, inputs)
 
