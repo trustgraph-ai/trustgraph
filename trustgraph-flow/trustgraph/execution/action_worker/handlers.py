@@ -24,8 +24,9 @@ from . retrieval import (
 # from . transform import (
 #     RerankHandler,
 #     TabularRedactHandler,
-#     TabularJoinHandler,
 # )
+
+from . transform import TabularJoinHandler
 
 from . synthesis import LlmSynthesisHandler
 
@@ -54,7 +55,7 @@ BUILTIN_HANDLERS = {
     "entity-triples-query": EntityTriplesQueryHandler(),
     # "rerank": RerankHandler(),
     # "tabular-redact": TabularRedactHandler(),
-    # "tabular-join": TabularJoinHandler(),
+    "tabular-join": TabularJoinHandler(),
     # "document-rag-query": DocumentRagQueryHandler(),
     "sparql-query": SparqlQueryHandler(),
     # "cloze": ClozeHandler(),
