@@ -631,8 +631,8 @@ class TriplesQueryHandler(ActionHandler):
         o = inputs["o"][0].get("text") if "o" in inputs else None
 
         limit = (
-            int(inputs["limit"][0].get("text", "50"))
-            if "limit" in inputs else 50
+            int(inputs["limit"][0].get("text", "10000"))
+            if "limit" in inputs else 10000
         )
         collection = (
             inputs["collection"][0].get("text", "default")
