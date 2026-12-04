@@ -1,12 +1,12 @@
 
 import logging
 
-from . common import ActionHandler, HandlerError, format_tabular
+from . common import BufferingActionHandler, HandlerError, format_tabular
 
 logger = logging.getLogger(__name__)
 
 
-class LlmSynthesisHandler(ActionHandler):
+class LlmSynthesisHandler(BufferingActionHandler):
 
     inputs = {
         "data": {
@@ -38,10 +38,10 @@ class LlmSynthesisHandler(ActionHandler):
         "report": {"artifact-type": "ReportArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        if "system" in inputs:
-            system = inputs["system"].get("text", "")
+        if "system" in inputs and inputs["system"]:
+            system = inputs["system"][0].get("text", "")
         else:
             system = (
                 "You are an analyst. Synthesise a clear, structured "
@@ -50,23 +50,23 @@ class LlmSynthesisHandler(ActionHandler):
 
         prompt_parts = []
 
-        if "data" in inputs:
+        if "data" in inputs and inputs["data"]:
             prompt_parts.append(
-                "Data:\n" + format_tabular(inputs["data"])
+                "Data:\n" + format_tabular(inputs["data"][0])
             )
 
-        if "context" in inputs:
+        if "context" in inputs and inputs["context"]:
             prompt_parts.append(
-                "Context:\n" + inputs["context"].get("text", "")
+                "Context:\n" + inputs["context"][0].get("text", "")
             )
 
-        if "goal" in inputs:
+        if "goal" in inputs and inputs["goal"]:
             prompt_parts.append(
-                f"Goal: {inputs['goal'].get('text', '')}"
+                f"Goal: {inputs['goal'][0].get('text', '')}"
             )
 
-        if "prompt" in inputs:
-            prompt_parts.append(inputs["prompt"].get("text", ""))
+        if "prompt" in inputs and inputs["prompt"]:
+            prompt_parts.append(inputs["prompt"][0].get("text", ""))
 
         if not prompt_parts:
             raise HandlerError(
@@ -77,12 +77,14 @@ class LlmSynthesisHandler(ActionHandler):
         full_prompt = "\n\n".join(prompt_parts)
 
         response_format = None
-        if "response-format" in inputs:
-            response_format = inputs["response-format"].get("text")
+        if "response-format" in inputs and inputs["response-format"]:
+            response_format = (
+                inputs["response-format"][0].get("text")
+            )
 
         logger.info(f"LLM synthesis: {len(full_prompt)} chars input")
 
-        completion = flow("text-completion-request")
+        completion = invocation.flow("text-completion-request")
 
         result = await completion.text_completion(
             system=system,

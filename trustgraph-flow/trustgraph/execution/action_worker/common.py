@@ -14,7 +14,47 @@ class ActionHandler:
     inputs = {}
     outputs = {}
 
-    async def execute(self, inputs, flow):
+    async def on_message(self, invocation, port, artifact, is_final):
+        raise NotImplementedError
+
+    async def on_timeout(self, invocation):
+        pass
+
+
+class BufferingActionHandler(ActionHandler):
+
+    def __init__(self):
+        self._buffers = {}
+
+    async def on_message(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+
+        if key not in self._buffers:
+            self._buffers[key] = {}
+
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+
+        if artifact is not None:
+            buf[port].append(artifact)
+
+        if invocation.input_complete():
+            inputs = self._buffers.pop(key, {})
+            result = await self.process(invocation, inputs)
+            if result is not None:
+                for port_name, artifact_data in result.items():
+                    await invocation.send(
+                        port_name, artifact_data, is_final=True,
+                    )
+            if not invocation.all_outputs_closed:
+                await invocation.close()
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def process(self, invocation, inputs):
         raise NotImplementedError
 
 
@@ -113,7 +153,6 @@ def term_dict_to_str(d):
             term_dict_to_str(tri.get("o")),
         ])
     return ""
-
 
 
 def format_tabular(artifact):

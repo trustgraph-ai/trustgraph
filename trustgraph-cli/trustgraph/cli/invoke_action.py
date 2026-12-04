@@ -164,7 +164,9 @@ def main():
         socket = api.socket()
 
         try:
-            result = socket._send_request_sync(
+            all_artifacts = {}
+
+            for chunk in socket._send_request_sync(
                 "action", args.flow_id,
                 {
                     "run-id": args.run_id,
@@ -172,25 +174,28 @@ def main():
                     "capability": args.capability,
                     "params": params,
                 },
-            )
+                streaming_raw=True,
+            ):
+
+                if chunk.get("error"):
+                    err = chunk["error"]
+                    print(
+                        f"Error: [{err.get('type', '?')}] "
+                        f"{err.get('message', '?')}",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+
+                artifacts = chunk.get("artifacts", {})
+                all_artifacts.update(artifacts)
+
         finally:
             socket.close()
 
-        if result.get("error"):
-            err = result["error"]
-            print(
-                f"Error: [{err.get('type', '?')}] "
-                f"{err.get('message', '?')}",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-
-        artifacts = result.get("artifacts", {})
-
         if args.json:
-            print(json.dumps(artifacts, indent=2))
+            print(json.dumps(all_artifacts, indent=2))
         else:
-            for name, entry in artifacts.items():
+            for name, entry in all_artifacts.items():
                 artifact_type = entry.get("artifact-type", "?")
                 artifact = entry.get("artifact", {})
 
