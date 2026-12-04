@@ -16,6 +16,7 @@ from ... base import (
     TextCompletionClientSpec,
     TriplesClientSpec,
     SparqlClientSpec,
+    ChunkerClientSpec,
 )
 
 from . handlers import BUILTIN_HANDLERS
@@ -54,6 +55,14 @@ class Processor(ActionService):
             SparqlClientSpec(
                 request_name="sparql-request",
                 response_name="sparql-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            ChunkerClientSpec(
+                request_name="chunker-request",
+                response_name="chunker-response",
                 optional=Exception,
             )
         )

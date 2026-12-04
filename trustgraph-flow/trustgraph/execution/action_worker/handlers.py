@@ -34,7 +34,7 @@ from . synthesis import LlmSynthesisHandler
 # )
 
 # from . decoding import DocumentDecodeHandler
-# from . chunking import ChunkHandler
+from . chunking import ChunkHandler
 # from . extraction import ExtractionHandler
 # from . mcp_tool import McpToolHandler
 # from . query_formulation import QueryFormulationHandler
@@ -59,7 +59,7 @@ BUILTIN_HANDLERS = {
     # "decision-scoring": DecisionScoringHandler(),
     # "field-extraction": FieldExtractionHandler(),
     # "document-decode": DocumentDecodeHandler(),
-    # "chunk": ChunkHandler(),
+    "chunk": ChunkHandler(),
     # "extract-definitions": ExtractionHandler("extract-definitions-request"),
     # "extract-relationships": ExtractionHandler("extract-relationships-request"),
     # "extract-ontology": ExtractionHandler("extract-ontology-request"),
