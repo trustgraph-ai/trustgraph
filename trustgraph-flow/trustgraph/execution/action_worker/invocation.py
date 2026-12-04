@@ -2,7 +2,7 @@
 import json
 import logging
 
-from .... schema import ActionResponse
+from ... schema import ActionResponse
 
 logger = logging.getLogger(__name__)
 
