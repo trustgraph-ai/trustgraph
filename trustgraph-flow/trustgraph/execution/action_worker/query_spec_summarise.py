@@ -2,12 +2,12 @@
 import json
 import logging
 
-from . common import ActionHandler
+from . common import BufferingActionHandler, HandlerError
 
 logger = logging.getLogger(__name__)
 
 
-class QuerySpecSummariseHandler(ActionHandler):
+class QuerySpecSummariseHandler(BufferingActionHandler):
 
     inputs = {
         "query-spec": {"artifact-type": "QuerySpecArtifact"},
@@ -17,16 +17,25 @@ class QuerySpecSummariseHandler(ActionHandler):
         "query-spec": {"artifact-type": "QuerySpecArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        spec = inputs["query-spec"]
-        goal = inputs["goal"]["text"]
+        if "query-spec" not in inputs:
+            raise HandlerError(
+                "query-spec-summarise requires a 'query-spec' input"
+            )
+        if "goal" not in inputs:
+            raise HandlerError(
+                "query-spec-summarise requires a 'goal' input"
+            )
+
+        spec = inputs["query-spec"][0]
+        goal = inputs["goal"][0]["text"]
 
         logger.info(
             f"Query spec summarise: goal={goal[:80]}..."
         )
 
-        qf = flow("query-formulation-request")
+        qf = invocation.flow("query-formulation-request")
 
         result = await qf.summarise(
             query_spec=json.dumps(spec),

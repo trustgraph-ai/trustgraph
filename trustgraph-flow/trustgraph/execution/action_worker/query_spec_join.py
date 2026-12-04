@@ -2,7 +2,7 @@
 import copy
 import logging
 
-from . common import ActionHandler, HandlerError
+from . common import BufferingActionHandler, HandlerError
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,7 @@ def ensure_column(spec, table_name, column_name):
     return spec
 
 
-class QuerySpecJoinHandler(ActionHandler):
+class QuerySpecJoinHandler(BufferingActionHandler):
 
     inputs = {
         "left": {"artifact-type": "QuerySpecArtifact"},
@@ -72,10 +72,19 @@ class QuerySpecJoinHandler(ActionHandler):
         "query-spec": {"artifact-type": "QuerySpecArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        left = inputs["left"]
-        right = inputs["right"]
+        if "left" not in inputs:
+            raise HandlerError(
+                "query-spec-join requires a 'left' input"
+            )
+        if "right" not in inputs:
+            raise HandlerError(
+                "query-spec-join requires a 'right' input"
+            )
+
+        left = inputs["left"][0]
+        right = inputs["right"][0]
 
         left_schemas = collect_schemas(left)
         right_schemas = collect_schemas(right)

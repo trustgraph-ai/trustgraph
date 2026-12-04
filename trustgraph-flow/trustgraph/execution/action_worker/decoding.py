@@ -1,12 +1,12 @@
 
 import logging
 
-from . common import ActionHandler, HandlerError
+from . common import BufferingActionHandler, HandlerError
 
 logger = logging.getLogger(__name__)
 
 
-class DocumentDecodeHandler(ActionHandler):
+class DocumentDecodeHandler(BufferingActionHandler):
 
     inputs = {
         "document-id": {"artifact-type": "TextBlobArtifact"},
@@ -16,16 +16,24 @@ class DocumentDecodeHandler(ActionHandler):
         "sections": {"artifact-type": "DocumentSectionsArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        document_id = inputs["document-id"]["text"]
-        mode = inputs["mode"]["text"] if "mode" in inputs else "page"
+        if "document-id" not in inputs:
+            raise HandlerError(
+                "document-decode requires a 'document-id' input"
+            )
+
+        document_id = inputs["document-id"][0]["text"]
+        mode = (
+            inputs["mode"][0]["text"]
+            if "mode" in inputs else "page"
+        )
 
         logger.info(
             f"Document decode: {document_id} (mode={mode})"
         )
 
-        decoder = flow("document-decode-request")
+        decoder = invocation.flow("document-decode-request")
 
         try:
             sections = await decoder.decode(

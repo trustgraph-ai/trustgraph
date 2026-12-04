@@ -17,6 +17,13 @@ from ... base import (
     TriplesClientSpec,
     SparqlClientSpec,
     ChunkerClientSpec,
+    ClozeClientSpec,
+    DecisionScoringClientSpec,
+    FieldExtractionClientSpec,
+    QueryFormulationClientSpec,
+    DocumentDecoderClientSpec,
+    ExtractionClientSpec,
+    RerankerClientSpec,
 )
 
 from . handlers import BUILTIN_HANDLERS
@@ -63,6 +70,78 @@ class Processor(ActionService):
             ChunkerClientSpec(
                 request_name="chunker-request",
                 response_name="chunker-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            ClozeClientSpec(
+                request_name="cloze-request",
+                response_name="cloze-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            DecisionScoringClientSpec(
+                request_name="decision-scoring-request",
+                response_name="decision-scoring-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            FieldExtractionClientSpec(
+                request_name="field-extraction-request",
+                response_name="field-extraction-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            QueryFormulationClientSpec(
+                request_name="query-formulation-request",
+                response_name="query-formulation-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            DocumentDecoderClientSpec(
+                request_name="document-decode-request",
+                response_name="document-decode-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            ExtractionClientSpec(
+                request_name="extract-definitions-request",
+                response_name="extract-definitions-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            ExtractionClientSpec(
+                request_name="extract-relationships-request",
+                response_name="extract-relationships-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            ExtractionClientSpec(
+                request_name="extract-ontology-request",
+                response_name="extract-ontology-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            RerankerClientSpec(
+                request_name="reranker-request",
+                response_name="reranker-response",
                 optional=Exception,
             )
         )

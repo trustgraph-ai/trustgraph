@@ -1,7 +1,9 @@
 
 import logging
 
-from . common import ActionHandler, HandlerError, term_dict_to_str
+from . common import (
+    ActionHandler, BufferingActionHandler, HandlerError, term_dict_to_str,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +34,7 @@ _RERANK_SERIALISERS = {
 }
 
 
-class RerankHandler(ActionHandler):
+class RerankHandler(BufferingActionHandler):
 
     inputs = {
         "query": {"artifact-type": "TextBlobArtifact"},
@@ -55,16 +57,34 @@ class RerankHandler(ActionHandler):
         },
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        query = inputs["query"]["text"]
-        data = inputs["data"]
-        top_k = int(inputs["top-k"]["text"]) if "top-k" in inputs else 10
+        if "query" not in inputs:
+            raise HandlerError("rerank requires a 'query' input")
+        if "data" not in inputs:
+            raise HandlerError("rerank requires a 'data' input")
+
+        query = inputs["query"][0]["text"]
+        top_k = (
+            int(inputs["top-k"][0]["text"])
+            if "top-k" in inputs else 10
+        )
+
+        # Merge streamed data chunks
+        merged = {}
+        for chunk in inputs["data"]:
+            for key, val in chunk.items():
+                if isinstance(val, list):
+                    if key not in merged:
+                        merged[key] = []
+                    merged[key].extend(val)
+                elif key not in merged:
+                    merged[key] = val
 
         serialiser = None
         artifact_type = None
         for atype, ser in _RERANK_SERIALISERS.items():
-            if ser["items_key"] in data:
+            if ser["items_key"] in merged:
                 artifact_type = atype
                 serialiser = ser
                 break
@@ -77,13 +97,13 @@ class RerankHandler(ActionHandler):
 
         items_key = serialiser["items_key"]
         to_text = serialiser["to_text"]
-        items = data.get(items_key, [])
+        items = merged.get(items_key, [])
 
         if not items:
             return {
                 "data": {
                     "artifact-type": artifact_type,
-                    "artifact": data,
+                    "artifact": merged,
                 }
             }
 
@@ -97,7 +117,7 @@ class RerankHandler(ActionHandler):
             f"query {query[:80]}..."
         )
 
-        reranker = flow("reranker-request")
+        reranker = invocation.flow("reranker-request")
         results = await reranker.rerank(
             queries=[{"id": "q", "text": query}],
             documents=documents,
@@ -115,7 +135,7 @@ class RerankHandler(ActionHandler):
             f"Rerank: {len(items)} → {len(reranked_items)} {items_key}"
         )
 
-        result = dict(data)
+        result = dict(merged)
         result[items_key] = reranked_items
         return {
             "data": {
@@ -127,6 +147,8 @@ class RerankHandler(ActionHandler):
 
 class TabularRedactHandler(ActionHandler):
 
+    BATCH_SIZE = 20
+
     inputs = {
         "data": {"artifact-type": "TabularArtifact"},
         "columns": {"artifact-type": "TextBlobArtifact"},
@@ -136,39 +158,62 @@ class TabularRedactHandler(ActionHandler):
         "data": {"artifact-type": "TabularArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
 
-        data = inputs["data"]
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._redact(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _redact(self, invocation, inputs):
+
+        if "data" not in inputs:
+            raise HandlerError(
+                "tabular-redact requires a 'data' input"
+            )
+        if "columns" not in inputs:
+            raise HandlerError(
+                "tabular-redact requires a 'columns' input"
+            )
 
         redact_columns = [
             c.strip()
-            for c in inputs["columns"]["text"].split(",")
+            for c in inputs["columns"][0]["text"].split(",")
             if c.strip()
         ]
 
         method = (
-            inputs["method"]["text"] if "method" in inputs else "strip"
+            inputs["method"][0].get("text", "strip")
+            if "method" in inputs else "strip"
         )
 
-        columns = data.get("columns", [])
-        rows = data.get("rows", [])
+        # Merge streamed tabular chunks
+        columns = []
+        rows = []
+        for chunk in inputs["data"]:
+            if not columns and chunk.get("columns"):
+                columns = list(chunk["columns"])
+            rows.extend(chunk.get("rows", []))
 
         if method == "strip":
             columns = [
                 c for c in columns
                 if c.get("name") not in redact_columns
-            ]
-            rows = [
-                {k: v for k, v in row.items() if k not in redact_columns}
-                for row in rows
-            ]
-        elif method == "mask":
-            rows = [
-                {
-                    k: ("***" if k in redact_columns else v)
-                    for k, v in row.items()
-                }
-                for row in rows
             ]
 
         logger.info(
@@ -176,12 +221,35 @@ class TabularRedactHandler(ActionHandler):
             f"method={method}"
         )
 
-        return {
-            "data": {
-                "columns": columns,
-                "rows": rows,
-            }
-        }
+        # Stream redacted rows in batches
+        batch = []
+        for i, row in enumerate(rows):
+            if method == "strip":
+                new_row = {
+                    k: v for k, v in row.items()
+                    if k not in redact_columns
+                }
+            elif method == "mask":
+                new_row = {
+                    k: ("***" if k in redact_columns else v)
+                    for k, v in row.items()
+                }
+            else:
+                new_row = row
+
+            batch.append(new_row)
+
+            if len(batch) >= self.BATCH_SIZE or i == len(rows) - 1:
+                is_final = (i == len(rows) - 1)
+                await invocation.send(
+                    "data",
+                    {"columns": columns, "rows": batch},
+                    is_final=is_final,
+                )
+                batch = []
+
+        if not invocation.all_outputs_closed:
+            await invocation.close("data")
 
 
 class TabularJoinHandler(ActionHandler):
