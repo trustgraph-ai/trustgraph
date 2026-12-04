@@ -602,11 +602,33 @@ class TriplesQueryHandler(ActionHandler):
         "subgraph": {"artifact-type": "SubgraphArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
 
-        s = inputs["s"]["text"] if "s" in inputs else None
-        p = inputs["p"]["text"] if "p" in inputs else None
-        o = inputs["o"]["text"] if "o" in inputs else None
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._query(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _query(self, invocation, inputs):
+
+        s = inputs["s"][0].get("text") if "s" in inputs else None
+        p = inputs["p"][0].get("text") if "p" in inputs else None
+        o = inputs["o"][0].get("text") if "o" in inputs else None
 
         if not s and not p and not o:
             raise HandlerError(
@@ -615,18 +637,24 @@ class TriplesQueryHandler(ActionHandler):
             )
 
         limit = (
-            int(inputs["limit"]["text"]) if "limit" in inputs else 50
+            int(inputs["limit"][0].get("text", "50"))
+            if "limit" in inputs else 50
         )
         collection = (
-            inputs["collection"]["text"]
+            inputs["collection"][0].get("text", "default")
             if "collection" in inputs else "default"
         )
-        g = inputs["graph"]["text"] if "graph" in inputs else None
+        g = (
+            inputs["graph"][0].get("text")
+            if "graph" in inputs else None
+        )
         languages = []
         if "languages" in inputs:
             languages = [
                 v.strip()
-                for v in inputs["languages"]["text"].split(",")
+                for v in inputs["languages"][0].get(
+                    "text", ""
+                ).split(",")
                 if v.strip()
             ]
 
@@ -635,41 +663,74 @@ class TriplesQueryHandler(ActionHandler):
             f"limit={limit}, collection={collection}"
         )
 
-        triples_client = flow("triples-request")
+        triples_client = invocation.flow("triples-request")
 
-        results = await triples_client.query_terms(
+        def triple_to_dict(t):
+            return {
+                "s": _value_to_dict(t.s),
+                "p": _value_to_dict(t.p),
+                "o": _value_to_dict(t.o),
+            }
+
+        total = 0
+
+        async def on_batch(batch, is_final):
+
+            nonlocal total
+
+            triples = []
+            for t in batch:
+                if languages:
+                    o_val = t.o
+                    if (hasattr(o_val, 'is_literal')
+                            and o_val.is_literal()
+                            and hasattr(o_val, 'language')
+                            and o_val.language
+                            and o_val.language not in languages):
+                        continue
+                triples.append(triple_to_dict(t))
+
+            total += len(triples)
+
+            if triples or is_final:
+                await invocation.send(
+                    "subgraph",
+                    {"triples": triples} if triples else None,
+                    is_final=is_final,
+                )
+
+        await triples_client.query_stream(
             s=s, p=p, o=o,
             limit=limit,
             collection=collection,
             g=g,
             timeout=300,
+            batch_callback=on_batch,
         )
 
-        triples = []
-        for t in results:
-            if languages:
-                o_term = t.o
-                if o_term and o_term.type == 'l' and o_term.language:
-                    if o_term.language not in languages:
-                        continue
-
-            triples.append({
-                "s": schema_term_to_dict(t.s),
-                "p": schema_term_to_dict(t.p),
-                "o": schema_term_to_dict(t.o),
-            })
-
         logger.info(
-            f"Triples query: {len(triples)} triples"
+            f"Triples query: {total} triples streamed"
             + (f" (filtered by languages: {languages})"
                if languages else "")
         )
 
-        return {
-            "subgraph": {
-                "triples": triples,
-            }
-        }
+        if not invocation.all_outputs_closed:
+            await invocation.close("subgraph")
+
+
+def _value_to_dict(val):
+    if val is None:
+        return None
+    if hasattr(val, 'is_uri') and val.is_uri():
+        return {"type": "iri", "iri": str(val)}
+    if hasattr(val, 'is_literal') and val.is_literal():
+        d = {"type": "literal", "value": str(val)}
+        if hasattr(val, 'language') and val.language:
+            d["language"] = val.language
+        if hasattr(val, 'datatype') and val.datatype:
+            d["datatype"] = val.datatype
+        return d
+    return {"type": "literal", "value": str(val)}
 
 
 class SparqlQueryHandler(ActionHandler):

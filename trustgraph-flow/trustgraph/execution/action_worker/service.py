@@ -14,6 +14,7 @@ from ... base import (
     ActionService,
     RemoteActionClient,
     TextCompletionClientSpec,
+    TriplesClientSpec,
 )
 
 from . handlers import BUILTIN_HANDLERS
@@ -36,6 +37,14 @@ class Processor(ActionService):
             TextCompletionClientSpec(
                 request_name="text-completion-request",
                 response_name="text-completion-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            TriplesClientSpec(
+                request_name="triples-request",
+                response_name="triples-response",
                 optional=Exception,
             )
         )

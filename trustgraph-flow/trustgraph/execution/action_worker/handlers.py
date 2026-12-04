@@ -15,9 +15,10 @@ from . common import HandlerError, ActionHandler, BufferingActionHandler
 #     GraphEmbeddingsQueryHandler,
 #     EntityTriplesQueryHandler,
 #     DocumentRagQueryHandler,
-#     TriplesQueryHandler,
 #     SparqlQueryHandler,
 # )
+
+from . retrieval import TriplesQueryHandler
 
 # from . transform import (
 #     RerankHandler,
@@ -44,6 +45,7 @@ from . synthesis import LlmSynthesisHandler
 
 BUILTIN_HANDLERS = {
     "llm-synthesis": LlmSynthesisHandler(),
+    "triples-query": TriplesQueryHandler(),
     # "concept-extraction": ConceptExtractionHandler(),
     # "knowledge-retrieval": KnowledgeRetrievalHandler(),
     # "graph-rag-query": GraphRagQueryHandler(),
@@ -53,7 +55,6 @@ BUILTIN_HANDLERS = {
     # "tabular-redact": TabularRedactHandler(),
     # "tabular-join": TabularJoinHandler(),
     # "document-rag-query": DocumentRagQueryHandler(),
-    # "triples-query": TriplesQueryHandler(),
     # "sparql-query": SparqlQueryHandler(),
     # "cloze": ClozeHandler(),
     # "decision-scoring": DecisionScoringHandler(),
