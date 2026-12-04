@@ -15,10 +15,9 @@ from . common import HandlerError, ActionHandler, BufferingActionHandler
 #     GraphEmbeddingsQueryHandler,
 #     EntityTriplesQueryHandler,
 #     DocumentRagQueryHandler,
-#     SparqlQueryHandler,
 # )
 
-from . retrieval import TriplesQueryHandler
+from . retrieval import TriplesQueryHandler, SparqlQueryHandler
 
 # from . transform import (
 #     RerankHandler,
@@ -55,7 +54,7 @@ BUILTIN_HANDLERS = {
     # "tabular-redact": TabularRedactHandler(),
     # "tabular-join": TabularJoinHandler(),
     # "document-rag-query": DocumentRagQueryHandler(),
-    # "sparql-query": SparqlQueryHandler(),
+    "sparql-query": SparqlQueryHandler(),
     # "cloze": ClozeHandler(),
     # "decision-scoring": DecisionScoringHandler(),
     # "field-extraction": FieldExtractionHandler(),

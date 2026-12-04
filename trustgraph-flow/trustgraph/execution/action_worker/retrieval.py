@@ -751,6 +751,9 @@ class SparqlQueryHandler(ActionHandler):
         },
     }
 
+    def __init__(self):
+        self._buffers = {}
+
     @staticmethod
     def _format_sparql_value(spec):
         if isinstance(spec, str):
@@ -788,20 +791,42 @@ class SparqlQueryHandler(ActionHandler):
             query = query.replace(f"${name}", sparql_value)
         return query
 
-    async def execute(self, inputs, flow):
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
 
-        query = inputs["query"]["text"]
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._query(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _query(self, invocation, inputs):
+
+        if "query" not in inputs:
+            raise HandlerError("SPARQL query requires a 'query' input")
+
+        query = inputs["query"][0]["text"]
 
         if "variables" in inputs:
-            variables = json.loads(inputs["variables"]["text"])
+            variables = json.loads(inputs["variables"][0]["text"])
             query = self._substitute_variables(query, variables)
 
         collection = (
-            inputs["collection"]["text"]
+            inputs["collection"][0].get("text", "default")
             if "collection" in inputs else "default"
         )
         limit = (
-            int(inputs["limit"]["text"])
+            int(inputs["limit"][0].get("text", "10000"))
             if "limit" in inputs else 10000
         )
 
@@ -810,62 +835,80 @@ class SparqlQueryHandler(ActionHandler):
             f"collection={collection}, limit={limit}"
         )
 
-        sparql = flow("sparql-request")
-        response = await sparql.query(
+        sparql = invocation.flow("sparql-request")
+
+        total = 0
+
+        async def on_response(resp, is_final):
+            nonlocal total
+
+            if resp.query_type == "ask":
+                await invocation.send(
+                    "result",
+                    {
+                        "artifact-type": "TextBlobArtifact",
+                        "text": str(resp.ask_result),
+                    },
+                    is_final=True,
+                )
+                return
+
+            if resp.query_type in ("construct", "describe"):
+                triples = [
+                    {
+                        "s": schema_term_to_dict(t.s),
+                        "p": schema_term_to_dict(t.p),
+                        "o": schema_term_to_dict(t.o),
+                    }
+                    for t in resp.triples
+                ]
+                await invocation.send(
+                    "result",
+                    {
+                        "artifact-type": "SubgraphArtifact",
+                        "triples": triples,
+                    },
+                    is_final=True,
+                )
+                return
+
+            # SELECT — stream rows in batches
+            rows = []
+            for binding in resp.bindings:
+                row = {}
+                for var, val in zip(resp.variables, binding.values):
+                    row[var] = term_to_str(val) if val else ""
+                rows.append(row)
+
+            total += len(rows)
+
+            columns = [
+                {"name": v, "type": "string"}
+                for v in resp.variables
+            ]
+
+            if rows or is_final:
+                await invocation.send(
+                    "result",
+                    {
+                        "artifact-type": "TabularArtifact",
+                        "columns": columns,
+                        "rows": rows,
+                    } if rows else None,
+                    is_final=is_final,
+                )
+
+        await sparql.query_stream(
             query=query,
             collection=collection,
             limit=limit,
             timeout=300,
+            batch_callback=on_response,
         )
-
-        if response.query_type == "ask":
-            return {
-                "result": {
-                    "artifact-type": "TextBlobArtifact",
-                    "artifact": {
-                        "text": str(response.ask_result),
-                    },
-                }
-            }
-
-        if response.query_type in ("construct", "describe"):
-            triples = [
-                {
-                    "s": schema_term_to_dict(t.s),
-                    "p": schema_term_to_dict(t.p),
-                    "o": schema_term_to_dict(t.o),
-                }
-                for t in response.triples
-            ]
-            return {
-                "result": {
-                    "artifact-type": "SubgraphArtifact",
-                    "artifact": {"triples": triples},
-                }
-            }
-
-        columns = [
-            {"name": v, "type": "string"}
-            for v in response.variables
-        ]
-        rows = []
-        for binding in response.bindings:
-            row = {}
-            for var, val in zip(response.variables, binding.values):
-                row[var] = term_to_str(val) if val else ""
-            rows.append(row)
 
         logger.info(
-            f"SPARQL query: {len(rows)} rows, "
-            f"{len(columns)} columns"
+            f"SPARQL query: {total} rows streamed"
         )
 
-        return {
-            "result": {
-                "artifact-type": "TabularArtifact",
-                "artifact": {
-                    "columns": columns,
-                    "rows": rows,
-                },
-            }
-        }
+        if not invocation.all_outputs_closed:
+            await invocation.close("result")

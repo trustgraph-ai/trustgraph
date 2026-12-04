@@ -15,6 +15,7 @@ from ... base import (
     RemoteActionClient,
     TextCompletionClientSpec,
     TriplesClientSpec,
+    SparqlClientSpec,
 )
 
 from . handlers import BUILTIN_HANDLERS
@@ -45,6 +46,14 @@ class Processor(ActionService):
             TriplesClientSpec(
                 request_name="triples-request",
                 response_name="triples-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            SparqlClientSpec(
+                request_name="sparql-request",
+                response_name="sparql-response",
                 optional=Exception,
             )
         )
