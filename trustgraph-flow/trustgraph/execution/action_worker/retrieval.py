@@ -5,14 +5,14 @@ import logging
 from trustgraph.schema import TraversalStep
 
 from . common import (
-    ActionHandler, HandlerError,
+    ActionHandler, BufferingActionHandler, HandlerError,
     term_to_str, schema_term_to_dict, term_dict_to_str,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class ConceptExtractionHandler(ActionHandler):
+class ConceptExtractionHandler(BufferingActionHandler):
 
     inputs = {
         "query": {"artifact-type": "TextBlobArtifact"},
@@ -21,13 +21,20 @@ class ConceptExtractionHandler(ActionHandler):
         "keywords": {"artifact-type": "KeywordsArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        query = inputs["query"]["text"]
+        if "query" not in inputs:
+            raise HandlerError(
+                "concept-extraction requires a 'query' input"
+            )
+
+        query = inputs["query"][0]["text"]
 
         logger.info(f"Concept extraction: {query[:80]}...")
 
-        concept_extraction = flow("concept-extraction-request")
+        concept_extraction = invocation.flow(
+            "concept-extraction-request"
+        )
 
         concepts = await concept_extraction.extract(
             query, timeout=300,
@@ -42,6 +49,8 @@ class ConceptExtractionHandler(ActionHandler):
 
 
 class KnowledgeRetrievalHandler(ActionHandler):
+
+    BATCH_SIZE = 20
 
     inputs = {
         "keywords": {
@@ -82,14 +91,36 @@ class KnowledgeRetrievalHandler(ActionHandler):
         "subgraph": {"artifact-type": "SubgraphArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
+
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._retrieve(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _retrieve(self, invocation, inputs):
 
         if "keywords" in inputs:
-            concepts = inputs["keywords"].get("keywords", [])
+            concepts = inputs["keywords"][0].get("keywords", [])
         elif "concepts" in inputs:
             concepts = [
                 c.strip()
-                for c in inputs["concepts"]["text"].split(",")
+                for c in inputs["concepts"][0]["text"].split(",")
                 if c.strip()
             ]
         else:
@@ -98,7 +129,7 @@ class KnowledgeRetrievalHandler(ActionHandler):
         if "entities" in inputs:
             entities = [
                 e.strip()
-                for e in inputs["entities"]["text"].split(",")
+                for e in inputs["entities"][0]["text"].split(",")
                 if e.strip()
             ]
         else:
@@ -112,19 +143,19 @@ class KnowledgeRetrievalHandler(ActionHandler):
 
         def _int(name, default):
             if name in inputs:
-                return int(inputs[name]["text"])
+                return int(inputs[name][0]["text"])
             return default
 
         def _text(name, default=""):
             if name in inputs:
-                return inputs[name]["text"]
+                return inputs[name][0]["text"]
             return default
 
         def _list(name):
             if name in inputs:
                 return [
                     v.strip()
-                    for v in inputs[name]["text"].split(",")
+                    for v in inputs[name][0]["text"].split(",")
                     if v.strip()
                 ]
             return []
@@ -144,7 +175,9 @@ class KnowledgeRetrievalHandler(ActionHandler):
             f"collection={collection}"
         )
 
-        knowledge_retrieval = flow("knowledge-retrieval-request")
+        knowledge_retrieval = invocation.flow(
+            "knowledge-retrieval-request"
+        )
 
         response = await knowledge_retrieval.retrieve(
             concepts=concepts or None,
@@ -172,12 +205,25 @@ class KnowledgeRetrievalHandler(ActionHandler):
             for e in response.edges
         ]
 
-        return {
-            "subgraph": {
-                "triples": triples,
-                "seed_entities": response.seed_entities,
-            }
-        }
+        logger.info(
+            f"Knowledge retrieval: {len(triples)} triples"
+        )
+
+        batch = []
+        for i, triple in enumerate(triples):
+            batch.append(triple)
+
+            if len(batch) >= self.BATCH_SIZE or i == len(triples) - 1:
+                is_final = (i == len(triples) - 1)
+                await invocation.send(
+                    "subgraph",
+                    {"triples": batch},
+                    is_final=is_final,
+                )
+                batch = []
+
+        if not invocation.all_outputs_closed:
+            await invocation.close("subgraph")
 
 
 class GraphRagQueryHandler(ActionHandler):
@@ -228,25 +274,52 @@ class GraphRagQueryHandler(ActionHandler):
         "response": {"artifact-type": "TextBlobArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
 
-        query = inputs["query"]["text"]
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._query(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _query(self, invocation, inputs):
+
+        if "query" not in inputs:
+            raise HandlerError(
+                "graph-rag-query requires a 'query' input"
+            )
+
+        query = inputs["query"][0]["text"]
 
         def _int(name, default):
             if name in inputs:
-                return int(inputs[name]["text"])
+                return int(inputs[name][0]["text"])
             return default
 
         def _text(name, default=""):
             if name in inputs:
-                return inputs[name]["text"]
+                return inputs[name][0]["text"]
             return default
 
         def _list(name):
             if name in inputs:
                 return [
                     v.strip()
-                    for v in inputs[name]["text"].split(",")
+                    for v in inputs[name][0]["text"].split(",")
                     if v.strip()
                 ]
             return []
@@ -266,7 +339,9 @@ class GraphRagQueryHandler(ActionHandler):
 
         traversal_instructions = None
         if "traversal-instructions" in inputs:
-            raw = json.loads(inputs["traversal-instructions"]["text"])
+            raw = json.loads(
+                inputs["traversal-instructions"][0]["text"]
+            )
             traversal_instructions = []
             for i, item in enumerate(raw):
                 if not isinstance(item, dict):
@@ -285,9 +360,21 @@ class GraphRagQueryHandler(ActionHandler):
             f"collection={collection}"
         )
 
-        graph_rag = flow("graph-rag-request")
+        graph_rag = invocation.flow("graph-rag-request")
 
-        response = await graph_rag.rag(
+        async def on_chunk(text, end_of_stream):
+            if text:
+                await invocation.send(
+                    "response",
+                    {"text": text},
+                    is_final=end_of_stream,
+                )
+            elif end_of_stream:
+                await invocation.send(
+                    "response", None, is_final=True,
+                )
+
+        await graph_rag.rag(
             query=query,
             collection=collection,
             entity_limit=entity_limit,
@@ -303,17 +390,16 @@ class GraphRagQueryHandler(ActionHandler):
             traversal_instructions=traversal_instructions,
             graph=graph,
             timeout=300,
+            chunk_callback=on_chunk,
         )
 
-        return {
-            "response": {
-                "text": response,
-                "query": query,
-            }
-        }
+        logger.info("Graph RAG query: streaming complete")
+
+        if not invocation.all_outputs_closed:
+            await invocation.close("response")
 
 
-class GraphEmbeddingsQueryHandler(ActionHandler):
+class GraphEmbeddingsQueryHandler(BufferingActionHandler):
 
     inputs = {
         "query": {"artifact-type": "TextBlobArtifact"},
@@ -334,36 +420,42 @@ class GraphEmbeddingsQueryHandler(ActionHandler):
         "entities": {"artifact-type": "EntityListArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        query = inputs["query"]["text"]
+        if "query" not in inputs:
+            raise HandlerError(
+                "graph-embeddings-query requires a 'query' input"
+            )
+
+        query = inputs["query"][0]["text"]
         limit = (
-            int(inputs["limit"]["text"]) if "limit" in inputs else 20
+            int(inputs["limit"][0]["text"])
+            if "limit" in inputs else 20
         )
         collection = (
-            inputs["collection"]["text"]
+            inputs["collection"][0]["text"]
             if "collection" in inputs else "default"
         )
         rdf_type = (
-            inputs["rdf-type"]["text"]
+            inputs["rdf-type"][0]["text"]
             if "rdf-type" in inputs else ""
         )
         attributes = None
         if "attributes" in inputs:
-            attributes = json.loads(inputs["attributes"]["text"])
+            attributes = json.loads(inputs["attributes"][0]["text"])
 
         logger.info(
             f"Graph embeddings query: {query[:80]}... "
             f"collection={collection}"
         )
 
-        embeddings = flow("embeddings-request")
+        embeddings = invocation.flow("embeddings-request")
         vectors = await embeddings.embed([query], timeout=300)
 
         if not vectors:
             raise HandlerError("Embeddings service returned no vectors")
 
-        graph_embeddings = flow("graph-embeddings-request")
+        graph_embeddings = invocation.flow("graph-embeddings-request")
         entities = await graph_embeddings.query(
             vector=vectors[0],
             limit=limit,
@@ -574,19 +666,46 @@ class DocumentRagQueryHandler(ActionHandler):
         "response": {"artifact-type": "TextBlobArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
 
-        query = inputs["query"]["text"]
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._query(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _query(self, invocation, inputs):
+
+        if "query" not in inputs:
+            raise HandlerError(
+                "document-rag-query requires a 'query' input"
+            )
+
+        query = inputs["query"][0]["text"]
         collection = (
-            inputs["collection"]["text"]
+            inputs["collection"][0]["text"]
             if "collection" in inputs else "default"
         )
         doc_limit = (
-            int(inputs["doc-limit"]["text"])
+            int(inputs["doc-limit"][0]["text"])
             if "doc-limit" in inputs else 0
         )
         fetch_limit = (
-            int(inputs["fetch-limit"]["text"])
+            int(inputs["fetch-limit"][0]["text"])
             if "fetch-limit" in inputs else 0
         )
 
@@ -595,8 +714,11 @@ class DocumentRagQueryHandler(ActionHandler):
             f"collection={collection}"
         )
 
-        doc_rag = flow("document-rag-request")
+        doc_rag = invocation.flow("document-rag-request")
 
+        # DocumentRagClient.rag() accumulates text internally;
+        # it doesn't expose chunk_callback yet.  Send the
+        # complete response as a single artifact for now.
         response = await doc_rag.rag(
             query=query,
             collection=collection,
@@ -605,12 +727,16 @@ class DocumentRagQueryHandler(ActionHandler):
             timeout=300,
         )
 
-        return {
-            "response": {
-                "text": response,
-                "query": query,
-            }
-        }
+        await invocation.send(
+            "response",
+            {"text": response},
+            is_final=True,
+        )
+
+        logger.info("Document RAG query complete")
+
+        if not invocation.all_outputs_closed:
+            await invocation.close("response")
 
 
 class TriplesQueryHandler(ActionHandler):

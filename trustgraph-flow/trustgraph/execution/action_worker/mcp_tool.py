@@ -2,12 +2,12 @@
 import json
 import logging
 
-from . common import ActionHandler, HandlerError
+from . common import BufferingActionHandler, HandlerError
 
 logger = logging.getLogger(__name__)
 
 
-class McpToolHandler(ActionHandler):
+class McpToolHandler(BufferingActionHandler):
 
     inputs = {
         "tool-name": {"artifact-type": "TextBlobArtifact"},
@@ -23,16 +23,21 @@ class McpToolHandler(ActionHandler):
         },
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        tool_name = inputs["tool-name"]["text"]
+        if "tool-name" not in inputs:
+            raise HandlerError(
+                "mcp-tool requires a 'tool-name' input"
+            )
+
+        tool_name = inputs["tool-name"][0]["text"]
         parameters = {}
         if "parameters" in inputs:
-            parameters = json.loads(inputs["parameters"]["text"])
+            parameters = json.loads(inputs["parameters"][0]["text"])
 
         logger.info(f"MCP tool invocation: {tool_name}")
 
-        client = flow("mcp-tool-request")
+        client = invocation.flow("mcp-tool-request")
 
         try:
             result = await client.invoke(

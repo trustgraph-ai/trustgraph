@@ -24,6 +24,13 @@ from ... base import (
     DocumentDecoderClientSpec,
     ExtractionClientSpec,
     RerankerClientSpec,
+    ConceptExtractionClientSpec,
+    KnowledgeRetrievalClientSpec,
+    GraphRagClientSpec,
+    EmbeddingsClientSpec,
+    GraphEmbeddingsClientSpec,
+    DocumentRagClientSpec,
+    ToolClientSpec,
 )
 
 from . handlers import BUILTIN_HANDLERS
@@ -142,6 +149,62 @@ class Processor(ActionService):
             RerankerClientSpec(
                 request_name="reranker-request",
                 response_name="reranker-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            ConceptExtractionClientSpec(
+                request_name="concept-extraction-request",
+                response_name="concept-extraction-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            KnowledgeRetrievalClientSpec(
+                request_name="knowledge-retrieval-request",
+                response_name="knowledge-retrieval-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            GraphRagClientSpec(
+                request_name="graph-rag-request",
+                response_name="graph-rag-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            EmbeddingsClientSpec(
+                request_name="embeddings-request",
+                response_name="embeddings-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            GraphEmbeddingsClientSpec(
+                request_name="graph-embeddings-request",
+                response_name="graph-embeddings-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            DocumentRagClientSpec(
+                request_name="document-rag-request",
+                response_name="document-rag-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            ToolClientSpec(
+                request_name="mcp-tool-request",
+                response_name="mcp-tool-response",
                 optional=Exception,
             )
         )
