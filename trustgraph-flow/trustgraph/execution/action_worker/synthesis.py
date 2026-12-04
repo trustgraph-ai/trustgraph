@@ -1,12 +1,12 @@
 
 import logging
 
-from . common import BufferingActionHandler, HandlerError, format_tabular
+from . common import ActionHandler, HandlerError, format_tabular
 
 logger = logging.getLogger(__name__)
 
 
-class LlmSynthesisHandler(BufferingActionHandler):
+class LlmSynthesisHandler(ActionHandler):
 
     inputs = {
         "data": {
@@ -38,7 +38,34 @@ class LlmSynthesisHandler(BufferingActionHandler):
         "report": {"artifact-type": "ReportArtifact"},
     }
 
-    async def process(self, invocation, inputs):
+    def __init__(self):
+        self._buffers = {}
+
+    async def on_message(self, invocation, port, artifact, is_final):
+
+        key = (invocation.run_id, invocation.step_id)
+
+        if key not in self._buffers:
+            self._buffers[key] = {}
+
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+
+        if artifact is not None:
+            buf[port].append(artifact)
+
+        if not invocation.input_complete():
+            return
+
+        inputs = self._buffers.pop(key, {})
+        await self._generate(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _generate(self, invocation, inputs):
 
         if "system" in inputs and inputs["system"]:
             system = inputs["system"][0].get("text", "")
@@ -86,16 +113,20 @@ class LlmSynthesisHandler(BufferingActionHandler):
 
         completion = invocation.flow("text-completion-request")
 
-        result = await completion.text_completion(
+        async def on_chunk(resp):
+            text = resp.response or ""
+            if text:
+                await invocation.send("report", {
+                    "format": "markdown",
+                    "narrative": text,
+                }, is_final=False)
+
+        result = await completion.text_completion_stream(
             system=system,
             prompt=full_prompt,
+            handler=on_chunk,
             response_format=response_format,
             timeout=600,
         )
 
-        return {
-            "report": {
-                "format": "markdown",
-                "narrative": result.text or "",
-            }
-        }
+        await invocation.close("report")

@@ -164,7 +164,7 @@ def main():
         socket = api.socket()
 
         try:
-            all_artifacts = {}
+            json_chunks = [] if args.json else None
 
             for chunk in socket._send_request_sync(
                 "action", args.flow_id,
@@ -187,33 +187,21 @@ def main():
                     sys.exit(1)
 
                 artifacts = chunk.get("artifacts", {})
-                all_artifacts.update(artifacts)
+
+                if args.json:
+                    if artifacts:
+                        json_chunks.append(artifacts)
+                else:
+                    _print_streaming_artifacts(artifacts)
 
         finally:
             socket.close()
 
-        if args.json:
-            print(json.dumps(all_artifacts, indent=2))
-        else:
-            for name, entry in all_artifacts.items():
-                artifact_type = entry.get("artifact-type", "?")
-                artifact = entry.get("artifact", {})
+        if args.json and json_chunks:
+            print(json.dumps(json_chunks, indent=2))
 
-                print(f"--- {name} ({artifact_type}) ---")
-                print()
-
-                if artifact_type == "TabularArtifact":
-                    _print_tabular(artifact)
-                elif artifact_type == "TextBlobArtifact":
-                    _print_text_blob(artifact)
-                elif artifact_type == "SubgraphArtifact":
-                    _print_subgraph(artifact)
-                elif artifact_type == "ReportArtifact":
-                    _print_report(artifact)
-                else:
-                    print(json.dumps(artifact, indent=2))
-
-                print()
+        if not args.json:
+            print()
 
     except Exception as e:
         print("Exception:", e, flush=True)
@@ -280,6 +268,19 @@ def _print_report(artifact):
     print(f"Format: {fmt}")
     print()
     print(narrative)
+
+
+def _print_streaming_artifacts(artifacts):
+    for name, entry in artifacts.items():
+        artifact_type = entry.get("artifact-type", "?")
+        artifact = entry.get("artifact", {})
+
+        if artifact_type == "ReportArtifact":
+            print(artifact.get("narrative", ""), end="", flush=True)
+        elif artifact_type == "TextBlobArtifact":
+            print(artifact.get("text", ""), end="", flush=True)
+        else:
+            print(json.dumps(artifact), flush=True)
 
 
 if __name__ == "__main__":
