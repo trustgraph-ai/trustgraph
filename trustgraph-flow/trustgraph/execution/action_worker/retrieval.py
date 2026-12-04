@@ -424,23 +424,47 @@ class EntityTriplesQueryHandler(ActionHandler):
         "subgraph": {"artifact-type": "SubgraphArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
+
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._query(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _query(self, invocation, inputs):
 
         entity_uris = []
 
         if "entity-list" in inputs:
             entity_uris = [
                 e.get("entity", "")
-                for e in inputs["entity-list"].get("entities", [])
+                for e in inputs["entity-list"][0].get("entities", [])
                 if e.get("entity")
             ]
         else:
             if "entity" in inputs:
-                entity_uris.append(inputs["entity"]["text"].strip())
+                entity_uris.append(
+                    inputs["entity"][0]["text"].strip()
+                )
             if "entities" in inputs:
                 entity_uris.extend(
                     e.strip()
-                    for e in inputs["entities"]["text"].split(",")
+                    for e in inputs["entities"][0]["text"].split(",")
                     if e.strip()
                 )
 
@@ -451,18 +475,20 @@ class EntityTriplesQueryHandler(ActionHandler):
             )
 
         limit = (
-            int(inputs["limit"]["text"]) if "limit" in inputs else 50
+            int(inputs["limit"][0].get("text", "50"))
+            if "limit" in inputs else 50
         )
         direction = (
-            inputs["direction"]["text"]
+            inputs["direction"][0].get("text", "both")
             if "direction" in inputs else "both"
         )
         collection = (
-            inputs["collection"]["text"]
+            inputs["collection"][0].get("text", "default")
             if "collection" in inputs else "default"
         )
         g = (
-            inputs["graph"]["text"] if "graph" in inputs else None
+            inputs["graph"][0].get("text")
+            if "graph" in inputs else None
         )
 
         logger.info(
@@ -471,55 +497,63 @@ class EntityTriplesQueryHandler(ActionHandler):
             f"collection={collection}"
         )
 
-        triples_client = flow("triples-request")
+        triples_client = invocation.flow("triples-request")
         seen = set()
-        triples = []
+        total = 0
 
+        queries = []
         for entity_uri in entity_uris:
             if direction in ("outbound", "both"):
-                results = await triples_client.query_terms(
-                    s=entity_uri, limit=limit,
-                    collection=collection, g=g,
-                    timeout=300,
-                )
-                for t in results:
-                    key = (term_to_str(t.s), term_to_str(t.p),
-                           term_to_str(t.o))
+                queries.append(dict(s=entity_uri))
+            if direction in ("inbound", "both"):
+                queries.append(dict(o=entity_uri))
+
+        for qi, qargs in enumerate(queries):
+            is_last_query = (qi == len(queries) - 1)
+
+            async def on_batch(batch, is_final, _last=is_last_query):
+                nonlocal total
+
+                triples = []
+                for t in batch:
+                    key = (
+                        term_to_str(t.s), term_to_str(t.p),
+                        term_to_str(t.o),
+                    )
                     if key not in seen:
                         seen.add(key)
                         triples.append({
-                            "s": schema_term_to_dict(t.s),
-                            "p": schema_term_to_dict(t.p),
-                            "o": schema_term_to_dict(t.o),
+                            "s": _value_to_dict(t.s),
+                            "p": _value_to_dict(t.p),
+                            "o": _value_to_dict(t.o),
                         })
 
-            if direction in ("inbound", "both"):
-                results = await triples_client.query_terms(
-                    o=entity_uri, limit=limit,
-                    collection=collection, g=g,
-                    timeout=300,
-                )
-                for t in results:
-                    key = (term_to_str(t.s), term_to_str(t.p),
-                           term_to_str(t.o))
-                    if key not in seen:
-                        seen.add(key)
-                        triples.append({
-                            "s": schema_term_to_dict(t.s),
-                            "p": schema_term_to_dict(t.p),
-                            "o": schema_term_to_dict(t.o),
-                        })
+                total += len(triples)
+
+                send_final = is_final and _last
+
+                if triples or send_final:
+                    await invocation.send(
+                        "subgraph",
+                        {"triples": triples} if triples else None,
+                        is_final=send_final,
+                    )
+
+            await triples_client.query_stream(
+                **qargs,
+                limit=limit,
+                collection=collection,
+                g=g,
+                timeout=300,
+                batch_callback=on_batch,
+            )
 
         logger.info(
-            f"Entity triples query: {len(triples)} unique triples"
+            f"Entity triples query: {total} unique triples streamed"
         )
 
-        return {
-            "subgraph": {
-                "triples": triples,
-                "seed_entities": entity_uris,
-            }
-        }
+        if not invocation.all_outputs_closed:
+            await invocation.close("subgraph")
 
 
 class DocumentRagQueryHandler(ActionHandler):

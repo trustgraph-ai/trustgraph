@@ -17,7 +17,9 @@ from . common import HandlerError, ActionHandler, BufferingActionHandler
 #     DocumentRagQueryHandler,
 # )
 
-from . retrieval import TriplesQueryHandler, SparqlQueryHandler
+from . retrieval import (
+    TriplesQueryHandler, SparqlQueryHandler, EntityTriplesQueryHandler,
+)
 
 # from . transform import (
 #     RerankHandler,
@@ -49,7 +51,7 @@ BUILTIN_HANDLERS = {
     # "knowledge-retrieval": KnowledgeRetrievalHandler(),
     # "graph-rag-query": GraphRagQueryHandler(),
     # "graph-embeddings-query": GraphEmbeddingsQueryHandler(),
-    # "entity-triples-query": EntityTriplesQueryHandler(),
+    "entity-triples-query": EntityTriplesQueryHandler(),
     # "rerank": RerankHandler(),
     # "tabular-redact": TabularRedactHandler(),
     # "tabular-join": TabularJoinHandler(),
