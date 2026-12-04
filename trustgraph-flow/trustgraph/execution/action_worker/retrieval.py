@@ -847,7 +847,7 @@ class SparqlQueryHandler(ActionHandler):
                     "result",
                     {
                         "artifact-type": "TextBlobArtifact",
-                        "text": str(resp.ask_result),
+                        "text": "yes" if resp.ask_result else "no",
                     },
                     is_final=True,
                 )

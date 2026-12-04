@@ -54,8 +54,6 @@ RUN ls /root/wheels
 
 FROM base
 
-COPY --from=build /root/wheels /root/wheels
-
 # Libraries used by the pre-download step
 RUN pip install fastembed flashrank
 
@@ -67,6 +65,8 @@ TextEmbedding(model_name='sentence-transformers/all-MiniLM-L6-v2')"
 RUN python -c "\
 from flashrank import Ranker; \
 Ranker(model_name='ms-marco-MiniLM-L-12-v2')"
+
+COPY --from=build /root/wheels /root/wheels
 
 RUN \
     pip3 install --no-cache-dir /root/wheels/trustgraph_base-* && \

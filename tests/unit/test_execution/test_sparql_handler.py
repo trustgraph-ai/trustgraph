@@ -115,7 +115,7 @@ class TestSparqlQueryHandler:
         assert resp.is_final is True
         artifacts = json.loads(resp.artifacts)
         result = artifacts["result"]["artifact"]
-        assert result["text"] == "True"
+        assert result["text"] == "yes"
 
     @pytest.mark.asyncio
     async def test_construct_query(self):
