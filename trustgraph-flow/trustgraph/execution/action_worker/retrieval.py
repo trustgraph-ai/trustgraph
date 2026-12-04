@@ -630,12 +630,6 @@ class TriplesQueryHandler(ActionHandler):
         p = inputs["p"][0].get("text") if "p" in inputs else None
         o = inputs["o"][0].get("text") if "o" in inputs else None
 
-        if not s and not p and not o:
-            raise HandlerError(
-                "triples-query requires at least one of: "
-                "'s', 'p', or 'o'"
-            )
-
         limit = (
             int(inputs["limit"][0].get("text", "50"))
             if "limit" in inputs else 50
