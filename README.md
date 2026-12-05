@@ -8,7 +8,7 @@
 
 [**Website**](https://trustgraph.ai) | [**YouTube**](https://www.youtube.com/@TrustGraphAI?sub_confirmation=1) | [**Playground**](https://docs.google.com/forms/d/e/1FAIpQLSeTnF22ZjUP20FWV--VvS5606x-5cOvnKty6AqcPdtlnPuqbQ/viewform) | [**Self-Host**](https://config-ui.demo.trustgraph.ai/) | [**Docs**](https://docs.trustgraph.ai) | [**Discord**](https://discord.gg/sQMwkRz5GX)
 
-### The open source ontology hypergraph runtime for AI agents
+### The open source ontology hypergraph toolkit for AI agents
 
 <a href="https://trendshift.io/repositories/17291" target="_blank"><img src="https://trendshift.io/api/badge/repositories/17291" alt="trustgraph-ai%2Ftrustgraph | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
@@ -22,9 +22,11 @@ Take AI to the **4th** dimension.
 
 Every platform now sells you an ontology. [TrustGraph](https://trustgraph.ai) is the one you own.
 
-For enterprises deploying AI agents where decisions carry real risk, TrustGraph is the open-source **hypergraph platform** that unifies your knowledge, ontologies, business logic, complex process flows, prompts, configurations, policies, and audit trails in a single store—and governs what every agent and user can access or retrieve from it.
+Ontologies aren't a magic bullet that will transform hallucinating LLMs into deterministic workflows. They can help, but they're another tool in the toolbox. Building high-performance, high-assurance, high-value enterprise AI solutions requires connecting ontologies with knowledge extraction, hybrid retrieval, agent orchestration, policy enforcement, and real-time decisioning. **TrustGraph is that full toolkit**, with every component already wired together for common enterprise workflows and patterns, radically accelerating your time to value without locking you into a vendor stack.
 
-Flat property graphs and vector databases cannot solve enterprise AI. They collapse context, scatter prompts, business logic, and configurations across disconnected systems, and bolt on versioning and access control as afterthoughts. **Only a hypergraph can solve these problems natively.**
+At its core, TrustGraph is an open-source hypergraph platform with AI native tooling to unify your knowledge, ontologies, business logic, complex process flows, prompts, configurations, policies, and audit trails in a single store with governance for what every agent and user can access or retrieve.
+
+Flat property graphs and vector databases cannot solve enterprise AI alone. They collapse context, scatter prompts, business logic, and configurations across disconnected systems, and bolt on versioning and access control as afterthoughts. **Only a hypergraph can solve these problems natively.**
 
 Built on W3C standards (RDF, RDF-star, OWL, SHACL, PROV-O), TrustGraph gives you total ownership and portability across any cloud, model, or deployment.
 
