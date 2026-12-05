@@ -36,6 +36,7 @@ from ... base import (
 from . handlers import BUILTIN_HANDLERS
 from . common import HandlerError
 from . invocation import Invocation
+from . remote_handler import RemoteActionHandler
 
 logger = logging.getLogger(__name__)
 
@@ -211,10 +212,69 @@ class Processor(ActionService):
 
         self.handlers = dict(BUILTIN_HANDLERS)
 
+        self.remote_actions = {}
+
+        self.register_config_handler(
+            self.on_remote_action_config,
+            types=["remote-action"],
+        )
+
         self._invocations = {}
         self._timers = {}
         self._idle_timeout = params.get(
             "idle_timeout", DEFAULT_IDLE_TIMEOUT,
+        )
+
+    async def on_remote_action_config(
+        self, workspace, config, version,
+    ):
+
+        logger.info(
+            f"Loading remote action config for workspace "
+            f"{workspace} (version {version})"
+        )
+
+        old_clients = self.remote_actions.get(workspace, {})
+        for client in old_clients.values():
+            await client.close()
+
+        remote_config = config.get("remote-action", {})
+        clients = {}
+
+        for capability, raw in remote_config.items():
+            try:
+                desc = json.loads(raw)
+                request_topic = desc["request-topic"]
+                response_topic = desc["response-topic"]
+
+                client = RemoteActionClient(
+                    backend=self.async_backend,
+                    request_topic=request_topic,
+                    response_topic=response_topic,
+                )
+
+                clients[capability] = client
+
+                self.handlers[capability] = RemoteActionHandler(
+                    client=client,
+                    capability=capability,
+                )
+
+                logger.info(
+                    f"Registered remote action '{capability}' "
+                    f"({request_topic})"
+                )
+            except Exception as e:
+                logger.error(
+                    f"Failed to configure remote action "
+                    f"'{capability}': {e}"
+                )
+
+        self.remote_actions[workspace] = clients
+
+        logger.info(
+            f"Action worker has {len(clients)} remote actions "
+            f"for workspace {workspace}"
         )
 
     async def on_message(self, msg, consumer, flow):
