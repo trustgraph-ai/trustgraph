@@ -27,7 +27,9 @@ class OrchestratorResponse:
     error: Error | None = None
     run_id: str = ""
     plan_id: str = ""
+    step_id: str = ""
     artifacts: dict = field(default_factory=dict)
+    is_final: bool = False
 
 orchestrator_request_queue = queue('orchestrator', cls='request')
 orchestrator_response_queue = queue('orchestrator', cls='response')

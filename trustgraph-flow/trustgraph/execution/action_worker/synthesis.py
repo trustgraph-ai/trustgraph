@@ -38,10 +38,37 @@ class LlmSynthesisHandler(ActionHandler):
         "report": {"artifact-type": "ReportArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
 
-        if "system" in inputs:
-            system = inputs["system"].get("text", "")
+    async def on_input(self, invocation, port, artifact, is_final):
+
+        key = (invocation.run_id, invocation.step_id)
+
+        if key not in self._buffers:
+            self._buffers[key] = {}
+
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._generate(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _generate(self, invocation, inputs):
+
+        if "system" in inputs and inputs["system"]:
+            system = inputs["system"][0].get("text", "")
         else:
             system = (
                 "You are an analyst. Synthesise a clear, structured "
@@ -50,23 +77,23 @@ class LlmSynthesisHandler(ActionHandler):
 
         prompt_parts = []
 
-        if "data" in inputs:
+        if "data" in inputs and inputs["data"]:
             prompt_parts.append(
-                "Data:\n" + format_tabular(inputs["data"])
+                "Data:\n" + format_tabular(inputs["data"][0])
             )
 
-        if "context" in inputs:
+        if "context" in inputs and inputs["context"]:
             prompt_parts.append(
-                "Context:\n" + inputs["context"].get("text", "")
+                "Context:\n" + inputs["context"][0].get("text", "")
             )
 
-        if "goal" in inputs:
+        if "goal" in inputs and inputs["goal"]:
             prompt_parts.append(
-                f"Goal: {inputs['goal'].get('text', '')}"
+                f"Goal: {inputs['goal'][0].get('text', '')}"
             )
 
-        if "prompt" in inputs:
-            prompt_parts.append(inputs["prompt"].get("text", ""))
+        if "prompt" in inputs and inputs["prompt"]:
+            prompt_parts.append(inputs["prompt"][0].get("text", ""))
 
         if not prompt_parts:
             raise HandlerError(
@@ -77,23 +104,29 @@ class LlmSynthesisHandler(ActionHandler):
         full_prompt = "\n\n".join(prompt_parts)
 
         response_format = None
-        if "response-format" in inputs:
-            response_format = inputs["response-format"].get("text")
+        if "response-format" in inputs and inputs["response-format"]:
+            response_format = (
+                inputs["response-format"][0].get("text")
+            )
 
         logger.info(f"LLM synthesis: {len(full_prompt)} chars input")
 
-        completion = flow("text-completion-request")
+        completion = invocation.flow("text-completion-request")
 
-        result = await completion.text_completion(
+        async def on_chunk(resp):
+            text = resp.response or ""
+            if text:
+                await invocation.send("report", {
+                    "format": "markdown",
+                    "narrative": text,
+                }, is_final=False)
+
+        result = await completion.text_completion_stream(
             system=system,
             prompt=full_prompt,
+            handler=on_chunk,
             response_format=response_format,
             timeout=600,
         )
 
-        return {
-            "report": {
-                "format": "markdown",
-                "narrative": result.text or "",
-            }
-        }
+        await invocation.close("report")

@@ -164,7 +164,10 @@ def main():
         socket = api.socket()
 
         try:
-            result = socket._send_request_sync(
+            json_chunks = [] if args.json else None
+            seen_ports = set()
+
+            for chunk in socket._send_request_sync(
                 "action", args.flow_id,
                 {
                     "run-id": args.run_id,
@@ -172,43 +175,36 @@ def main():
                     "capability": args.capability,
                     "params": params,
                 },
-            )
+                streaming_raw=True,
+            ):
+
+                if chunk.get("error"):
+                    err = chunk["error"]
+                    print(
+                        f"Error: [{err.get('type', '?')}] "
+                        f"{err.get('message', '?')}",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+
+                artifacts = chunk.get("artifacts", {})
+
+                if args.json:
+                    if artifacts:
+                        json_chunks.append(artifacts)
+                else:
+                    _print_streaming_artifacts(
+                        artifacts, seen_ports,
+                    )
+
         finally:
             socket.close()
 
-        if result.get("error"):
-            err = result["error"]
-            print(
-                f"Error: [{err.get('type', '?')}] "
-                f"{err.get('message', '?')}",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+        if args.json and json_chunks:
+            print(json.dumps(json_chunks, indent=2))
 
-        artifacts = result.get("artifacts", {})
-
-        if args.json:
-            print(json.dumps(artifacts, indent=2))
-        else:
-            for name, entry in artifacts.items():
-                artifact_type = entry.get("artifact-type", "?")
-                artifact = entry.get("artifact", {})
-
-                print(f"--- {name} ({artifact_type}) ---")
-                print()
-
-                if artifact_type == "TabularArtifact":
-                    _print_tabular(artifact)
-                elif artifact_type == "TextBlobArtifact":
-                    _print_text_blob(artifact)
-                elif artifact_type == "SubgraphArtifact":
-                    _print_subgraph(artifact)
-                elif artifact_type == "ReportArtifact":
-                    _print_report(artifact)
-                else:
-                    print(json.dumps(artifact, indent=2))
-
-                print()
+        if not args.json:
+            print()
 
     except Exception as e:
         print("Exception:", e, flush=True)
@@ -275,6 +271,24 @@ def _print_report(artifact):
     print(f"Format: {fmt}")
     print()
     print(narrative)
+
+
+def _print_streaming_artifacts(artifacts, seen_ports):
+    for name, entry in artifacts.items():
+        artifact_type = entry.get("artifact-type", "?")
+        artifact = entry.get("artifact", {})
+
+        if name not in seen_ports:
+            seen_ports.add(name)
+            print(f"--- {name} ({artifact_type}) ---")
+            print()
+
+        if artifact_type == "ReportArtifact":
+            print(artifact.get("narrative", ""), end="", flush=True)
+        elif artifact_type == "TextBlobArtifact":
+            print(artifact.get("text", ""), end="", flush=True)
+        else:
+            print(json.dumps(artifact), flush=True)
 
 
 if __name__ == "__main__":

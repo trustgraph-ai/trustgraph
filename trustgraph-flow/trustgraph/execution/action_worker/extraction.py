@@ -1,12 +1,12 @@
 
 import logging
 
-from . common import ActionHandler, HandlerError, schema_term_to_dict
+from . common import BufferingActionHandler, HandlerError, schema_term_to_dict
 
 logger = logging.getLogger(__name__)
 
 
-class ExtractionHandler(ActionHandler):
+class ExtractionHandler(BufferingActionHandler):
 
     inputs = {
         "text": {"artifact-type": "TextBlobArtifact", "optional": True},
@@ -19,13 +19,17 @@ class ExtractionHandler(ActionHandler):
     }
 
     def __init__(self, flow_name):
+        super().__init__()
         self.flow_name = flow_name
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        text = inputs["text"]["text"] if "text" in inputs else ""
+        text = (
+            inputs["text"][0]["text"]
+            if "text" in inputs else ""
+        )
         document_id = (
-            inputs["document-id"]["text"]
+            inputs["document-id"][0]["text"]
             if "document-id" in inputs else ""
         )
 
@@ -39,7 +43,7 @@ class ExtractionHandler(ActionHandler):
             f"{len(text)} chars, doc={document_id}"
         )
 
-        extractor = flow(self.flow_name)
+        extractor = invocation.flow(self.flow_name)
 
         try:
             result = await extractor.extract(
