@@ -287,8 +287,70 @@ def _print_streaming_artifacts(artifacts, seen_ports):
             print(artifact.get("narrative", ""), end="", flush=True)
         elif artifact_type == "TextBlobArtifact":
             print(artifact.get("text", ""), end="", flush=True)
+        elif artifact_type == "TabularArtifact":
+            _print_tabular(artifact)
+        elif artifact_type == "SubgraphArtifact":
+            _print_subgraph(artifact)
+        elif artifact_type == "GeoJsonArtifact":
+            _print_geojson(artifact)
         else:
             print(json.dumps(artifact), flush=True)
+
+
+def _print_geojson(artifact):
+    features = artifact.get("features", [])
+    geojson_type = artifact.get("type", "?")
+
+    if geojson_type != "FeatureCollection":
+        print(json.dumps(artifact, indent=2))
+        return
+
+    for feat in features:
+        props = feat.get("properties", {})
+        geom = feat.get("geometry", {})
+        geom_type = geom.get("type", "?")
+
+        label = (
+            props.get("label")
+            or props.get("sitedesc")
+            or props.get("notation")
+            or "unnamed"
+        )
+
+        summary_parts = []
+        for key in ("severity", "severityLevel", "county",
+                     "operationalvoltage", "onanrating_kva", "dno",
+                     "flood_severity", "flood_severityLevel",
+                     "flood_area_label"):
+            if key in props:
+                summary_parts.append(f"{key}={props[key]}")
+
+        summary = ", ".join(summary_parts)
+        coords = _format_coords(geom)
+
+        print(f"  {label} ({geom_type}{coords})")
+        if summary:
+            print(f"    {summary}")
+
+    print(f"\n{len(features)} features")
+
+
+def _format_coords(geom):
+    geom_type = geom.get("type", "")
+    coords = geom.get("coordinates")
+    if not coords:
+        return ""
+    if geom_type == "Point":
+        return f" @ {coords[0]:.4f},{coords[1]:.4f}"
+    if geom_type == "Polygon" and coords:
+        ring = coords[0]
+        lons = [p[0] for p in ring]
+        lats = [p[1] for p in ring]
+        return (
+            f" [{min(lons):.3f},{min(lats):.3f}"
+            f" to {max(lons):.3f},{max(lats):.3f}]"
+        )
+    return ""
 
 
 if __name__ == "__main__":
