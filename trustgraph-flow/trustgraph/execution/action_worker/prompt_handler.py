@@ -1,0 +1,103 @@
+
+import json
+import logging
+
+from . common import ActionHandler, HandlerError
+
+logger = logging.getLogger(__name__)
+
+
+class PromptHandler(ActionHandler):
+
+    inputs = {
+        "id": {
+            "artifact-type": "TextBlobArtifact",
+        },
+        "variables": {
+            "artifact-type": "TextBlobArtifact",
+        },
+    }
+    outputs = {
+        "response": {"artifact-type": "TextBlobArtifact"},
+    }
+
+    def __init__(self):
+        self._buffers = {}
+
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._invoke(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _invoke(self, invocation, inputs):
+
+        if "id" not in inputs or not inputs["id"]:
+            raise HandlerError(
+                "prompt requires an 'id' input"
+            )
+
+        if "variables" not in inputs or not inputs["variables"]:
+            raise HandlerError(
+                "prompt requires a 'variables' input"
+            )
+
+        prompt_id = inputs["id"][0].get("text", "")
+        variables_raw = inputs["variables"][0].get("text", "{}")
+
+        try:
+            variables = json.loads(variables_raw)
+        except json.JSONDecodeError as e:
+            raise HandlerError(
+                f"prompt 'variables' must be valid JSON: {e}"
+            )
+
+        if not isinstance(variables, dict):
+            raise HandlerError(
+                "prompt 'variables' must be a JSON object"
+            )
+
+        logger.info(
+            f"Prompt invocation: id={prompt_id} "
+            f"vars={list(variables.keys())}"
+        )
+
+        prompt_client = invocation.flow("prompt-request")
+
+        async def on_chunk(text, end_of_stream):
+            if text:
+                await invocation.send("response", {
+                    "text": text,
+                }, is_final=False)
+
+        result = await prompt_client.prompt(
+            id=prompt_id,
+            variables=variables,
+            streaming=True,
+            chunk_callback=on_chunk,
+            timeout=600,
+        )
+
+        if result.response_type == "json":
+            await invocation.send("response", {
+                "text": json.dumps(result.object),
+            }, is_final=False)
+        elif result.response_type == "jsonl":
+            await invocation.send("response", {
+                "text": json.dumps(result.objects),
+            }, is_final=False)
+
+        await invocation.close("response")

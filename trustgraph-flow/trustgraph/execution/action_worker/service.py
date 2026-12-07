@@ -14,6 +14,8 @@ from ... base import (
     ActionService,
     RemoteActionClient,
     TextCompletionClientSpec,
+    PromptClientSpec,
+    ImageToTextClientSpec,
     TriplesClientSpec,
     SparqlClientSpec,
     ChunkerClientSpec,
@@ -54,6 +56,21 @@ class Processor(ActionService):
             TextCompletionClientSpec(
                 request_name="text-completion-request",
                 response_name="text-completion-response",
+                optional=Exception,
+            )
+        )
+
+        self.register_specification(
+            PromptClientSpec(
+                request_name="prompt-request",
+                response_name="prompt-response",
+            )
+        )
+
+        self.register_specification(
+            ImageToTextClientSpec(
+                request_name="image-to-text-request",
+                response_name="image-to-text-response",
                 optional=Exception,
             )
         )
