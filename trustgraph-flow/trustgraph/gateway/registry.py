@@ -21,6 +21,8 @@ docs/tech-specs/iam.md for the request anatomy.
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from aiohttp import web
+
 
 # Sentinels for operations that don't go through capability-based
 # authorisation.  Mirror the values used in capabilities.py so the
@@ -82,10 +84,12 @@ class Operation:
     name: str
 
     # Capability required to invoke this operation.  Either a
-    # string from the capability vocabulary in capabilities.md, or
+    # string from the capability vocabulary in capabilities.md,
     # the PUBLIC / AUTHENTICATED sentinel for operations that
-    # don't go through capability-based authorisation.
-    capability: str
+    # don't go through capability-based authorisation, or a
+    # callable(body) -> str that inspects the request body to
+    # determine the capability at dispatch time.
+    capability: str | Callable[[dict], str]
 
     # Where the operation's resource lives.  Determines the
     # shape of the resource argument passed to authorise.
@@ -145,6 +149,13 @@ def lookup(name: str) -> Operation | None:
 
 def all_operations() -> list[Operation]:
     return list(_REGISTRY.values())
+
+
+def resolve_capability(op: Operation, body: dict) -> str:
+    """Return the capability string for *op*, calling it if dynamic."""
+    if callable(op.capability):
+        return op.capability(body)
+    return op.capability
 
 
 # ---------------------------------------------------------------------------
@@ -565,7 +576,8 @@ for _op in ("update-collection", "delete-collection"):
 
 
 def _register_flow_kind(
-    prefix: str, kind: str, capability: str,
+    prefix: str, kind: str,
+    capability: str | Callable[[dict], str],
     extract_resource: Callable[[RequestContext], dict] = _flow_from_body,
 ) -> None:
     register(Operation(
@@ -577,8 +589,28 @@ def _register_flow_kind(
     ))
 
 
+# --- Triples service: operation-level capability gating ----------------
+# Explicit whitelists — unlisted operations are rejected at the gateway.
+_TRIPLES_READ_OPS = frozenset({
+    "", "version-map", "version-list", "version-describe", "diff",
+})
+_TRIPLES_WRITE_OPS = frozenset({
+    "write", "delete", "purge", "revert",
+    "sync-triples", "version-bump", "version-label",
+})
+
+
+def _triples_capability(body: dict) -> str:
+    op = body.get("operation") or ""
+    if op in _TRIPLES_WRITE_OPS:
+        return "triples:write"
+    if op in _TRIPLES_READ_OPS:
+        return "triples:read"
+    raise web.HTTPForbidden(text=f"unknown triples operation: {op!r}")
+
+
 # Request/response services on /api/v1/flow/{flow}/service/{kind}.
-_FLOW_SERVICES = {
+_FLOW_SERVICES: dict[str, str | Callable[[dict], str]] = {
     "agent": "agent",
     "text-completion": "llm",
     "prompt": "llm",
@@ -590,7 +622,7 @@ _FLOW_SERVICES = {
     "embeddings": "embeddings",
     "graph-embeddings": "graph-embeddings:read",
     "document-embeddings": "document-embeddings:read",
-    "triples": "triples:read",
+    "triples": _triples_capability,
     "rows": "rows:read",
     "nlp-query": "nlp-query:read",
     "structured-query": "structured-query:read",
