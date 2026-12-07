@@ -31,21 +31,23 @@ class Processor(DocumentDecoderBase):
 
     def decode_pages(self, blob, mime_type=None):
 
-        with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as fp:
-            temp_path = fp.name
-            fp.write(blob)
-
+        temp_path = None
         try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as fp:
+                temp_path = fp.name
+                fp.write(blob)
+
             reader = PdfReader(temp_path)
             for ix, page in enumerate(reader.pages):
                 text = page.extract_text()
                 if text and text.strip():
                     yield (text, ix + 1, "text")
         finally:
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
+            if temp_path is not None:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
 
 
 def run():

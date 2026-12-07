@@ -2,11 +2,14 @@
 Unit tests for trustgraph.decoding.pdf.pdf_decoder
 """
 
-import pytest
 import base64
+import errno
 import tempfile
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch, call
 from unittest import IsolatedAsyncioTestCase
+
+import pytest
 
 from trustgraph.decoding.pdf.pdf_decoder import Processor
 from trustgraph.schema import Document, TextDocument, Metadata
@@ -202,6 +205,27 @@ class TestPdfDecoderProcessor(IsolatedAsyncioTestCase):
         # PDF decoder now forwards document_id with UUID-based URN
         assert call_args.document_id.startswith("urn:page:")
         assert call_args.text == "Page with unicode: 你好世界 🌍".encode("utf-8")
+
+    @patch('trustgraph.base.async_processor.get_async_pubsub')
+    def test_decode_pages_removes_temp_file_when_write_fails(self, _mock_pubsub):
+        processor = Processor(id='test-pdf-decoder', taskgroup=AsyncMock())
+
+        with tempfile.TemporaryDirectory() as directory:
+            temp_file = tempfile.NamedTemporaryFile(
+                dir=directory, suffix='.pdf', delete=False
+            )
+            temp_path = Path(temp_file.name)
+            write_error = OSError(errno.ENOSPC, 'No space left on device')
+            with (
+                patch('trustgraph.decoding.pdf.pdf_decoder.tempfile.NamedTemporaryFile',
+                      return_value=temp_file),
+                patch.object(temp_file, 'write', side_effect=write_error),
+            ):
+                with pytest.raises(OSError) as error:
+                    list(processor.decode_pages(b'%PDF-1.7\n'))
+
+            assert error.value is write_error
+            assert not temp_path.exists()
 
     @patch('trustgraph.base.flow_processor.FlowProcessor.add_args')
     def test_add_args(self, mock_parent_add_args):
