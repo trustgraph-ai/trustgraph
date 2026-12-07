@@ -186,7 +186,7 @@ class Processor(TriplesQueryService):
         except (ValueError, TypeError):
             pass
 
-        log = await tg.async_get_version_log(collection, named_graph)
+        log = await tg.get_version_log(collection, named_graph)
         for entry in log:
             if entry["names"] and version_str in entry["names"]:
                 return entry["version"]
@@ -271,7 +271,7 @@ class Processor(TriplesQueryService):
             if s_val is not None:
                 if p_val is not None:
                     if o_val is not None:
-                        resp = await tg.async_get_spo(
+                        resp = await tg.get_spo(
                             query.collection, s_val, p_val, o_val,
                             g=g_val, version=v, limit=query.limit,
                         )
@@ -280,7 +280,7 @@ class Processor(TriplesQueryService):
                             term_type, datatype, language = get_object_metadata(t)
                             quads.append((s_val, p_val, o_val, g, term_type, datatype, language))
                     else:
-                        resp = await tg.async_get_sp(
+                        resp = await tg.get_sp(
                             query.collection, s_val, p_val,
                             g=g_val, version=v, limit=query.limit,
                         )
@@ -290,7 +290,7 @@ class Processor(TriplesQueryService):
                             quads.append((s_val, p_val, t.o, g, term_type, datatype, language))
                 else:
                     if o_val is not None:
-                        resp = await tg.async_get_os(
+                        resp = await tg.get_os(
                             query.collection, o_val, s_val,
                             g=g_val, version=v, limit=query.limit,
                         )
@@ -299,7 +299,7 @@ class Processor(TriplesQueryService):
                             term_type, datatype, language = get_object_metadata(t)
                             quads.append((s_val, t.p, o_val, g, term_type, datatype, language))
                     else:
-                        resp = await tg.async_get_s(
+                        resp = await tg.get_s(
                             query.collection, s_val,
                             g=g_val, version=v, limit=query.limit,
                         )
@@ -310,7 +310,7 @@ class Processor(TriplesQueryService):
             else:
                 if p_val is not None:
                     if o_val is not None:
-                        resp = await tg.async_get_po(
+                        resp = await tg.get_po(
                             query.collection, p_val, o_val,
                             g=g_val, version=v, limit=query.limit,
                         )
@@ -319,7 +319,7 @@ class Processor(TriplesQueryService):
                             term_type, datatype, language = get_object_metadata(t)
                             quads.append((t.s, p_val, o_val, g, term_type, datatype, language))
                     else:
-                        resp = await tg.async_get_p(
+                        resp = await tg.get_p(
                             query.collection, p_val,
                             g=g_val, version=v, limit=query.limit,
                         )
@@ -329,7 +329,7 @@ class Processor(TriplesQueryService):
                             quads.append((t.s, p_val, t.o, g, term_type, datatype, language))
                 else:
                     if o_val is not None:
-                        resp = await tg.async_get_o(
+                        resp = await tg.get_o(
                             query.collection, o_val,
                             g=g_val, version=v, limit=query.limit,
                         )
@@ -338,7 +338,7 @@ class Processor(TriplesQueryService):
                             term_type, datatype, language = get_object_metadata(t)
                             quads.append((t.s, t.p, o_val, g, term_type, datatype, language))
                     else:
-                        resp = await tg.async_get_all(
+                        resp = await tg.get_all(
                             query.collection,
                             g=g_val, version=v, limit=query.limit,
                         )
@@ -409,7 +409,7 @@ class Processor(TriplesQueryService):
                 # Stream resolved manifest batches with one-batch look-ahead
                 # so we can tag the last batch as is_final=True.
                 pending = None
-                async for raw_batch in tg.async_stream_manifest(
+                async for raw_batch in tg.stream_manifest(
                     query.collection,
                     g=g_val, version=v,
                     limit=limit, batch_size=batch_size,
@@ -452,7 +452,7 @@ class Processor(TriplesQueryService):
         tg = await self._get_connection(workspace)
 
         named_graph = request.named_graph
-        new_version = await tg.async_bump_graph_version(
+        new_version = await tg.bump_graph_version(
             request.collection, named_graph,
             description=request.description,
         )
@@ -467,7 +467,7 @@ class Processor(TriplesQueryService):
     async def handle_version_map(self, workspace, request):
         tg = await self._get_connection(workspace)
 
-        version_map = await tg.async_get_version_map(request.collection)
+        version_map = await tg.get_version_map(request.collection)
 
         return TriplesQueryResponse(version_map=version_map)
 
@@ -475,7 +475,7 @@ class Processor(TriplesQueryService):
         tg = await self._get_connection(workspace)
 
         named_graph = request.named_graph
-        log = await tg.async_get_version_log(
+        log = await tg.get_version_log(
             request.collection, named_graph
         )
 
@@ -515,7 +515,7 @@ class Processor(TriplesQueryService):
             tg, request.collection, named_graph, request.version
         )
 
-        await tg.async_label_version(
+        await tg.label_version(
             request.collection, named_graph, version, request.name
         )
 
@@ -542,7 +542,7 @@ class Processor(TriplesQueryService):
             tg, request.collection, named_graph, request.version
         )
 
-        await tg.async_describe_version(
+        await tg.describe_version(
             request.collection, named_graph, version, request.description
         )
 
@@ -577,8 +577,15 @@ class Processor(TriplesQueryService):
                 ),
             )
 
-        added, removed = await tg.async_diff_versions(
-            request.collection, named_graph, request.v1, request.v2
+        v1 = await self._resolve_version(
+            tg, request.collection, named_graph, str(request.v1)
+        )
+        v2 = await self._resolve_version(
+            tg, request.collection, named_graph, str(request.v2)
+        )
+
+        added, removed = await tg.diff_versions(
+            request.collection, named_graph, v1, v2
         )
 
         logger.info(
@@ -608,7 +615,7 @@ class Processor(TriplesQueryService):
             tg, request.collection, named_graph, request.version
         )
 
-        new_version = await tg.async_revert_to_version(
+        new_version = await tg.revert_to_version(
             request.collection, named_graph, version
         )
 
@@ -635,7 +642,7 @@ class Processor(TriplesQueryService):
             tg, request.collection, named_graph, request.version
         )
 
-        removed = await tg.async_purge_graph(
+        removed = await tg.purge_graph(
             request.collection, named_graph, version
         )
 
@@ -655,7 +662,7 @@ class Processor(TriplesQueryService):
         async def get_version(graph):
             if graph not in version_cache:
                 version_cache[graph] = (
-                    await tg.async_bootstrap_graph_version(
+                    await tg.bootstrap_graph_version(
                         request.collection, graph
                     )
                 )
@@ -674,7 +681,7 @@ class Processor(TriplesQueryService):
                     continue
 
                 version = await get_version(g_val)
-                await tg.async_insert(
+                await tg.insert(
                     request.collection, s_val, p_val, o_val,
                     g_val, version, True,
                     otype=get_term_otype(triple.o),
@@ -700,7 +707,7 @@ class Processor(TriplesQueryService):
                 g_val = triple.g if triple.g is not None else named_graph
 
                 version = await get_version(g_val)
-                await tg.async_insert(
+                await tg.insert(
                     request.collection, s_val, p_val, o_val,
                     g_val, version, True,
                     otype=get_term_otype(triple.o),
@@ -728,7 +735,7 @@ class Processor(TriplesQueryService):
                 ),
             )
 
-        version = await tg.async_bootstrap_graph_version(
+        version = await tg.bootstrap_graph_version(
             request.collection, named_graph
         )
 
@@ -746,7 +753,7 @@ class Processor(TriplesQueryService):
                 get_term_lang(triple.o),
             ))
 
-        inserted, deleted = await tg.async_sync_triples(
+        inserted, deleted = await tg.sync_triples(
             request.collection, named_graph, version,
             tuples,
             s_start=request.s_start,
@@ -778,7 +785,7 @@ class Processor(TriplesQueryService):
         async def get_version(graph):
             if graph not in version_cache:
                 version_cache[graph] = (
-                    await tg.async_bootstrap_graph_version(
+                    await tg.bootstrap_graph_version(
                         request.collection, graph
                     )
                 )
@@ -795,7 +802,7 @@ class Processor(TriplesQueryService):
                 continue
 
             version = await get_version(g_val)
-            await tg.async_insert(
+            await tg.insert(
                 request.collection, s_val, p_val, o_val,
                 g_val, version, False,
                 otype=get_term_otype(triple.o),

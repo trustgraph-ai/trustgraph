@@ -36,6 +36,11 @@ class DocumentRagError(TrustGraphException):
     pass
 
 
+class MultiHopRagError(TrustGraphException):
+    """MultiHop RAG retrieval error"""
+    pass
+
+
 class FlowError(TrustGraphException):
     """Flow management error"""
     pass
@@ -96,6 +101,7 @@ ERROR_TYPE_MAPPING = {
     "agent-error": AgentError,
     "config-error": ConfigError,
     "document-rag-error": DocumentRagError,
+    "multihop-rag-error": MultiHopRagError,
     "flow-error": FlowError,
     "gateway-error": GatewayError,
     "graph-rag-error": GraphRagError,

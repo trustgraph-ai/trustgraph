@@ -667,6 +667,7 @@ class TestMaybeLabel:
             s="http://example.com/entity",
             p=LABEL, o=None, limit=1,
             collection="test_collection", g="",
+            version=None,
         )
         assert result == "Human Readable Label"
         assert engine.label_cache.get(

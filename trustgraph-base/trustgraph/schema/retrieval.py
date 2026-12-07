@@ -34,6 +34,7 @@ class GraphRagQuery:
     languages: list[str] = field(default_factory=list)
     traversal_instructions: list[TraversalStep] = field(default_factory=list)
     graph: str | None = None
+    version: str | None = None
 
 @dataclass
 class Source:
@@ -54,6 +55,33 @@ class GraphRagResponse:
     out_token: int | None = None
     model: str | None = None
     sources: list[Source] = field(default_factory=list)  # Source documents, on the final message
+
+############################################################################
+
+# Graph Diff RAG
+
+@dataclass
+class GraphDiffRagQuery:
+    query: str = ""
+    collection: str = ""
+    named_graph: str = ""
+    v1: str = ""
+    v2: str = ""
+    triple_limit: int = 0
+    streaming: bool = False
+
+@dataclass
+class GraphDiffRagResponse:
+    error: Error | None = None
+    response: str | None = ""
+    added_count: int = 0
+    removed_count: int = 0
+    end_of_stream: bool = False
+    end_of_session: bool = False
+    message_type: str = ""
+    in_token: int | None = None
+    out_token: int | None = None
+    model: str | None = None
 
 ############################################################################
 
@@ -78,6 +106,34 @@ class DocumentRagResponse:
     explain_graph: str | None = None  # Named graph (e.g., urn:graph:retrieval)
     explain_triples: list[Triple] = field(default_factory=list)  # Provenance triples for this step
     message_type: str = ""            # "chunk" or "explain"
+    end_of_session: bool = False      # Entire session complete
+    in_token: int | None = None
+    out_token: int | None = None
+    model: str | None = None
+
+############################################################################
+
+# MultiHop RAG text retrieval
+
+@dataclass
+class MultiHopRagQuery:
+    query: str = ""
+    collection: str = ""
+    doc_limit: int = 0            # chunks selected into synthesis prompt (0 = processor default)
+    fetch_limit: int = 0          # candidate pool fetched before reranking (0 = derive/default)
+    max_hops: int = 0             # max retrieval hops (0 = processor default; Part 1 supports max_hops <= 1)
+    total_doc_limit: int = 0      # overall cap on unique chunks passed to synthesis (0 = processor default)
+    streaming: bool = False
+
+@dataclass
+class MultiHopRagResponse:
+    error: Error | None = None
+    response: str | None = ""
+    end_of_stream: bool = False       # LLM response stream complete
+    explain_id: str | None = None     # Root URI for this explain step
+    explain_graph: str | None = None  # Named graph (e.g., urn:graph:retrieval)
+    explain_triples: list[Triple] = field(default_factory=list)  # Provenance triples for this step
+    message_type: str = ""            # "chunk", "explain", or "end"
     end_of_session: bool = False      # Entire session complete
     in_token: int | None = None
     out_token: int | None = None

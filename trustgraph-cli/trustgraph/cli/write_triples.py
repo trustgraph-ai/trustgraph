@@ -70,7 +70,7 @@ def parse_ntriples_line(line):
     while i < len(line) and len(parts) < 3:
         if line[i] == '<':
             end = line.index('>', i)
-            parts.append(build_term(line[i+1:end], term_type='iri'))
+            parts.append(build_term(unescape_ntriples(line[i+1:end]), term_type='iri'))
             i = end + 1
         elif line[i] == '"':
             end = i + 1
@@ -93,7 +93,7 @@ def parse_ntriples_line(line):
                 end += 2
                 if end < len(line) and line[end] == '<':
                     dt_end = line.index('>', end)
-                    datatype = line[end+1:dt_end]
+                    datatype = unescape_ntriples(line[end+1:dt_end])
                     end = dt_end + 1
             parts.append(build_term(value, term_type='literal',
                                     datatype=datatype, language=language))

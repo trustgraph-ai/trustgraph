@@ -126,14 +126,15 @@ def lookup(name: str) -> Operation | None:
     if op is not None:
         return op
 
-    # Passthrough flow services: flow-service:thru/<anything> is
-    # allowed for any authenticated caller with flow-level access.
-    # The gateway forwards the payload without interpretation; the
-    # downstream service handles its own authorisation.
+    # Passthrough flow services: flow-service:thru/<name> gets
+    # capability "thru/<name>" — a real capability string that IAM
+    # checks against the caller's role, not a sentinel that skips
+    # authorisation.  Deployers assign thru/<name> to the roles
+    # that need each passthrough service.
     if name.startswith("flow-service:thru/"):
         return Operation(
             name=name,
-            capability=AUTHENTICATED,
+            capability=name.removeprefix("flow-service:"),
             resource_level=ResourceLevel.FLOW,
             extract_resource=_flow_from_body,
             extract_parameters=_no_parameters,
@@ -188,6 +189,13 @@ def _flow_from_body(ctx: RequestContext) -> dict:
         "workspace": _normalise_workspace(raw, ctx.identity),
         "flow": ctx.match_info.get("flow", ""),
     }
+
+
+def _workspace_from_query(ctx: RequestContext) -> dict:
+    """Workspace-level resource sourced from the query string's
+    workspace parameter, defaulting to the caller's bound workspace."""
+    raw = ctx.query.get("workspace") if ctx.query else None
+    return {"workspace": _normalise_workspace(raw, ctx.identity)}
 
 
 def _flow_from_query(ctx: RequestContext) -> dict:
@@ -511,6 +519,17 @@ for _op in (
 ):
     _register_kind_op("librarian", _op, "documents:write")
 
+# Document streaming: GET /api/v1/document-stream.  Workspace-level
+# resource sourced from the query string, same capability as the
+# POST librarian:stream-document sibling.
+register(Operation(
+    name="document-stream",
+    capability="documents:read",
+    resource_level=ResourceLevel.WORKSPACE,
+    extract_resource=_workspace_from_query,
+    extract_parameters=_no_parameters,
+))
+
 
 # knowledge: knowledge-graph core service.
 for _op in ("get-kg-core", "list-kg-cores"):
@@ -565,7 +584,9 @@ _FLOW_SERVICES = {
     "prompt": "llm",
     "mcp-tool": "mcp",
     "graph-rag": "graph-rag:read",
+    "graph-diff-rag": "graph-diff-rag:read",
     "document-rag": "document-rag:read",
+    "multihop-rag": "multihop-rag:read",
     "embeddings": "embeddings",
     "graph-embeddings": "graph-embeddings:read",
     "document-embeddings": "document-embeddings:read",

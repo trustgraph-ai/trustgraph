@@ -15,6 +15,9 @@ class ActionRequestTranslator(MessageTranslator):
             capability=data.get("capability", ""),
             params=json.dumps(data.get("params", {})),
             user_context=dict_to_dataclass(uc, UserContext) if uc else None,
+            is_final=data.get("is-final", False),
+            port=data.get("port", ""),
+            inputs_complete=data.get("inputs-complete", False),
         )
 
     def encode(self, obj: ActionRequest) -> Dict[str, Any]:
@@ -26,6 +29,12 @@ class ActionRequestTranslator(MessageTranslator):
         }
         if obj.user_context:
             result["user-context"] = dataclass_to_dict(obj.user_context)
+        if obj.is_final:
+            result["is-final"] = obj.is_final
+        if obj.port:
+            result["port"] = obj.port
+        if obj.inputs_complete:
+            result["inputs-complete"] = obj.inputs_complete
         return result
 
 
@@ -43,6 +52,7 @@ class ActionResponseTranslator(MessageTranslator):
             "run-id": obj.run_id,
             "step-id": obj.step_id,
             "artifacts": artifacts,
+            "is-final": obj.is_final,
         }
 
         if obj.error:
@@ -56,4 +66,5 @@ class ActionResponseTranslator(MessageTranslator):
     def encode_with_completion(
         self, obj: ActionResponse
     ) -> Tuple[Dict[str, Any], bool]:
-        return self.encode(obj), True
+        fin = obj.is_final or (obj.error is not None)
+        return self.encode(obj), fin

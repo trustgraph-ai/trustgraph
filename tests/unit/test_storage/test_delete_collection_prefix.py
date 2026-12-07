@@ -13,14 +13,6 @@ from trustgraph.storage.graph_embeddings.qdrant.write import Processor as GraphQ
 from trustgraph.direct.milvus_doc_embeddings import DocVectors
 from trustgraph.direct.milvus_graph_embeddings import EntityVectors
 
-try:
-    from trustgraph.storage.doc_embeddings.pinecone.write import Processor as DocPinecone
-    from trustgraph.storage.graph_embeddings.pinecone.write import Processor as GraphPinecone
-    HAS_PINECONE = True
-except (ImportError, ModuleNotFoundError):
-    DocPinecone = GraphPinecone = None
-    HAS_PINECONE = False
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cls,mod,letter", [
@@ -43,28 +35,6 @@ async def test_qdrant_delete_collection_keeps_longer_names(cls, mod, letter):
 
     dropped = sorted(c.args[0] for c in client.delete_collection.call_args_list)
     assert dropped == [f"{letter}_ws_my_384", f"{letter}_ws_my_768"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.skipif(not HAS_PINECONE, reason="Pinecone SDK not compatible")
-@pytest.mark.parametrize("cls,mod,letter", [
-    (DocPinecone, "trustgraph.storage.doc_embeddings.pinecone.write", "d"),
-    (GraphPinecone, "trustgraph.storage.graph_embeddings.pinecone.write", "t"),
-])
-async def test_pinecone_delete_collection_keeps_longer_names(cls, mod, letter):
-    with patch(f"{mod}.Pinecone") as pc:
-        client = pc.return_value
-        proc = cls(taskgroup=AsyncMock(), id="test", api_key="k")
-    names = [
-        f"{letter}-ws-my-384", f"{letter}-ws-my-768",
-        f"{letter}-ws-my-collection-384",
-    ]
-    client.list_indexes.return_value = [SimpleNamespace(name=n) for n in names]
-
-    await proc.delete_collection("ws", "my")
-
-    dropped = sorted(c.args[0] for c in client.delete_index.call_args_list)
-    assert dropped == [f"{letter}-ws-my-384", f"{letter}-ws-my-768"]
 
 
 @pytest.mark.parametrize("cls,mod,prefix", [

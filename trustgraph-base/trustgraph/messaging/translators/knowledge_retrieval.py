@@ -19,6 +19,7 @@ class KnowledgeRetrievalRequestTranslator(MessageTranslator):
             max_reranker_input=data.get("max-reranker-input", 350),
             languages=data.get("languages", []),
             graph=data.get("graph", ""),
+            version=data.get("version", ""),
         )
 
     def encode(self, obj: KnowledgeRetrievalRequest) -> Dict[str, Any]:
@@ -43,6 +44,8 @@ class KnowledgeRetrievalRequestTranslator(MessageTranslator):
             result["languages"] = list(obj.languages)
         if obj.graph:
             result["graph"] = obj.graph
+        if obj.version:
+            result["version"] = obj.version
         return result
 
 

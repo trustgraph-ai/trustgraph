@@ -66,6 +66,7 @@ from . verification_service import VerificationService
 from . policy_engine_service import PolicyEngineService
 from . action_service import ActionService
 from . document_rag_client import DocumentRagClientSpec
+from . multihop_rag_client import MultiHopRagClientSpec
 from . document_decoder_client import DocumentDecoderClientSpec
 from . document_decoder_base import DocumentDecoderBase
 from . chunker_client import ChunkerClientSpec
@@ -74,10 +75,11 @@ from . extraction_service import ExtractionServiceBase
 from . cloze_client import ClozeClientSpec
 from . decision_scoring_client import DecisionScoringClientSpec
 from . field_extraction_client import FieldExtractionClientSpec
+from . remote_action_invocation import RemoteActionInvocation
 from . remote_action_service import RemoteActionService
-from . remote_action_client import RemoteActionClient
+from . remote_action_client import RemoteActionClient, RemoteActionSession
 from . planner_client import PlannerClientSpec
 from . policy_engine_client import PolicyEngineClientSpec
-from . action_client import ActionClientSpec
+from . action_client import ActionClientSpec, ActionSession
 from . verification_client import VerificationClientSpec
 

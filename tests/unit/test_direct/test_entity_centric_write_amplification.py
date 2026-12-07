@@ -4,10 +4,67 @@ in-partition filtering, and term type metadata round-trips.
 
 Complements test_entity_centric_kg.py with deeper verification of the
 2-table schema mechanics.
+
+All methods under test are async, so every test is an async function and
+uses pytest-asyncio's auto mode.
 """
 
 import pytest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch, call
+
+
+# ---------------------------------------------------------------------------
+# Helpers for mocking the Cassandra driver's async / paged contracts
+# ---------------------------------------------------------------------------
+
+class FakePagedResultSet:
+    """Minimal stand-in for the driver's ResultSet paging contract.
+
+    async_scan iterates current_rows / has_more_pages / fetch_next_page.
+    """
+    def __init__(self, pages):
+        self._pages = [list(page) for page in pages] if pages else [[]]
+        self._index = 0
+
+    @property
+    def current_rows(self):
+        return self._pages[self._index]
+
+    @property
+    def has_more_pages(self):
+        return self._index < len(self._pages) - 1
+
+    def fetch_next_page(self):
+        self._index += 1
+
+    def __iter__(self):
+        for page in self._pages:
+            yield from page
+
+
+class FakeResponseFuture:
+    """Stand-in for execute_async() — calls on_result immediately."""
+    def __init__(self, rows=None):
+        self._rows = rows if rows is not None else []
+
+    def add_callbacks(self, on_result, on_error):
+        on_result(self._rows)
+
+
+def _make_session():
+    """Build a mock session that satisfies both async_execute and async_scan."""
+    session = MagicMock()
+    session.prepare.side_effect = lambda *a, **k: MagicMock(name='prepared')
+
+    # async_scan uses session.execute (sync, in executor) → FakePagedResultSet
+    session.execute.return_value = FakePagedResultSet([[]])
+
+    # async_execute uses session.execute_async → FakeResponseFuture
+    session.execute_async.side_effect = (
+        lambda *a, **k: FakeResponseFuture([])
+    )
+    return session
 
 
 # ---------------------------------------------------------------------------
@@ -21,17 +78,15 @@ def mock_cassandra():
          patch('trustgraph.direct.cassandra_kg.BatchStatement') as mock_batch_cls:
 
         mock_cluster = MagicMock()
-        mock_session = MagicMock()
+        mock_session = _make_session()
         mock_cluster.connect.return_value = mock_session
         mock_cls.return_value = mock_cluster
 
-        # Track batch.add calls per batch instance
         batches = []
 
         def make_batch():
             batch = MagicMock()
             batch._adds = []
-            original_add = batch.add
 
             def tracking_add(stmt, params):
                 batch._adds.append((stmt, params))
@@ -56,6 +111,11 @@ def entity_kg(mock_cassandra):
     """Create an EntityCentricKnowledgeGraph with mocked Cassandra."""
     from trustgraph.direct.cassandra_kg import EntityCentricKnowledgeGraph
     kg = EntityCentricKnowledgeGraph(hosts=['localhost'], keyspace='test_ks')
+    # Re-arm after schema creation consumed calls
+    mock_cassandra["session"].execute.return_value = FakePagedResultSet([[]])
+    mock_cassandra["session"].execute_async.side_effect = (
+        lambda *a, **k: FakeResponseFuture([])
+    )
     return kg, mock_cassandra
 
 
@@ -65,12 +125,12 @@ def entity_kg(mock_cassandra):
 
 class TestWriteAmplification:
 
-    def test_uri_object_produces_4_entity_rows_plus_collection(self, entity_kg):
+    async def test_uri_object_produces_4_entity_rows_plus_collection(self, entity_kg):
         """URI object → S + P + O + G-if-non-default entity rows + 1 collection row."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/Alice',
             p='http://ex.org/knows',
@@ -81,26 +141,24 @@ class TestWriteAmplification:
             otype='u',
         )
 
-        # Should be exactly one batch
         assert len(ctx["batches"]) == 1
         batch = ctx["batches"][0]
 
         # 4 entity rows (S, P, O, G) + 1 collection row = 5
         assert len(batch._adds) == 5
 
-        # Check roles assigned
         roles = [params[2] for _, params in batch._adds if len(params) == 12]
         assert 'S' in roles
         assert 'P' in roles
         assert 'O' in roles
         assert 'G' in roles
 
-    def test_literal_object_produces_4_rows(self, entity_kg):
+    async def test_literal_object_produces_4_rows(self, entity_kg):
         """Literal object → S + P + O entity rows + collection row."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/Alice',
             p='http://ex.org/name',
@@ -122,12 +180,12 @@ class TestWriteAmplification:
         assert 'O' in roles
         assert 'G' not in roles
 
-    def test_triple_otype_gets_object_entity_row(self, entity_kg):
+    async def test_triple_otype_gets_object_entity_row(self, entity_kg):
         """otype='t' (quoted triple) → object gets entity row like URI."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/s',
             p='http://ex.org/p',
@@ -146,12 +204,12 @@ class TestWriteAmplification:
         roles = [params[2] for _, params in batch._adds if len(params) == 12]
         assert 'O' in roles
 
-    def test_default_graph_no_g_row(self, entity_kg):
+    async def test_default_graph_no_g_row(self, entity_kg):
         """Default graph (g=None) → no G entity row."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/s',
             p='http://ex.org/p',
@@ -169,12 +227,12 @@ class TestWriteAmplification:
         roles = [params[2] for _, params in batch._adds if len(params) == 12]
         assert 'G' not in roles
 
-    def test_non_default_graph_gets_g_row(self, entity_kg):
+    async def test_non_default_graph_gets_g_row(self, entity_kg):
         """Non-default graph → gets G entity row."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/s',
             p='http://ex.org/p',
@@ -192,12 +250,12 @@ class TestWriteAmplification:
         roles = [params[2] for _, params in batch._adds if len(params) == 12]
         assert 'G' in roles
 
-    def test_dtype_and_lang_passed_to_all_rows(self, entity_kg):
+    async def test_dtype_and_lang_passed_to_all_rows(self, entity_kg):
         """dtype and lang should be stored in every entity row."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/s',
             p='http://ex.org/label',
@@ -212,10 +270,8 @@ class TestWriteAmplification:
 
         batch = ctx["batches"][0]
 
-        # Check entity rows carry dtype and lang
         for _, params in batch._adds:
             if len(params) == 12:
-                # Entity row: (collection, entity, role, p, otype, s, o, d, dtype, lang)
                 assert params[8] == 'xsd:string'
                 assert params[9] == 'en'
 
@@ -226,17 +282,12 @@ class TestWriteAmplification:
 
 class TestLiteralObjectQueryability:
 
-    def test_literal_object_gets_entity_row_for_query(self, entity_kg):
-        """Literal objects must get an O entity row so get_o() can find them.
-
-        Regression: inserting (s, rdfs:label, "MIL-HDBK-516D") then calling
-        get_o("MIL-HDBK-516D") returned nothing because no role='O' row was
-        written for literals.
-        """
+    async def test_literal_object_gets_entity_row_for_query(self, entity_kg):
+        """Literal objects must get an O entity row so get_o() can find them."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://trustgraph.ai/e/mil-hdbk-516d',
             p='http://www.w3.org/2000/01/rdf-schema#label',
@@ -260,12 +311,12 @@ class TestLiteralObjectQueryability:
         assert o_rows[0][1] == 'MIL-HDBK-516D'  # entity = object value
         assert o_rows[0][4] == 'l'               # otype preserved
 
-    def test_literal_object_with_dtype_and_lang_gets_entity_row(self, entity_kg):
+    async def test_literal_object_with_dtype_and_lang_gets_entity_row(self, entity_kg):
         """Literal with datatype and language tag must also be indexed."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/Alice',
             p='http://www.w3.org/2000/01/rdf-schema#label',
@@ -290,12 +341,12 @@ class TestLiteralObjectQueryability:
         assert o_rows[0][8] == 'xsd:string'  # dtype
         assert o_rows[0][9] == 'en'           # lang
 
-    def test_literal_object_default_graph_produces_4_rows(self, entity_kg):
+    async def test_literal_object_default_graph_produces_4_rows(self, entity_kg):
         """Literal + default graph → S + P + O entity rows + 1 collection = 4."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/s',
             p='http://ex.org/label',
@@ -309,12 +360,12 @@ class TestLiteralObjectQueryability:
         batch = ctx["batches"][0]
         assert len(batch._adds) == 4  # S + P + O + collection
 
-    def test_literal_object_non_default_graph_produces_5_rows(self, entity_kg):
+    async def test_literal_object_non_default_graph_produces_5_rows(self, entity_kg):
         """Literal + named graph → S + P + O + G entity rows + collection = 5."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/s',
             p='http://ex.org/label',
@@ -328,18 +379,18 @@ class TestLiteralObjectQueryability:
         batch = ctx["batches"][0]
         assert len(batch._adds) == 5  # S + P + O + G + collection
 
-    def test_delete_collection_includes_literal_object_entities(self, entity_kg):
+    async def test_delete_collection_includes_literal_object_entities(self, entity_kg):
         """Literal objects must be included in entity partition deletes."""
         kg, ctx = entity_kg
 
         mock_rows = [
-            MagicMock(g='', s='http://ex.org/A', p='http://ex.org/name',
-                      o='Alice', otype='l', dtype='', lang=''),
+            SimpleNamespace(g='', s='http://ex.org/A', p='http://ex.org/name',
+                            o='Alice', otype='l', dtype='', lang=''),
         ]
-        ctx["session"].execute.return_value = mock_rows
+        ctx["session"].execute.return_value = FakePagedResultSet([mock_rows])
         ctx["batches"].clear()
 
-        kg.delete_collection('col')
+        await kg.delete_collection('col')
 
         entity_deletes = []
         for batch in ctx["batches"]:
@@ -357,56 +408,54 @@ class TestLiteralObjectQueryability:
 
 class TestInPartitionFiltering:
 
-    def test_get_os_filters_by_object(self, entity_kg):
+    async def test_get_os_filters_by_object(self, entity_kg):
         """get_os should filter results by matching object value."""
         kg, ctx = entity_kg
 
-        # Simulate rows returned from subject partition (all have same s)
         mock_rows = [
-            MagicMock(p='http://ex.org/knows', o='http://ex.org/Bob',
-                      g='', otype='u', dtype='', lang='',
-                      s='http://ex.org/Alice', version=1, is_deleted=False),
-            MagicMock(p='http://ex.org/likes', o='http://ex.org/Charlie',
-                      g='', otype='u', dtype='', lang='',
-                      s='http://ex.org/Alice', version=1, is_deleted=False),
+            SimpleNamespace(p='http://ex.org/knows', o='http://ex.org/Bob',
+                            g='', otype='u', dtype='', lang='',
+                            s='http://ex.org/Alice', version=1, is_deleted=False),
+            SimpleNamespace(p='http://ex.org/likes', o='http://ex.org/Charlie',
+                            g='', otype='u', dtype='', lang='',
+                            s='http://ex.org/Alice', version=1, is_deleted=False),
         ]
-        ctx["session"].execute.return_value = mock_rows
+        ctx["session"].execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_os('col', 'http://ex.org/Bob', 'http://ex.org/Alice')
+        results = await kg.get_os('col', 'http://ex.org/Bob', 'http://ex.org/Alice')
 
-        # Only the Bob row should pass the filter
         assert len(results) == 1
         assert results[0].o == 'http://ex.org/Bob'
         assert results[0].p == 'http://ex.org/knows'
 
-    def test_get_os_returns_empty_when_no_match(self, entity_kg):
+    async def test_get_os_returns_empty_when_no_match(self, entity_kg):
         """get_os should return empty list when object doesn't match any row."""
         kg, ctx = entity_kg
 
         mock_rows = [
-            MagicMock(p='http://ex.org/knows', o='http://ex.org/Bob',
-                      g='', otype='u', dtype='', lang='',
-                      s='http://ex.org/Alice', version=1, is_deleted=False),
+            SimpleNamespace(p='http://ex.org/knows', o='http://ex.org/Bob',
+                            g='', otype='u', dtype='', lang='',
+                            s='http://ex.org/Alice', version=1, is_deleted=False),
         ]
-        ctx["session"].execute.return_value = mock_rows
+        ctx["session"].execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_os('col', 'http://ex.org/Charlie', 'http://ex.org/Alice')
+        results = await kg.get_os('col', 'http://ex.org/Charlie', 'http://ex.org/Alice')
 
         assert len(results) == 0
 
-    def test_get_spo_filters_by_object(self, entity_kg):
+    async def test_get_spo_filters_by_object(self, entity_kg):
         """get_spo should filter results by matching object value."""
         kg, ctx = entity_kg
 
         mock_rows = [
-            MagicMock(o='http://ex.org/Bob', g='', otype='u', dtype='', lang='',
-                      s='http://ex.org/Alice', version=1, is_deleted=False),
-            MagicMock(o='http://ex.org/Charlie', g='', otype='u', dtype='', lang='',
-                      s='http://ex.org/Alice', version=1, is_deleted=False),
+            SimpleNamespace(o='http://ex.org/Bob', g='', otype='u', dtype='', lang='',
+                            s='http://ex.org/Alice', version=1, is_deleted=False),
+            SimpleNamespace(o='http://ex.org/Charlie', g='', otype='u', dtype='', lang='',
+                            s='http://ex.org/Alice', version=1, is_deleted=False),
         ]
-        ctx["session"].execute.return_value = mock_rows
+        ctx["session"].execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_spo(
+        results = await kg.get_spo(
             'col', 'http://ex.org/Alice', 'http://ex.org/knows',
             'http://ex.org/Bob',
         )
@@ -414,21 +463,21 @@ class TestInPartitionFiltering:
         assert len(results) == 1
         assert results[0].o == 'http://ex.org/Bob'
 
-    def test_get_os_with_graph_filter(self, entity_kg):
+    async def test_get_os_with_graph_filter(self, entity_kg):
         """get_os with specific graph should filter both object and graph."""
         kg, ctx = entity_kg
 
         mock_rows = [
-            MagicMock(p='http://ex.org/knows', o='http://ex.org/Bob',
-                      g='http://ex.org/g1', otype='u', dtype='', lang='',
-                      s='http://ex.org/Alice', version=1, is_deleted=False),
-            MagicMock(p='http://ex.org/knows', o='http://ex.org/Bob',
-                      g='http://ex.org/g2', otype='u', dtype='', lang='',
-                      s='http://ex.org/Alice', version=1, is_deleted=False),
+            SimpleNamespace(p='http://ex.org/knows', o='http://ex.org/Bob',
+                            g='http://ex.org/g1', otype='u', dtype='', lang='',
+                            s='http://ex.org/Alice', version=1, is_deleted=False),
+            SimpleNamespace(p='http://ex.org/knows', o='http://ex.org/Bob',
+                            g='http://ex.org/g2', otype='u', dtype='', lang='',
+                            s='http://ex.org/Alice', version=1, is_deleted=False),
         ]
-        ctx["session"].execute.return_value = mock_rows
+        ctx["session"].execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_os(
+        results = await kg.get_os(
             'col', 'http://ex.org/Bob', 'http://ex.org/Alice',
             g='http://ex.org/g1',
         )
@@ -443,43 +492,39 @@ class TestInPartitionFiltering:
 
 class TestDeleteCollectionBatching:
 
-    def test_extracts_unique_entities_from_quads(self, entity_kg):
+    async def test_extracts_unique_entities_from_quads(self, entity_kg):
         """delete_collection should extract s, p, and URI o as entities."""
         kg, ctx = entity_kg
 
         mock_rows = [
-            MagicMock(g='', s='http://ex.org/A', p='http://ex.org/knows',
-                      o='http://ex.org/B', otype='u', dtype='', lang=''),
-            MagicMock(g='', s='http://ex.org/A', p='http://ex.org/name',
-                      o='Alice', otype='l', dtype='', lang=''),
+            SimpleNamespace(g='', s='http://ex.org/A', p='http://ex.org/knows',
+                            o='http://ex.org/B', otype='u', dtype='', lang=''),
+            SimpleNamespace(g='', s='http://ex.org/A', p='http://ex.org/name',
+                            o='Alice', otype='l', dtype='', lang=''),
         ]
-        ctx["session"].execute.return_value = mock_rows
+        ctx["session"].execute.return_value = FakePagedResultSet([mock_rows])
         ctx["batches"].clear()
 
-        kg.delete_collection('col')
+        await kg.delete_collection('col')
 
-        # Unique entities: A, knows, B, name (literal 'Alice' excluded)
-        # The batches should include entity partition deletes
         all_adds = []
         for batch in ctx["batches"]:
             all_adds.extend(batch._adds)
 
-        # We expect entity deletes + collection row deletes + metadata delete
-        # Just verify the function completes and calls execute
         assert ctx["session"].execute.called
 
-    def test_literal_objects_treated_as_entities(self, entity_kg):
+    async def test_literal_objects_treated_as_entities(self, entity_kg):
         """Literal objects (otype='l') should get entity partition deletes."""
         kg, ctx = entity_kg
 
         mock_rows = [
-            MagicMock(g='', s='http://ex.org/A', p='http://ex.org/name',
-                      o='Alice', otype='l', dtype='', lang=''),
+            SimpleNamespace(g='', s='http://ex.org/A', p='http://ex.org/name',
+                            o='Alice', otype='l', dtype='', lang=''),
         ]
-        ctx["session"].execute.return_value = mock_rows
+        ctx["session"].execute.return_value = FakePagedResultSet([mock_rows])
         ctx["batches"].clear()
 
-        kg.delete_collection('col')
+        await kg.delete_collection('col')
 
         entity_deletes = []
         for batch in ctx["batches"]:
@@ -491,19 +536,19 @@ class TestDeleteCollectionBatching:
         assert 'http://ex.org/name' in entity_deletes
         assert 'Alice' in entity_deletes
 
-    def test_non_default_graph_treated_as_entity(self, entity_kg):
+    async def test_non_default_graph_treated_as_entity(self, entity_kg):
         """Non-default graphs should get entity partition deletes."""
         kg, ctx = entity_kg
 
         mock_rows = [
-            MagicMock(g='http://ex.org/g1', s='http://ex.org/A',
-                      p='http://ex.org/p', o='http://ex.org/B',
-                      otype='u', dtype='', lang=''),
+            SimpleNamespace(g='http://ex.org/g1', s='http://ex.org/A',
+                            p='http://ex.org/p', o='http://ex.org/B',
+                            otype='u', dtype='', lang=''),
         ]
-        ctx["session"].execute.return_value = mock_rows
+        ctx["session"].execute.return_value = FakePagedResultSet([mock_rows])
         ctx["batches"].clear()
 
-        kg.delete_collection('col')
+        await kg.delete_collection('col')
 
         entity_deletes = []
         for batch in ctx["batches"]:
@@ -513,15 +558,14 @@ class TestDeleteCollectionBatching:
 
         assert 'http://ex.org/g1' in entity_deletes
 
-    def test_empty_collection_delete_completes(self, entity_kg):
+    async def test_empty_collection_delete_completes(self, entity_kg):
         """Deleting an empty collection should not error."""
         kg, ctx = entity_kg
 
-        ctx["session"].execute.return_value = []
+        ctx["session"].execute.return_value = FakePagedResultSet([[]])
         ctx["batches"].clear()
 
-        # Should not raise
-        kg.delete_collection('empty-col')
+        await kg.delete_collection('empty-col')
 
 
 # ---------------------------------------------------------------------------
@@ -530,31 +574,30 @@ class TestDeleteCollectionBatching:
 
 class TestTermTypeMetadata:
 
-    def test_query_results_include_otype(self, entity_kg):
+    async def test_query_results_include_otype(self, entity_kg):
         """Query results should include otype from Cassandra rows."""
         kg, ctx = entity_kg
-        from trustgraph.direct.cassandra_kg import QuadResult
 
         mock_rows = [
-            MagicMock(p='http://ex.org/name', o='Alice',
-                      g='', otype='l', dtype='xsd:string', lang='en',
-                      s='http://ex.org/Alice', version=1, is_deleted=False),
+            SimpleNamespace(p='http://ex.org/name', o='Alice',
+                            g='', otype='l', dtype='xsd:string', lang='en',
+                            s='http://ex.org/Alice', version=1, is_deleted=False),
         ]
-        ctx["session"].execute.return_value = mock_rows
+        ctx["session"].execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_s('col', 'http://ex.org/Alice')
+        results = await kg.get_s('col', 'http://ex.org/Alice')
 
         assert len(results) == 1
         assert results[0].otype == 'l'
         assert results[0].dtype == 'xsd:string'
         assert results[0].lang == 'en'
 
-    def test_insert_with_explicit_otype_uri(self, entity_kg):
+    async def test_insert_with_explicit_otype_uri(self, entity_kg):
         """Explicit otype='u' is stored in entity rows."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/s',
             p='http://ex.org/p',
@@ -570,12 +613,12 @@ class TestTermTypeMetadata:
             if len(params) == 12:
                 assert params[4] == 'u'
 
-    def test_insert_with_explicit_otype_literal(self, entity_kg):
+    async def test_insert_with_explicit_otype_literal(self, entity_kg):
         """Explicit otype='l' is stored in entity rows."""
         kg, ctx = entity_kg
         ctx["batches"].clear()
 
-        kg.insert(
+        await kg.insert(
             collection='col',
             s='http://ex.org/s',
             p='http://ex.org/p',

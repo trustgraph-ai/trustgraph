@@ -196,12 +196,26 @@ class SocketClient:
                 if request_id and request_id in self._pending:
                     await self._pending[request_id].put(response)
 
-        except ConnectionClosed:
-            pass
+        except ConnectionClosed as e:
+            for queue in self._pending.values():
+                try:
+                    await queue.put({
+                        "error": {
+                            "type": "connection-closed",
+                            "message": f"Connection closed: {e}",
+                        },
+                    })
+                except Exception:
+                    pass
         except Exception as e:
             for queue in self._pending.values():
                 try:
-                    await queue.put({"error": str(e)})
+                    await queue.put({
+                        "error": {
+                            "type": "client-error",
+                            "message": str(e),
+                        },
+                    })
                 except Exception:
                     pass
         finally:
@@ -731,6 +745,7 @@ class SocketFlowInstance:
         languages: Optional[List[str]] = None,
         traversal_instructions: Optional[List[dict]] = None,
         graph: Optional[str] = None,
+        version: Optional[str] = None,
         **kwargs: Any
     ) -> Union[TextCompletionResult, Iterator[RAGChunk]]:
         """Execute graph-based RAG query with optional streaming.
@@ -760,6 +775,8 @@ class SocketFlowInstance:
             request["traversal-instructions"] = traversal_instructions
         if graph is not None:
             request["graph"] = graph
+        if version is not None:
+            request["version"] = version
         request.update(kwargs)
 
         result = self.client._send_request_sync("graph-rag", self.flow_id, request, streaming)
@@ -773,6 +790,41 @@ class SocketFlowInstance:
                 out_token=result.get("out_token"),
                 model=result.get("model"),
                 sources=result.get("sources", []),
+            )
+
+    def graph_diff_rag(
+        self,
+        named_graph: str,
+        v1: str,
+        v2: str,
+        query: str = "What changed?",
+        collection: str = "default",
+        triple_limit: int = 0,
+        streaming: bool = False,
+        **kwargs: Any
+    ) -> Union[TextCompletionResult, Iterator[RAGChunk]]:
+        """Execute graph diff RAG query with optional streaming."""
+        request = {
+            "query": query,
+            "collection": collection,
+            "named-graph": named_graph,
+            "v1": v1,
+            "v2": v2,
+            "triple-limit": triple_limit,
+            "streaming": streaming,
+        }
+        request.update(kwargs)
+
+        result = self.client._send_request_sync("graph-diff-rag", self.flow_id, request, streaming)
+
+        if streaming:
+            return self._rag_generator(result)
+        else:
+            return TextCompletionResult(
+                text=result.get("response", ""),
+                in_token=result.get("in_token"),
+                out_token=result.get("out_token"),
+                model=result.get("model"),
             )
 
     def graph_rag_explain(
@@ -791,6 +843,7 @@ class SocketFlowInstance:
         languages: Optional[List[str]] = None,
         traversal_instructions: Optional[List[dict]] = None,
         graph: Optional[str] = None,
+        version: Optional[str] = None,
         **kwargs: Any
     ) -> Iterator[Union[RAGChunk, ProvenanceEvent]]:
         """Execute graph-based RAG query with explainability support."""
@@ -817,6 +870,8 @@ class SocketFlowInstance:
             request["traversal-instructions"] = traversal_instructions
         if graph is not None:
             request["graph"] = graph
+        if version is not None:
+            request["version"] = version
         request.update(kwargs)
 
         return self.client._send_request_sync(
@@ -881,6 +936,93 @@ class SocketFlowInstance:
         return self.client._send_request_sync(
             "document-rag", self.flow_id, request,
             streaming=True, include_provenance=True
+        )
+
+    def multihop_rag(
+        self,
+        query: str,
+        collection: str = "default",
+        doc_limit: int = 0,
+        fetch_limit: int = 0,
+        max_hops: int = 0,
+        total_doc_limit: int = 0,
+        streaming: bool = False,
+    ) -> Union[TextCompletionResult, Iterator[RAGChunk]]:
+        """Execute a MultiHop RAG query with optional streaming (single-hop in Part 1)."""
+        from .flow import build_multihop_rag_request
+
+        request = build_multihop_rag_request(
+            query=query,
+            collection=collection,
+            doc_limit=doc_limit,
+            fetch_limit=fetch_limit,
+            max_hops=max_hops,
+            total_doc_limit=total_doc_limit,
+            streaming=streaming,
+        )
+
+        if streaming:
+            result = self.client._send_request_sync(
+                "multihop-rag", self.flow_id, request, streaming=True,
+            )
+            return self._rag_generator(result)
+
+        text_parts = []
+        in_token = None
+        out_token = None
+        model = None
+        for resp in self.client._send_request_sync(
+            "multihop-rag", self.flow_id, request, streaming_raw=True,
+        ):
+            if "error" in resp:
+                raise_from_error_dict(resp["error"])
+            msg_type = resp.get("message_type")
+            if msg_type == "explain":
+                continue
+            if msg_type != "end" and resp.get("response") is not None:
+                text_parts.append(resp["response"])
+            if resp.get("in_token") is not None:
+                in_token = resp["in_token"]
+            if resp.get("out_token") is not None:
+                out_token = resp["out_token"]
+            if resp.get("model") is not None:
+                model = resp["model"]
+            if resp.get("end_of_session"):
+                break
+
+        return TextCompletionResult(
+            text="".join(text_parts),
+            in_token=in_token,
+            out_token=out_token,
+            model=model,
+        )
+
+    def multihop_rag_explain(
+        self,
+        query: str,
+        collection: str = "default",
+        doc_limit: int = 0,
+        fetch_limit: int = 0,
+        max_hops: int = 0,
+        total_doc_limit: int = 0,
+    ) -> Iterator[Union[RAGChunk, ProvenanceEvent]]:
+        """Execute a MultiHop RAG query with inline explainability provenance events."""
+        from .flow import build_multihop_rag_request
+
+        request = build_multihop_rag_request(
+            query=query,
+            collection=collection,
+            doc_limit=doc_limit,
+            fetch_limit=fetch_limit,
+            max_hops=max_hops,
+            total_doc_limit=total_doc_limit,
+            streaming=True,
+        )
+        request["explainable"] = True
+
+        return self.client._send_request_sync(
+            "multihop-rag", self.flow_id, request,
+            streaming=True, include_provenance=True,
         )
 
     def _rag_generator(self, result: Iterator[StreamingChunk]) -> Iterator[RAGChunk]:
@@ -1053,8 +1195,8 @@ class SocketFlowInstance:
             if isinstance(response, dict) and "error" in response:
                 err = response["error"]
                 raise_from_error_dict(err)
-            if isinstance(response, dict) and "response" in response:
-                yield response["response"]
+            if isinstance(response, dict) and "triples" in response:
+                yield response["triples"]
             else:
                 yield response
 
@@ -1340,15 +1482,16 @@ class SocketFlowInstance:
 
         return result
 
-    def orchestrator(
+    def orchestrator_stream(
         self,
         goal: str,
         run_id: str = "",
         **kwargs: Any
-    ) -> Dict[str, Any]:
-        """Execute an orchestrated plan for a goal.
+    ) -> Iterator[Dict[str, Any]]:
+        """Stream orchestrator results as they arrive.
 
-        Returns a dict with run-id, plan-id, and artifacts.
+        Yields raw response dicts, each with step-id, artifacts,
+        and is-final.
         """
         request: Dict[str, Any] = {
             "goal": goal,
@@ -1357,14 +1500,46 @@ class SocketFlowInstance:
             request["run-id"] = run_id
         request.update(kwargs)
 
-        result = self.client._send_request_sync(
+        for chunk in self.client._send_request_sync(
             "orchestrator", self.flow_id, request,
-        )
+            streaming_raw=True,
+        ):
+            if isinstance(chunk, dict) and chunk.get("error"):
+                err = chunk["error"]
+                raise RuntimeError(
+                    f"{err.get('type', 'error')}: "
+                    f"{err.get('message', '')}"
+                )
+            yield chunk
 
-        if isinstance(result, dict) and result.get("error"):
-            err = result["error"]
-            raise RuntimeError(
-                f"{err.get('type', 'error')}: {err.get('message', '')}"
-            )
+    def orchestrator(
+        self,
+        goal: str,
+        run_id: str = "",
+        **kwargs: Any
+    ) -> Dict[str, Any]:
+        """Execute an orchestrated plan for a goal.
+
+        Returns a dict with run-id, plan-id, and artifacts keyed
+        by step-id.
+        """
+        result: Dict[str, Any] = {
+            "run-id": "",
+            "plan-id": "",
+            "artifacts": {},
+        }
+
+        for chunk in self.orchestrator_stream(
+            goal, run_id=run_id, **kwargs,
+        ):
+            result["run-id"] = chunk.get("run-id", result["run-id"])
+            result["plan-id"] = chunk.get("plan-id", result["plan-id"])
+
+            step_id = chunk.get("step-id", "")
+            artifacts = chunk.get("artifacts", {})
+            if step_id and artifacts:
+                if step_id not in result["artifacts"]:
+                    result["artifacts"][step_id] = {}
+                result["artifacts"][step_id].update(artifacts)
 
         return result

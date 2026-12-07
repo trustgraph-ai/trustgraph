@@ -10,7 +10,7 @@ description = "TrustGraph provides a means to run a pipeline of flexible AI proc
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "trustgraph-base>=3.0.0a0,<3.1",
+    "trustgraph-base>=3.1.0a0,<3.2",
     "requests",
     "pulsar-client",
     "aiohttp",
@@ -76,7 +76,9 @@ tg-invoke-policy = "trustgraph.cli.invoke_policy:main"
 tg-invoke-action = "trustgraph.cli.invoke_action:main"
 tg-invoke-orchestrator = "trustgraph.cli.invoke_orchestrator:main"
 tg-invoke-document-rag = "trustgraph.cli.invoke_document_rag:main"
+tg-invoke-multihop-rag = "trustgraph.cli.invoke_multihop_rag:main"
 tg-invoke-graph-rag = "trustgraph.cli.invoke_graph_rag:main"
+tg-invoke-graph-diff-rag = "trustgraph.cli.invoke_graph_diff_rag:main"
 tg-invoke-llm = "trustgraph.cli.invoke_llm:main"
 tg-list-cloze-models = "trustgraph.cli.list_cloze_models:main"
 tg-invoke-concept-extraction = "trustgraph.cli.invoke_concept_extraction:main"
@@ -161,6 +163,7 @@ tg-list-explain-traces = "trustgraph.cli.list_explain_traces:main"
 tg-show-explain-trace = "trustgraph.cli.show_explain_trace:main"
 tg-write-triples = "trustgraph.cli.write_triples:main"
 tg-sync-triples = "trustgraph.cli.sync_triples:main"
+tg-sync-knowledge = "trustgraph.cli.sync_knowledge:main"
 
 [tool.setuptools.package-data]
 "trustgraph.cli.sample_documents" = ["*.md", "*.pdf", "*.json"]

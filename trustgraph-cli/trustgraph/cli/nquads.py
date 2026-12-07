@@ -79,8 +79,8 @@ def encode_term(term, is_object=False):
 
     if t == LITERAL and is_object:
         value = _escape_literal(term.get("v", ""))
-        language = term.get("l")
-        datatype = term.get("d")
+        language = term.get("ln")
+        datatype = term.get("dt")
         if language:
             if not valid_language_tag(language):
                 return None

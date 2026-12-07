@@ -1,21 +1,18 @@
 """
 Web Remote Action Service - DuckDuckGo search and web content fetching.
 
-Provides two operations via the 'operation' param:
+Provides two operations via the 'operation' input:
   - search: Search DuckDuckGo and return formatted results.
   - fetch: Fetch and parse content from a webpage URL.
 
-Params for search:
-    operation: "search"
-    query: The search query string.
-    max-results: Maximum number of results (default: 10).
+Inputs:
+    operation: TextBlobArtifact with "search" or "fetch".
+    query: TextBlobArtifact with search query (for search).
+    url: TextBlobArtifact with URL to fetch (for fetch).
+    max-results: TextBlobArtifact with max results (optional).
 
-Params for fetch:
-    operation: "fetch"
-    url: The webpage URL to fetch content from.
-
-Returns:
-    TextBlobArtifact with search results or page content.
+Outputs:
+    output: TextBlobArtifact with search results or page content.
 
 Example remote-action config (two capabilities, same queue):
 {
@@ -74,15 +71,36 @@ class RateLimiter:
 
 class Processor(RemoteActionService):
 
+    inputs = {
+        "operation": {"artifact-type": "TextBlobArtifact"},
+        "query": {
+            "artifact-type": "TextBlobArtifact", "optional": True,
+        },
+        "url": {
+            "artifact-type": "TextBlobArtifact", "optional": True,
+        },
+        "max-results": {
+            "artifact-type": "TextBlobArtifact", "optional": True,
+        },
+    }
+    outputs = {
+        "output": {"artifact-type": "TextBlobArtifact"},
+    }
+
     def __init__(self, **params):
         super(Processor, self).__init__(**params)
         self.search_limiter = RateLimiter(requests_per_minute=30)
         self.fetch_limiter = RateLimiter(requests_per_minute=20)
         logger.info("Web action service initialized")
 
-    async def execute(self, inputs, user_context):
+    async def process(self, invocation, inputs):
 
-        operation = inputs.get("operation", {}).get("text", "")
+        if "operation" not in inputs:
+            raise ValueError(
+                "Missing required input: operation"
+            )
+
+        operation = inputs["operation"][0].get("text", "")
 
         if operation == "search":
             return await self._search(inputs)
@@ -96,13 +114,18 @@ class Processor(RemoteActionService):
 
     async def _search(self, inputs):
 
-        query = inputs.get("query", {}).get("text", "")
+        if "query" not in inputs:
+            raise ValueError("Missing required input: query")
+
+        query = inputs["query"][0].get("text", "")
         if not query:
             raise ValueError("Missing required input: query")
 
-        max_results = int(
-            inputs.get("max-results", {}).get("text", "10")
-        )
+        max_results = 10
+        if "max-results" in inputs:
+            max_results = int(
+                inputs["max-results"][0].get("text", "10")
+            )
 
         await self.search_limiter.acquire()
 
@@ -121,9 +144,7 @@ class Processor(RemoteActionService):
 
         soup = BeautifulSoup(response.text, "html.parser")
         if not soup:
-            return {"output": ("TextBlobArtifact", {
-                "text": "Failed to parse search results.",
-            })}
+            return {"output": {"text": "Failed to parse search results."}}
 
         results = []
         for result in soup.select(".result"):
@@ -148,7 +169,8 @@ class Processor(RemoteActionService):
 
             snippet_elem = result.select_one(".result__snippet")
             snippet = (
-                snippet_elem.get_text(strip=True) if snippet_elem else ""
+                snippet_elem.get_text(strip=True) if snippet_elem
+                else ""
             )
 
             results.append({
@@ -178,11 +200,14 @@ class Processor(RemoteActionService):
 
         logger.info(f"Search returned {len(results)} results")
 
-        return {"output": ("TextBlobArtifact", {"text": text})}
+        return {"output": {"text": text}}
 
     async def _fetch(self, inputs):
 
-        url = inputs.get("url", {}).get("text", "")
+        if "url" not in inputs:
+            raise ValueError("Missing required input: url")
+
+        url = inputs["url"][0].get("text", "")
         if not url:
             raise ValueError("Missing required input: url")
 
@@ -201,7 +226,9 @@ class Processor(RemoteActionService):
 
         soup = BeautifulSoup(response.text, "html.parser")
 
-        for element in soup(["script", "style", "nav", "header", "footer"]):
+        for element in soup(
+            ["script", "style", "nav", "header", "footer"]
+        ):
             element.decompose()
 
         text = soup.get_text()
@@ -220,7 +247,7 @@ class Processor(RemoteActionService):
 
         logger.info(f"Fetched {len(text)} characters from {url}")
 
-        return {"output": ("TextBlobArtifact", {"text": text})}
+        return {"output": {"text": text}}
 
     @staticmethod
     def add_args(parser):

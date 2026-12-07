@@ -9,10 +9,11 @@ from .. knowledge import Uri, Literal
 
 
 class Triple:
-    def __init__(self, s, p, o):
+    def __init__(self, s, p, o, g=None):
         self.s = s
         self.p = p
         self.o = o
+        self.g = g
 
 
 def to_value(x: Any) -> Any:
@@ -105,7 +106,7 @@ class TriplesClient:
     async def query(self, s=None, p=None, o=None, limit=20,
                     collection="default",
                     timeout=30, g=None,
-                    user_context=None):
+                    user_context=None, version=None):
 
         resp = await self.request(
             TriplesQueryRequest(
@@ -116,6 +117,7 @@ class TriplesClient:
                 collection = collection,
                 g = g,
                 user_context = user_context,
+                version = version or "",
             ),
             timeout=timeout
         )
@@ -124,7 +126,7 @@ class TriplesClient:
             raise RuntimeError(resp.error.message)
 
         triples = [
-            Triple(to_value(v.s), to_value(v.p), to_value(v.o))
+            Triple(to_value(v.s), to_value(v.p), to_value(v.o), v.g)
             for v in resp.triples
         ]
 
@@ -157,7 +159,7 @@ class TriplesClient:
                            collection="default",
                            batch_size=20, timeout=30,
                            batch_callback=None, g=None,
-                           user_context=None):
+                           user_context=None, version=None):
         """
         Streaming triple query - calls callback for each batch as it arrives.
 
@@ -181,7 +183,7 @@ class TriplesClient:
                 raise RuntimeError(resp.error.message)
 
             batch = [
-                Triple(to_value(v.s), to_value(v.p), to_value(v.o))
+                Triple(to_value(v.s), to_value(v.p), to_value(v.o), v.g)
                 for v in resp.triples
             ]
 
@@ -203,6 +205,7 @@ class TriplesClient:
                 batch_size=batch_size,
                 g=g,
                 user_context=user_context,
+                version=version or "",
             ),
             timeout=timeout,
             recipient=recipient,

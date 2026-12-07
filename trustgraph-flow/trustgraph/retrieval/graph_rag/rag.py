@@ -180,6 +180,7 @@ class Processor(FlowProcessor):
             graph_seeds = v.graph_seeds or []
             languages = v.languages or []
             graph = v.graph
+            version = v.version
 
             if grounding_seeds and graph_seeds:
                 raise ValueError(
@@ -224,6 +225,7 @@ class Processor(FlowProcessor):
                     graph_seeds=graph_seeds,
                     languages=languages,
                     graph=graph,
+                    version=version,
                 )
 
             else:
@@ -242,6 +244,7 @@ class Processor(FlowProcessor):
                     graph_seeds=graph_seeds,
                     languages=languages,
                     graph=graph,
+                    version=version,
                 )
 
                 await flow("response").send(

@@ -26,7 +26,9 @@ from . text_completion import TextCompletionRequestor
 from . image_to_text import ImageToTextRequestor
 from . prompt import PromptRequestor
 from . graph_rag import GraphRagRequestor
+from . graph_diff_rag import GraphDiffRagRequestor
 from . document_rag import DocumentRagRequestor
+from . multihop_rag import MultiHopRagRequestor
 from . triples_query import TriplesQueryRequestor
 from . rows_query import RowsQueryRequestor
 from . nlp_query import NLPQueryRequestor
@@ -83,7 +85,9 @@ request_response_dispatchers = {
     "prompt": PromptRequestor,
     "mcp-tool": McpToolRequestor,
     "graph-rag": GraphRagRequestor,
+    "graph-diff-rag": GraphDiffRagRequestor,
     "document-rag": DocumentRagRequestor,
+    "multihop-rag": MultiHopRagRequestor,
     "embeddings": EmbeddingsRequestor,
     "graph-embeddings": GraphEmbeddingsQueryRequestor,
     "document-embeddings": DocumentEmbeddingsQueryRequestor,

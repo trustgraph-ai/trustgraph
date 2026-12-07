@@ -11,6 +11,9 @@ from typing import Iterator, Tuple
 from trustgraph.api import Api, Triple
 from trustgraph.api.types import Uri, Literal
 from trustgraph.log_level import LogLevel
+from trustgraph.cli.entity_contexts import (
+    extract_entity_contexts, DEFAULT_CONTEXT_PREDICATES,
+)
 
 default_url = os.getenv("TRUSTGRAPH_URL", 'http://localhost:8888/')
 default_token = os.getenv("TRUSTGRAPH_TOKEN", None)
@@ -29,6 +32,7 @@ class KnowledgeLoader:
             token=None, workspace="default",
             graph="",
             format="turtle",
+            context_predicates=None,
     ):
         self.files = files
         self.flow = flow
@@ -39,6 +43,7 @@ class KnowledgeLoader:
         self.workspace = workspace
         self.graph = graph
         self.format = format
+        self.context_predicates = context_predicates
 
     def _make_triple(self, s, p, o, graph=""):
         s_value = Uri(str(s))
@@ -76,8 +81,6 @@ class KnowledgeLoader:
     def load_entity_contexts_from_file(self, file):
         """Generator that yields (entity, context, rdf_types) tuples from a data file."""
 
-        RDF_TYPE = rdflib.RDF.type
-
         if self.format == "trig":
             ds = rdflib.Dataset()
             ds.parse(file, format="trig")
@@ -87,16 +90,9 @@ class KnowledgeLoader:
             g.parse(file, format="turtle")
             triples = list(g)
 
-        type_map = {}
-        for s, p, o in triples:
-            if p == RDF_TYPE and isinstance(o, rdflib.term.URIRef):
-                type_map.setdefault(str(s), []).append(str(o))
-
-        for s, p, o in triples:
-            if isinstance(o, rdflib.term.URIRef):
-                continue
-            entity = str(s)
-            yield (entity, str(o), type_map.get(entity, []))
+        yield from extract_entity_contexts(
+            triples, context_predicates=self.context_predicates,
+        )
 
     def run(self):
         """Load triples and entity contexts using Python API"""
@@ -224,6 +220,17 @@ def main():
     )
 
     parser.add_argument(
+        '--context-predicate',
+        action='append',
+        default=None,
+        dest='context_predicates',
+        help='Predicate IRI for entity context extraction (repeatable, '
+             'overrides defaults). Defaults: rdfs:label, rdfs:comment, '
+             'schema:description, dcterms:description, skos:prefLabel, '
+             'skos:altLabel',
+    )
+
+    parser.add_argument(
         'files', nargs='+',
         help=f'Data files to load'
     )
@@ -237,6 +244,11 @@ def main():
     while True:
 
         try:
+            context_preds = (
+                frozenset(args.context_predicates)
+                if args.context_predicates else None
+            )
+
             loader = KnowledgeLoader(
                 document_id=args.document_id,
                 url=args.api_url,
@@ -247,6 +259,7 @@ def main():
                 workspace=args.workspace,
                 graph=args.graph,
                 format=args.format,
+                context_predicates=context_preds,
             )
 
             loader.run()

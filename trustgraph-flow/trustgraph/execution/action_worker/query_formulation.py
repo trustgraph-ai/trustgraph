@@ -2,12 +2,12 @@
 import json
 import logging
 
-from . common import ActionHandler
+from . common import BufferingActionHandler, HandlerError
 
 logger = logging.getLogger(__name__)
 
 
-class QueryFormulationHandler(ActionHandler):
+class QueryFormulationHandler(BufferingActionHandler):
 
     inputs = {
         "question": {"artifact-type": "TextBlobArtifact"},
@@ -17,17 +17,26 @@ class QueryFormulationHandler(ActionHandler):
         "query-spec": {"artifact-type": "QuerySpecArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        question = inputs["question"]["text"]
-        schema_name = inputs["schema-name"]["text"]
+        if "question" not in inputs:
+            raise HandlerError(
+                "query-formulation requires a 'question' input"
+            )
+        if "schema-name" not in inputs:
+            raise HandlerError(
+                "query-formulation requires a 'schema-name' input"
+            )
+
+        question = inputs["question"][0]["text"]
+        schema_name = inputs["schema-name"][0]["text"]
 
         logger.info(
             f"Query formulation: schema={schema_name}, "
             f"question={question[:80]}..."
         )
 
-        qf = flow("query-formulation-request")
+        qf = invocation.flow("query-formulation-request")
 
         query_spec_str = await qf.formulate(
             question=question,

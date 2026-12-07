@@ -5,14 +5,14 @@ import logging
 from trustgraph.schema import TraversalStep
 
 from . common import (
-    ActionHandler, HandlerError,
+    ActionHandler, BufferingActionHandler, HandlerError,
     term_to_str, schema_term_to_dict, term_dict_to_str,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class ConceptExtractionHandler(ActionHandler):
+class ConceptExtractionHandler(BufferingActionHandler):
 
     inputs = {
         "query": {"artifact-type": "TextBlobArtifact"},
@@ -21,13 +21,20 @@ class ConceptExtractionHandler(ActionHandler):
         "keywords": {"artifact-type": "KeywordsArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        query = inputs["query"]["text"]
+        if "query" not in inputs:
+            raise HandlerError(
+                "concept-extraction requires a 'query' input"
+            )
+
+        query = inputs["query"][0]["text"]
 
         logger.info(f"Concept extraction: {query[:80]}...")
 
-        concept_extraction = flow("concept-extraction-request")
+        concept_extraction = invocation.flow(
+            "concept-extraction-request"
+        )
 
         concepts = await concept_extraction.extract(
             query, timeout=300,
@@ -42,6 +49,8 @@ class ConceptExtractionHandler(ActionHandler):
 
 
 class KnowledgeRetrievalHandler(ActionHandler):
+
+    BATCH_SIZE = 20
 
     inputs = {
         "keywords": {
@@ -82,14 +91,36 @@ class KnowledgeRetrievalHandler(ActionHandler):
         "subgraph": {"artifact-type": "SubgraphArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
+
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._retrieve(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _retrieve(self, invocation, inputs):
 
         if "keywords" in inputs:
-            concepts = inputs["keywords"].get("keywords", [])
+            concepts = inputs["keywords"][0].get("keywords", [])
         elif "concepts" in inputs:
             concepts = [
                 c.strip()
-                for c in inputs["concepts"]["text"].split(",")
+                for c in inputs["concepts"][0]["text"].split(",")
                 if c.strip()
             ]
         else:
@@ -98,7 +129,7 @@ class KnowledgeRetrievalHandler(ActionHandler):
         if "entities" in inputs:
             entities = [
                 e.strip()
-                for e in inputs["entities"]["text"].split(",")
+                for e in inputs["entities"][0]["text"].split(",")
                 if e.strip()
             ]
         else:
@@ -112,19 +143,19 @@ class KnowledgeRetrievalHandler(ActionHandler):
 
         def _int(name, default):
             if name in inputs:
-                return int(inputs[name]["text"])
+                return int(inputs[name][0]["text"])
             return default
 
         def _text(name, default=""):
             if name in inputs:
-                return inputs[name]["text"]
+                return inputs[name][0]["text"]
             return default
 
         def _list(name):
             if name in inputs:
                 return [
                     v.strip()
-                    for v in inputs[name]["text"].split(",")
+                    for v in inputs[name][0]["text"].split(",")
                     if v.strip()
                 ]
             return []
@@ -144,7 +175,9 @@ class KnowledgeRetrievalHandler(ActionHandler):
             f"collection={collection}"
         )
 
-        knowledge_retrieval = flow("knowledge-retrieval-request")
+        knowledge_retrieval = invocation.flow(
+            "knowledge-retrieval-request"
+        )
 
         response = await knowledge_retrieval.retrieve(
             concepts=concepts or None,
@@ -172,12 +205,25 @@ class KnowledgeRetrievalHandler(ActionHandler):
             for e in response.edges
         ]
 
-        return {
-            "subgraph": {
-                "triples": triples,
-                "seed_entities": response.seed_entities,
-            }
-        }
+        logger.info(
+            f"Knowledge retrieval: {len(triples)} triples"
+        )
+
+        batch = []
+        for i, triple in enumerate(triples):
+            batch.append(triple)
+
+            if len(batch) >= self.BATCH_SIZE or i == len(triples) - 1:
+                is_final = (i == len(triples) - 1)
+                await invocation.send(
+                    "subgraph",
+                    {"triples": batch},
+                    is_final=is_final,
+                )
+                batch = []
+
+        if not invocation.all_outputs_closed:
+            await invocation.close("subgraph")
 
 
 class GraphRagQueryHandler(ActionHandler):
@@ -228,25 +274,52 @@ class GraphRagQueryHandler(ActionHandler):
         "response": {"artifact-type": "TextBlobArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
 
-        query = inputs["query"]["text"]
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._query(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _query(self, invocation, inputs):
+
+        if "query" not in inputs:
+            raise HandlerError(
+                "graph-rag-query requires a 'query' input"
+            )
+
+        query = inputs["query"][0]["text"]
 
         def _int(name, default):
             if name in inputs:
-                return int(inputs[name]["text"])
+                return int(inputs[name][0]["text"])
             return default
 
         def _text(name, default=""):
             if name in inputs:
-                return inputs[name]["text"]
+                return inputs[name][0]["text"]
             return default
 
         def _list(name):
             if name in inputs:
                 return [
                     v.strip()
-                    for v in inputs[name]["text"].split(",")
+                    for v in inputs[name][0]["text"].split(",")
                     if v.strip()
                 ]
             return []
@@ -266,7 +339,9 @@ class GraphRagQueryHandler(ActionHandler):
 
         traversal_instructions = None
         if "traversal-instructions" in inputs:
-            raw = json.loads(inputs["traversal-instructions"]["text"])
+            raw = json.loads(
+                inputs["traversal-instructions"][0]["text"]
+            )
             traversal_instructions = []
             for i, item in enumerate(raw):
                 if not isinstance(item, dict):
@@ -285,9 +360,21 @@ class GraphRagQueryHandler(ActionHandler):
             f"collection={collection}"
         )
 
-        graph_rag = flow("graph-rag-request")
+        graph_rag = invocation.flow("graph-rag-request")
 
-        response = await graph_rag.rag(
+        async def on_chunk(text, end_of_stream):
+            if text:
+                await invocation.send(
+                    "response",
+                    {"text": text},
+                    is_final=end_of_stream,
+                )
+            elif end_of_stream:
+                await invocation.send(
+                    "response", None, is_final=True,
+                )
+
+        await graph_rag.rag(
             query=query,
             collection=collection,
             entity_limit=entity_limit,
@@ -303,17 +390,16 @@ class GraphRagQueryHandler(ActionHandler):
             traversal_instructions=traversal_instructions,
             graph=graph,
             timeout=300,
+            chunk_callback=on_chunk,
         )
 
-        return {
-            "response": {
-                "text": response,
-                "query": query,
-            }
-        }
+        logger.info("Graph RAG query: streaming complete")
+
+        if not invocation.all_outputs_closed:
+            await invocation.close("response")
 
 
-class GraphEmbeddingsQueryHandler(ActionHandler):
+class GraphEmbeddingsQueryHandler(BufferingActionHandler):
 
     inputs = {
         "query": {"artifact-type": "TextBlobArtifact"},
@@ -334,36 +420,42 @@ class GraphEmbeddingsQueryHandler(ActionHandler):
         "entities": {"artifact-type": "EntityListArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    async def process(self, invocation, inputs):
 
-        query = inputs["query"]["text"]
+        if "query" not in inputs:
+            raise HandlerError(
+                "graph-embeddings-query requires a 'query' input"
+            )
+
+        query = inputs["query"][0]["text"]
         limit = (
-            int(inputs["limit"]["text"]) if "limit" in inputs else 20
+            int(inputs["limit"][0]["text"])
+            if "limit" in inputs else 20
         )
         collection = (
-            inputs["collection"]["text"]
+            inputs["collection"][0]["text"]
             if "collection" in inputs else "default"
         )
         rdf_type = (
-            inputs["rdf-type"]["text"]
+            inputs["rdf-type"][0]["text"]
             if "rdf-type" in inputs else ""
         )
         attributes = None
         if "attributes" in inputs:
-            attributes = json.loads(inputs["attributes"]["text"])
+            attributes = json.loads(inputs["attributes"][0]["text"])
 
         logger.info(
             f"Graph embeddings query: {query[:80]}... "
             f"collection={collection}"
         )
 
-        embeddings = flow("embeddings-request")
+        embeddings = invocation.flow("embeddings-request")
         vectors = await embeddings.embed([query], timeout=300)
 
         if not vectors:
             raise HandlerError("Embeddings service returned no vectors")
 
-        graph_embeddings = flow("graph-embeddings-request")
+        graph_embeddings = invocation.flow("graph-embeddings-request")
         entities = await graph_embeddings.query(
             vector=vectors[0],
             limit=limit,
@@ -424,23 +516,47 @@ class EntityTriplesQueryHandler(ActionHandler):
         "subgraph": {"artifact-type": "SubgraphArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
+
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._query(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _query(self, invocation, inputs):
 
         entity_uris = []
 
         if "entity-list" in inputs:
             entity_uris = [
                 e.get("entity", "")
-                for e in inputs["entity-list"].get("entities", [])
+                for e in inputs["entity-list"][0].get("entities", [])
                 if e.get("entity")
             ]
         else:
             if "entity" in inputs:
-                entity_uris.append(inputs["entity"]["text"].strip())
+                entity_uris.append(
+                    inputs["entity"][0]["text"].strip()
+                )
             if "entities" in inputs:
                 entity_uris.extend(
                     e.strip()
-                    for e in inputs["entities"]["text"].split(",")
+                    for e in inputs["entities"][0]["text"].split(",")
                     if e.strip()
                 )
 
@@ -451,18 +567,20 @@ class EntityTriplesQueryHandler(ActionHandler):
             )
 
         limit = (
-            int(inputs["limit"]["text"]) if "limit" in inputs else 50
+            int(inputs["limit"][0].get("text", "50"))
+            if "limit" in inputs else 50
         )
         direction = (
-            inputs["direction"]["text"]
+            inputs["direction"][0].get("text", "both")
             if "direction" in inputs else "both"
         )
         collection = (
-            inputs["collection"]["text"]
+            inputs["collection"][0].get("text", "default")
             if "collection" in inputs else "default"
         )
         g = (
-            inputs["graph"]["text"] if "graph" in inputs else None
+            inputs["graph"][0].get("text")
+            if "graph" in inputs else None
         )
 
         logger.info(
@@ -471,55 +589,63 @@ class EntityTriplesQueryHandler(ActionHandler):
             f"collection={collection}"
         )
 
-        triples_client = flow("triples-request")
+        triples_client = invocation.flow("triples-request")
         seen = set()
-        triples = []
+        total = 0
 
+        queries = []
         for entity_uri in entity_uris:
             if direction in ("outbound", "both"):
-                results = await triples_client.query_terms(
-                    s=entity_uri, limit=limit,
-                    collection=collection, g=g,
-                    timeout=300,
-                )
-                for t in results:
-                    key = (term_to_str(t.s), term_to_str(t.p),
-                           term_to_str(t.o))
+                queries.append(dict(s=entity_uri))
+            if direction in ("inbound", "both"):
+                queries.append(dict(o=entity_uri))
+
+        for qi, qargs in enumerate(queries):
+            is_last_query = (qi == len(queries) - 1)
+
+            async def on_batch(batch, is_final, _last=is_last_query):
+                nonlocal total
+
+                triples = []
+                for t in batch:
+                    key = (
+                        term_to_str(t.s), term_to_str(t.p),
+                        term_to_str(t.o),
+                    )
                     if key not in seen:
                         seen.add(key)
                         triples.append({
-                            "s": schema_term_to_dict(t.s),
-                            "p": schema_term_to_dict(t.p),
-                            "o": schema_term_to_dict(t.o),
+                            "s": _value_to_dict(t.s),
+                            "p": _value_to_dict(t.p),
+                            "o": _value_to_dict(t.o),
                         })
 
-            if direction in ("inbound", "both"):
-                results = await triples_client.query_terms(
-                    o=entity_uri, limit=limit,
-                    collection=collection, g=g,
-                    timeout=300,
-                )
-                for t in results:
-                    key = (term_to_str(t.s), term_to_str(t.p),
-                           term_to_str(t.o))
-                    if key not in seen:
-                        seen.add(key)
-                        triples.append({
-                            "s": schema_term_to_dict(t.s),
-                            "p": schema_term_to_dict(t.p),
-                            "o": schema_term_to_dict(t.o),
-                        })
+                total += len(triples)
+
+                send_final = is_final and _last
+
+                if triples or send_final:
+                    await invocation.send(
+                        "subgraph",
+                        {"triples": triples} if triples else None,
+                        is_final=send_final,
+                    )
+
+            await triples_client.query_stream(
+                **qargs,
+                limit=limit,
+                collection=collection,
+                g=g,
+                timeout=300,
+                batch_callback=on_batch,
+            )
 
         logger.info(
-            f"Entity triples query: {len(triples)} unique triples"
+            f"Entity triples query: {total} unique triples streamed"
         )
 
-        return {
-            "subgraph": {
-                "triples": triples,
-                "seed_entities": entity_uris,
-            }
-        }
+        if not invocation.all_outputs_closed:
+            await invocation.close("subgraph")
 
 
 class DocumentRagQueryHandler(ActionHandler):
@@ -540,19 +666,46 @@ class DocumentRagQueryHandler(ActionHandler):
         "response": {"artifact-type": "TextBlobArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
 
-        query = inputs["query"]["text"]
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
+
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._query(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _query(self, invocation, inputs):
+
+        if "query" not in inputs:
+            raise HandlerError(
+                "document-rag-query requires a 'query' input"
+            )
+
+        query = inputs["query"][0]["text"]
         collection = (
-            inputs["collection"]["text"]
+            inputs["collection"][0]["text"]
             if "collection" in inputs else "default"
         )
         doc_limit = (
-            int(inputs["doc-limit"]["text"])
+            int(inputs["doc-limit"][0]["text"])
             if "doc-limit" in inputs else 0
         )
         fetch_limit = (
-            int(inputs["fetch-limit"]["text"])
+            int(inputs["fetch-limit"][0]["text"])
             if "fetch-limit" in inputs else 0
         )
 
@@ -561,8 +714,11 @@ class DocumentRagQueryHandler(ActionHandler):
             f"collection={collection}"
         )
 
-        doc_rag = flow("document-rag-request")
+        doc_rag = invocation.flow("document-rag-request")
 
+        # DocumentRagClient.rag() accumulates text internally;
+        # it doesn't expose chunk_callback yet.  Send the
+        # complete response as a single artifact for now.
         response = await doc_rag.rag(
             query=query,
             collection=collection,
@@ -571,12 +727,16 @@ class DocumentRagQueryHandler(ActionHandler):
             timeout=300,
         )
 
-        return {
-            "response": {
-                "text": response,
-                "query": query,
-            }
-        }
+        await invocation.send(
+            "response",
+            {"text": response},
+            is_final=True,
+        )
+
+        logger.info("Document RAG query complete")
+
+        if not invocation.all_outputs_closed:
+            await invocation.close("response")
 
 
 class TriplesQueryHandler(ActionHandler):
@@ -602,31 +762,53 @@ class TriplesQueryHandler(ActionHandler):
         "subgraph": {"artifact-type": "SubgraphArtifact"},
     }
 
-    async def execute(self, inputs, flow):
+    def __init__(self):
+        self._buffers = {}
 
-        s = inputs["s"]["text"] if "s" in inputs else None
-        p = inputs["p"]["text"] if "p" in inputs else None
-        o = inputs["o"]["text"] if "o" in inputs else None
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
 
-        if not s and not p and not o:
-            raise HandlerError(
-                "triples-query requires at least one of: "
-                "'s', 'p', or 'o'"
-            )
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._query(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _query(self, invocation, inputs):
+
+        s = inputs["s"][0].get("text") if "s" in inputs else None
+        p = inputs["p"][0].get("text") if "p" in inputs else None
+        o = inputs["o"][0].get("text") if "o" in inputs else None
 
         limit = (
-            int(inputs["limit"]["text"]) if "limit" in inputs else 50
+            int(inputs["limit"][0].get("text", "10000"))
+            if "limit" in inputs else 10000
         )
         collection = (
-            inputs["collection"]["text"]
+            inputs["collection"][0].get("text", "default")
             if "collection" in inputs else "default"
         )
-        g = inputs["graph"]["text"] if "graph" in inputs else None
+        g = (
+            inputs["graph"][0].get("text")
+            if "graph" in inputs else None
+        )
         languages = []
         if "languages" in inputs:
             languages = [
                 v.strip()
-                for v in inputs["languages"]["text"].split(",")
+                for v in inputs["languages"][0].get(
+                    "text", ""
+                ).split(",")
                 if v.strip()
             ]
 
@@ -635,41 +817,74 @@ class TriplesQueryHandler(ActionHandler):
             f"limit={limit}, collection={collection}"
         )
 
-        triples_client = flow("triples-request")
+        triples_client = invocation.flow("triples-request")
 
-        results = await triples_client.query_terms(
+        def triple_to_dict(t):
+            return {
+                "s": _value_to_dict(t.s),
+                "p": _value_to_dict(t.p),
+                "o": _value_to_dict(t.o),
+            }
+
+        total = 0
+
+        async def on_batch(batch, is_final):
+
+            nonlocal total
+
+            triples = []
+            for t in batch:
+                if languages:
+                    o_val = t.o
+                    if (hasattr(o_val, 'is_literal')
+                            and o_val.is_literal()
+                            and hasattr(o_val, 'language')
+                            and o_val.language
+                            and o_val.language not in languages):
+                        continue
+                triples.append(triple_to_dict(t))
+
+            total += len(triples)
+
+            if triples or is_final:
+                await invocation.send(
+                    "subgraph",
+                    {"triples": triples} if triples else None,
+                    is_final=is_final,
+                )
+
+        await triples_client.query_stream(
             s=s, p=p, o=o,
             limit=limit,
             collection=collection,
             g=g,
             timeout=300,
+            batch_callback=on_batch,
         )
 
-        triples = []
-        for t in results:
-            if languages:
-                o_term = t.o
-                if o_term and o_term.type == 'l' and o_term.language:
-                    if o_term.language not in languages:
-                        continue
-
-            triples.append({
-                "s": schema_term_to_dict(t.s),
-                "p": schema_term_to_dict(t.p),
-                "o": schema_term_to_dict(t.o),
-            })
-
         logger.info(
-            f"Triples query: {len(triples)} triples"
+            f"Triples query: {total} triples streamed"
             + (f" (filtered by languages: {languages})"
                if languages else "")
         )
 
-        return {
-            "subgraph": {
-                "triples": triples,
-            }
-        }
+        if not invocation.all_outputs_closed:
+            await invocation.close("subgraph")
+
+
+def _value_to_dict(val):
+    if val is None:
+        return None
+    if hasattr(val, 'is_uri') and val.is_uri():
+        return {"type": "iri", "iri": str(val)}
+    if hasattr(val, 'is_literal') and val.is_literal():
+        d = {"type": "literal", "value": str(val)}
+        if hasattr(val, 'language') and val.language:
+            d["language"] = val.language
+        if hasattr(val, 'datatype') and val.datatype:
+            d["datatype"] = val.datatype
+        return d
+    return {"type": "literal", "value": str(val)}
 
 
 class SparqlQueryHandler(ActionHandler):
@@ -695,6 +910,9 @@ class SparqlQueryHandler(ActionHandler):
             ],
         },
     }
+
+    def __init__(self):
+        self._buffers = {}
 
     @staticmethod
     def _format_sparql_value(spec):
@@ -733,20 +951,42 @@ class SparqlQueryHandler(ActionHandler):
             query = query.replace(f"${name}", sparql_value)
         return query
 
-    async def execute(self, inputs, flow):
+    async def on_input(self, invocation, port, artifact, is_final):
+        key = (invocation.run_id, invocation.step_id)
+        if key not in self._buffers:
+            self._buffers[key] = {}
+        buf = self._buffers[key]
+        if port not in buf:
+            buf[port] = []
+        if artifact is not None:
+            buf[port].append(artifact)
 
-        query = inputs["query"]["text"]
+    async def on_inputs_complete(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        inputs = self._buffers.pop(key, {})
+        await self._query(invocation, inputs)
+
+    async def on_timeout(self, invocation):
+        key = (invocation.run_id, invocation.step_id)
+        self._buffers.pop(key, None)
+
+    async def _query(self, invocation, inputs):
+
+        if "query" not in inputs:
+            raise HandlerError("SPARQL query requires a 'query' input")
+
+        query = inputs["query"][0]["text"]
 
         if "variables" in inputs:
-            variables = json.loads(inputs["variables"]["text"])
+            variables = json.loads(inputs["variables"][0]["text"])
             query = self._substitute_variables(query, variables)
 
         collection = (
-            inputs["collection"]["text"]
+            inputs["collection"][0].get("text", "default")
             if "collection" in inputs else "default"
         )
         limit = (
-            int(inputs["limit"]["text"])
+            int(inputs["limit"][0].get("text", "10000"))
             if "limit" in inputs else 10000
         )
 
@@ -755,62 +995,80 @@ class SparqlQueryHandler(ActionHandler):
             f"collection={collection}, limit={limit}"
         )
 
-        sparql = flow("sparql-request")
-        response = await sparql.query(
+        sparql = invocation.flow("sparql-request")
+
+        total = 0
+
+        async def on_response(resp, is_final):
+            nonlocal total
+
+            if resp.query_type == "ask":
+                await invocation.send(
+                    "result",
+                    {
+                        "artifact-type": "TextBlobArtifact",
+                        "text": "yes" if resp.ask_result else "no",
+                    },
+                    is_final=True,
+                )
+                return
+
+            if resp.query_type in ("construct", "describe"):
+                triples = [
+                    {
+                        "s": schema_term_to_dict(t.s),
+                        "p": schema_term_to_dict(t.p),
+                        "o": schema_term_to_dict(t.o),
+                    }
+                    for t in resp.triples
+                ]
+                await invocation.send(
+                    "result",
+                    {
+                        "artifact-type": "SubgraphArtifact",
+                        "triples": triples,
+                    },
+                    is_final=True,
+                )
+                return
+
+            # SELECT — stream rows in batches
+            rows = []
+            for binding in resp.bindings:
+                row = {}
+                for var, val in zip(resp.variables, binding.values):
+                    row[var] = term_to_str(val) if val else ""
+                rows.append(row)
+
+            total += len(rows)
+
+            columns = [
+                {"name": v, "type": "string"}
+                for v in resp.variables
+            ]
+
+            if rows or is_final:
+                await invocation.send(
+                    "result",
+                    {
+                        "artifact-type": "TabularArtifact",
+                        "columns": columns,
+                        "rows": rows,
+                    } if rows else None,
+                    is_final=is_final,
+                )
+
+        await sparql.query_stream(
             query=query,
             collection=collection,
             limit=limit,
             timeout=300,
+            batch_callback=on_response,
         )
-
-        if response.query_type == "ask":
-            return {
-                "result": {
-                    "artifact-type": "TextBlobArtifact",
-                    "artifact": {
-                        "text": str(response.ask_result),
-                    },
-                }
-            }
-
-        if response.query_type in ("construct", "describe"):
-            triples = [
-                {
-                    "s": schema_term_to_dict(t.s),
-                    "p": schema_term_to_dict(t.p),
-                    "o": schema_term_to_dict(t.o),
-                }
-                for t in response.triples
-            ]
-            return {
-                "result": {
-                    "artifact-type": "SubgraphArtifact",
-                    "artifact": {"triples": triples},
-                }
-            }
-
-        columns = [
-            {"name": v, "type": "string"}
-            for v in response.variables
-        ]
-        rows = []
-        for binding in response.bindings:
-            row = {}
-            for var, val in zip(response.variables, binding.values):
-                row[var] = term_to_str(val) if val else ""
-            rows.append(row)
 
         logger.info(
-            f"SPARQL query: {len(rows)} rows, "
-            f"{len(columns)} columns"
+            f"SPARQL query: {total} rows streamed"
         )
 
-        return {
-            "result": {
-                "artifact-type": "TabularArtifact",
-                "artifact": {
-                    "columns": columns,
-                    "rows": rows,
-                },
-            }
-        }
+        if not invocation.all_outputs_closed:
+            await invocation.close("result")

@@ -43,6 +43,37 @@ class ChunkerClient:
 
         return chunks
 
+    async def chunk_stream(self, document_id, chunk_size=0,
+                           chunk_overlap=0, timeout=300,
+                           chunk_callback=None):
+
+        async def recipient(resp):
+            if resp.error:
+                raise RuntimeError(resp.error.message)
+
+            if chunk_callback:
+                chunk = None
+                if resp.document_id:
+                    chunk = ChunkReference(
+                        document_id=resp.document_id,
+                        index=resp.index,
+                        char_offset=resp.char_offset,
+                        char_length=resp.char_length,
+                    )
+                await chunk_callback(chunk, resp.end_of_stream)
+
+            return resp.end_of_stream
+
+        await self.request(
+            ChunkerRequest(
+                document_id=document_id,
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
+            ),
+            timeout=timeout,
+            recipient=recipient,
+        )
+
 
 class ChunkerClientSpec(RequestResponseSpec):
     def __init__(

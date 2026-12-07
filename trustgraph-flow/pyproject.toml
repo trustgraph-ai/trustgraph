@@ -10,7 +10,7 @@ description = "TrustGraph provides a means to run a pipeline of flexible AI proc
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "trustgraph-base>=3.0.0a0,<3.1",
+    "trustgraph-base>=3.1.0a0,<3.2",
     "aiohttp",
     "anthropic",
     "beautifulsoup4",
@@ -19,7 +19,6 @@ dependencies = [
     "cohere",
     "cryptography",
     "faiss-cpu",
-    "falkordb",
     "fastembed",
     "flashrank",
     "ibis",
@@ -27,11 +26,9 @@ dependencies = [
     "mcp>=1.8,<3",
     "minio",
     "mistralai<2.0.0",
-    "neo4j",
     "nltk>=3.10.2",
     "ollama",
     "openai",
-    "pinecone[grpc]",
     "prometheus-client",
     "pulsar-client",
     "pymilvus",
@@ -65,27 +62,27 @@ flow-svc = "trustgraph.flow.service:run"
 iam-svc = "trustgraph.iam.service:run"
 no-auth-svc = "trustgraph.iam.noauth:run"
 doc-embeddings-query-milvus = "trustgraph.query.doc_embeddings.milvus:run"
-doc-embeddings-query-pinecone = "trustgraph.query.doc_embeddings.pinecone:run"
 doc-embeddings-query-qdrant = "trustgraph.query.doc_embeddings.qdrant:run"
 doc-embeddings-write-milvus = "trustgraph.storage.doc_embeddings.milvus:run"
-doc-embeddings-write-pinecone = "trustgraph.storage.doc_embeddings.pinecone:run"
 doc-embeddings-write-qdrant = "trustgraph.storage.doc_embeddings.qdrant:run"
 document-embeddings = "trustgraph.embeddings.document_embeddings:run"
 document-rag = "trustgraph.retrieval.document_rag:run"
+embeddings-assetfeed = "trustgraph.embeddings.assetfeed:run"
+multihop-rag = "trustgraph.retrieval.multihop_rag:run"
 embeddings-fastembed = "trustgraph.embeddings.fastembed:run"
 embeddings-ollama = "trustgraph.embeddings.ollama:run"
 kw-index-fts5 = "trustgraph.storage.kw_index.fts5:run"
 graph-embeddings-query-milvus = "trustgraph.query.graph_embeddings.milvus:run"
-graph-embeddings-query-pinecone = "trustgraph.query.graph_embeddings.pinecone:run"
 graph-embeddings-query-qdrant = "trustgraph.query.graph_embeddings.qdrant:run"
 graph-embeddings-write-milvus = "trustgraph.storage.graph_embeddings.milvus:run"
-graph-embeddings-write-pinecone = "trustgraph.storage.graph_embeddings.pinecone:run"
 graph-embeddings-write-qdrant = "trustgraph.storage.graph_embeddings.qdrant:run"
 graph-embeddings = "trustgraph.embeddings.graph_embeddings:run"
 concept-extraction = "trustgraph.retrieval.concept_extraction:run"
 knowledge-retrieval = "trustgraph.retrieval.knowledge_retrieval:run"
 graph-rag = "trustgraph.retrieval.graph_rag:run"
+graph-diff-rag = "trustgraph.retrieval.graph_diff_rag:run"
 image-to-text-openai = "trustgraph.model.image_to_text.openai:run"
+reranker-assetfeed = "trustgraph.reranker.assetfeed:run"
 reranker-flashrank = "trustgraph.reranker.flashrank:run"
 kg-extract-agent = "trustgraph.extract.kg.agent:run"
 kg-extract-definitions = "trustgraph.extract.kg.definitions:run"
@@ -127,13 +124,7 @@ text-completion-tgi = "trustgraph.model.text_completion.tgi:run"
 text-completion-vllm = "trustgraph.model.text_completion.vllm:run"
 triples-query-policy = "trustgraph.policy.triples.service:run"
 triples-query-cassandra = "trustgraph.query.triples.cassandra:run"
-triples-query-falkordb = "trustgraph.query.triples.falkordb:run"
-triples-query-memgraph = "trustgraph.query.triples.memgraph:run"
-triples-query-neo4j = "trustgraph.query.triples.neo4j:run"
 triples-write-cassandra = "trustgraph.storage.triples.cassandra:run"
-triples-write-falkordb = "trustgraph.storage.triples.falkordb:run"
-triples-write-memgraph = "trustgraph.storage.triples.memgraph:run"
-triples-write-neo4j = "trustgraph.storage.triples.neo4j:run"
 wikipedia-lookup = "trustgraph.external.wikipedia:run"
 joke-service = "trustgraph.tool_service.joke:run"
 joke-action-service = "trustgraph.action_service.joke:run"

@@ -247,14 +247,18 @@ class Mux:
             ):
                 data["request"]["actor"] = self.identity.handle
 
-            if (
-                self.identity is not None
-                and self.identity.user_context is not None
-                and isinstance(data.get("request"), dict)
-            ):
-                data["request"]["user-context"] = (
-                    self.identity.user_context
-                )
+            # SECURITY: strip caller-supplied user-context to prevent
+            # privilege escalation via forged roles/authorities.
+            # Only the gateway may set this, from the signed identity.
+            if isinstance(data.get("request"), dict):
+                data["request"].pop("user-context", None)
+                if (
+                    self.identity is not None
+                    and self.identity.user_context is not None
+                ):
+                    data["request"]["user-context"] = (
+                        self.identity.user_context
+                    )
 
             await self.q.put((
                     data["id"],

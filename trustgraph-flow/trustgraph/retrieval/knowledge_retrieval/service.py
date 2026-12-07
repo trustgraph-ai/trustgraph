@@ -73,6 +73,7 @@ class Processor(KnowledgeRetrievalService):
             max_reranker_input=request.max_reranker_input,
             languages=request.languages,
             graph=request.graph,
+            version=request.version,
         )
 
         # Priority: entities > concepts

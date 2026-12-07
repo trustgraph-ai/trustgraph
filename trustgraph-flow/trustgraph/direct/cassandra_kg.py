@@ -225,7 +225,7 @@ class EntityCentricKnowledgeGraph:
         # Note: no prepared statements for whole-collection / per-graph scans.
         # Those paths resolve version history in-process and need to over-fetch
         # beyond the user's result limit, so they build SimpleStatements with
-        # fetch_size and iterate pages (see async_get_all / _resolve_collection).
+        # fetch_size and iterate pages (see get_all / _resolve_collection).
 
         self.delete_entity_partition_stmt = self.session.prepare(
             f"DELETE FROM {self.entity_table} WHERE collection = ? AND entity = ?"
@@ -302,67 +302,11 @@ class EntityCentricKnowledgeGraph:
 
         logger.info("Prepared statements initialized")
 
-    def insert(self, collection, s, p, o, g, version, is_deleted,
-               otype, dtype="", lang=""):
-        if g is None:
-            g = DEFAULT_GRAPH
-
-        batch = BatchStatement()
-
-        batch.add(self.insert_entity_stmt, (
-            collection, s, 'S', p, otype, s, o, g, dtype, lang,
-            version, is_deleted,
-        ))
-        batch.add(self.insert_entity_stmt, (
-            collection, p, 'P', p, otype, s, o, g, dtype, lang,
-            version, is_deleted,
-        ))
-        batch.add(self.insert_entity_stmt, (
-            collection, o, 'O', p, otype, s, o, g, dtype, lang,
-            version, is_deleted,
-        ))
-
-        if g != DEFAULT_GRAPH:
-            batch.add(self.insert_entity_stmt, (
-                collection, g, 'G', p, otype, s, o, g, dtype, lang,
-                version, is_deleted,
-            ))
-
-        batch.add(self.insert_collection_stmt, (
-            collection, g, s, p, o, otype, dtype, lang,
-            version, is_deleted,
-        ))
-
-        self.session.execute(batch)
-
     # ========================================================================
     # Query methods
     # g=None means all graphs, g='' means default graph, g='uri' specific
     # version=None means current (latest), version=N means at version N
     # ========================================================================
-
-    @staticmethod
-    def _resolve_versioned(rows, version=None):
-        """
-        Deduplicate rows by quad identity, respecting version ordering.
-
-        Rows arrive sorted by version DESC within each quad (same clustering
-        prefix).  For each unique quad, take the first row whose version <= target.
-        Skip quads where that row has is_deleted=true.
-        """
-        seen = set()
-        results = []
-        for row in rows:
-            quad_key = (row.s, row.p, row.o, row.g, row.otype, row.dtype, row.lang)
-            if quad_key in seen:
-                continue
-            if version is not None and row.version > version:
-                continue
-            seen.add(quad_key)
-            if row.is_deleted:
-                continue
-            results.append(row)
-        return results
 
     @staticmethod
     def _make_manifest_resolver(version=None):
@@ -394,17 +338,21 @@ class EntityCentricKnowledgeGraph:
     @staticmethod
     def _make_entity_resolver(version=None, g=None):
         """
-        Stateful row_filter for scanning quads_by_entity.
+        Stateful filter for scanning quads_by_entity.
 
         Same version-resolution logic as _make_manifest_resolver, with an
         optional graph filter folded in so that the caller's limit counts
         only fully-resolved, graph-matched quads.
+
+        Accepts (quad, row) where quad is a QuadResult built by the caller's
+        row_transform (always has s, p, o) and row is the raw Cassandra row
+        (provides version and is_deleted).
         """
         state = {"prefix": None, "resolved": False}
 
-        def accept(row):
-            prefix = (row.g, row.s, row.p, row.o,
-                      row.otype, row.dtype, row.lang)
+        def accept(quad, row):
+            prefix = (quad.g, quad.s, quad.p, quad.o,
+                      quad.otype, quad.dtype, quad.lang)
             if prefix != state["prefix"]:
                 state["prefix"] = prefix
                 state["resolved"] = False
@@ -415,45 +363,13 @@ class EntityCentricKnowledgeGraph:
             state["resolved"] = True
             if row.is_deleted:
                 return False
-            if g is not None and row.g != g:
+            if g is not None and quad.g != g:
                 return False
             return True
 
         return accept
 
-    def _scan_manifest(self, collection, g=None, version=None,
-                       limit=None, fetch_size=5000):
-        """Sync manifest scan with in-process version resolution."""
-        if g is not None:
-            cql = (
-                f"SELECT g, s, p, o, otype, dtype, lang, version, is_deleted "
-                f"FROM {self.collection_table} "
-                "WHERE collection = %s AND g = %s"
-            )
-            params = (collection, g)
-        else:
-            cql = (
-                f"SELECT g, s, p, o, otype, dtype, lang, version, is_deleted "
-                f"FROM {self.collection_table} "
-                "WHERE collection = %s"
-            )
-            params = (collection,)
-
-        stmt = SimpleStatement(cql, fetch_size=fetch_size)
-        accept = self._make_manifest_resolver(version)
-        results = []
-        for row in self.session.execute(stmt, params):
-            if not accept(row):
-                continue
-            results.append(QuadResult(
-                s=row.s, p=row.p, o=row.o, g=row.g,
-                otype=row.otype, dtype=row.dtype, lang=row.lang,
-            ))
-            if limit and len(results) >= limit:
-                break
-        return results
-
-    async def _async_scan_manifest(self, collection, g=None, version=None,
+    async def _scan_manifest(self, collection, g=None, version=None,
                                    limit=None, fetch_size=5000):
         """Async manifest scan with in-process version resolution."""
         if g is not None:
@@ -484,7 +400,7 @@ class EntityCentricKnowledgeGraph:
             for row in rows
         ]
 
-    async def async_stream_manifest(self, collection, g=None, version=None,
+    async def stream_manifest(self, collection, g=None, version=None,
                                     limit=None, batch_size=20,
                                     fetch_size=5000):
         """
@@ -543,173 +459,11 @@ class EntityCentricKnowledgeGraph:
         if batch:
             yield batch
 
-    def get_all(self, collection, g=None, version=None, limit=50):
-        return self._scan_manifest(
-            collection, g=g, version=version, limit=limit,
-        )
-
-    def _scan_entity(self, stmt, params, version=None, g=None,
-                     limit=None, extra_filter=None, fetch_size=5000):
-        """Sync entity scan with in-process version resolution."""
-        stmt.fetch_size = fetch_size
-        accept = self._make_entity_resolver(version, g)
-        results = []
-        for row in self.session.execute(stmt, params):
-            if not accept(row):
-                continue
-            if extra_filter and not extra_filter(row):
-                continue
-            results.append(QuadResult(
-                s=row.s, p=row.p, o=row.o, g=row.g,
-                otype=row.otype, dtype=row.dtype, lang=row.lang,
-            ))
-            if limit and len(results) >= limit:
-                break
-        return results
-
-    def get_s(self, collection, s, g=None, version=None, limit=10):
-        return self._scan_entity(
-            self.get_entity_as_s_stmt, (collection, s),
-            version=version, g=g, limit=limit,
-        )
-
-    def get_p(self, collection, p, g=None, version=None, limit=10):
-        return self._scan_entity(
-            self.get_entity_as_p_stmt, (collection, p),
-            version=version, g=g, limit=limit,
-        )
-
-    def get_o(self, collection, o, g=None, version=None, limit=10):
-        return self._scan_entity(
-            self.get_entity_as_o_stmt, (collection, o),
-            version=version, g=g, limit=limit,
-        )
-
-    def get_sp(self, collection, s, p, g=None, version=None, limit=10):
-        return self._scan_entity(
-            self.get_entity_as_s_p_stmt, (collection, s, p),
-            version=version, g=g, limit=limit,
-        )
-
-    def get_po(self, collection, p, o, g=None, version=None, limit=10):
-        return self._scan_entity(
-            self.get_entity_as_o_p_stmt, (collection, o, p),
-            version=version, g=g, limit=limit,
-        )
-
-    def get_os(self, collection, o, s, g=None, version=None, limit=10):
-        return self._scan_entity(
-            self.get_entity_as_s_stmt, (collection, s),
-            version=version, g=g, limit=limit,
-            extra_filter=lambda row: row.o == o,
-        )
-
-    def get_spo(self, collection, s, p, o, g=None, version=None, limit=10):
-        return self._scan_entity(
-            self.get_entity_as_s_p_stmt, (collection, s, p),
-            version=version, g=g, limit=limit,
-            extra_filter=lambda row: row.o == o,
-        )
-
-    def get_g(self, collection, g, version=None, limit=50):
-        if g is None:
-            g = DEFAULT_GRAPH
-        return self._scan_manifest(
-            collection, g=g, version=version, limit=limit,
-        )
-
     # ========================================================================
-    # Collection management
+    # Insert / collection management / entity queries
     # ========================================================================
 
-    def collection_exists(self, collection):
-        """Check if collection exists"""
-        try:
-            result = self.session.execute(
-                f"SELECT collection FROM {self.collection_metadata_table} WHERE collection = %s LIMIT 1",
-                (collection,)
-            )
-            return bool(list(result))
-        except Exception as e:
-            logger.error(f"Error checking collection existence: {e}")
-            return False
-
-    def create_collection(self, collection):
-        """Create collection by inserting metadata row"""
-        try:
-            self.session.execute(
-                f"INSERT INTO {self.collection_metadata_table} (collection, created_at) VALUES (%s, %s)",
-                (collection, datetime.datetime.now())
-            )
-            logger.info(f"Created collection metadata for {collection}")
-        except Exception as e:
-            logger.error(f"Error creating collection: {e}")
-            raise e
-
-    def delete_collection(self, collection):
-        rows = self.session.execute(
-            f"SELECT g, s, p, o, otype, dtype, lang FROM {self.collection_table} WHERE collection = %s",
-            (collection,)
-        )
-
-        entities = set()
-        # Versioned manifest has one row per write event; dedupe so each quad
-        # gets exactly one DELETE (the delete covers all versions via the
-        # partial-clustering-key delete on quads_by_collection).
-        quads = set()
-
-        for row in rows:
-            g, s, p, o = row.g, row.s, row.p, row.o
-            otype = row.otype
-            dtype = row.dtype if hasattr(row, 'dtype') else ''
-            lang = row.lang if hasattr(row, 'lang') else ''
-            quads.add((g, s, p, o, otype, dtype, lang))
-
-            entities.add(s)
-            entities.add(p)
-            entities.add(o)
-
-            if g != DEFAULT_GRAPH:
-                entities.add(g)
-
-        batch = BatchStatement()
-        count = 0
-
-        for entity in entities:
-            batch.add(self.delete_entity_partition_stmt, (collection, entity))
-            count += 1
-            if count % 50 == 0:
-                self.session.execute(batch)
-                batch = BatchStatement()
-
-        if count % 50 != 0:
-            self.session.execute(batch)
-
-        batch = BatchStatement()
-        count = 0
-
-        for g, s, p, o, otype, dtype, lang in quads:
-            batch.add(self.delete_collection_row_stmt, (collection, g, s, p, o, otype, dtype, lang))
-            count += 1
-            if count % 50 == 0:
-                self.session.execute(batch)
-                batch = BatchStatement()
-
-        if count % 50 != 0:
-            self.session.execute(batch)
-
-        self.session.execute(
-            f"DELETE FROM {self.collection_metadata_table} WHERE collection = %s",
-            (collection,)
-        )
-
-        logger.info(f"Deleted collection {collection}: {len(entities)} entity partitions, {len(quads)} quads")
-
-    # ========================================================================
-    # Async methods — use cassandra driver's native async API via async_execute
-    # ========================================================================
-
-    async def async_insert(self, collection, s, p, o, g, version, is_deleted,
+    async def insert(self, collection, s, p, o, g, version, is_deleted,
                            otype, dtype="", lang=""):
         if g is None:
             g = DEFAULT_GRAPH
@@ -740,87 +494,118 @@ class EntityCentricKnowledgeGraph:
 
         await async_execute(self.session, batch)
 
-    async def async_get_all(self, collection, g=None, version=None, limit=50):
-        return await self._async_scan_manifest(
+    async def get_all(self, collection, g=None, version=None, limit=50):
+        return await self._scan_manifest(
             collection, g=g, version=version, limit=limit,
         )
 
-    async def _async_scan_entity(self, stmt, params, version=None, g=None,
-                                limit=None, extra_filter=None,
-                                fetch_size=5000):
-        """Async entity scan with in-process version resolution."""
-        def combined_filter(row):
-            if not accept(row):
-                return False
+    async def _scan_entity(self, stmt, params, row_transform,
+                           version=None, g=None, limit=None,
+                           extra_filter=None, fetch_size=5000):
+        """Entity scan with in-process version resolution.
+
+        Builds a QuadResult via row_transform before passing it to the
+        resolver, so the dedup prefix always has s, p, o regardless of
+        which columns the prepared statement SELECTs.
+        """
+        accept = self._make_entity_resolver(version, g)
+        results = []
+
+        def row_filter(row):
             if extra_filter and not extra_filter(row):
                 return False
+            quad = row_transform(row)
+            if not accept(quad, row):
+                return False
+            results.append(quad)
             return True
 
-        accept = self._make_entity_resolver(version, g)
-        rows = await async_scan(
+        await async_scan(
             self.session, stmt, params,
-            row_filter=combined_filter, limit=limit, fetch_size=fetch_size,
+            row_filter=row_filter, limit=limit, fetch_size=fetch_size,
         )
-        return [
-            QuadResult(
-                s=row.s, p=row.p, o=row.o, g=row.g,
+        return results
+
+    async def get_s(self, collection, s, g=None, version=None, limit=10):
+        return await self._scan_entity(
+            self.get_entity_as_s_stmt, (collection, s),
+            lambda row: QuadResult(
+                s=s, p=row.p, o=row.o, g=row.g,
                 otype=row.otype, dtype=row.dtype, lang=row.lang,
-            )
-            for row in rows
-        ]
-
-    async def async_get_s(self, collection, s, g=None, version=None, limit=10):
-        return await self._async_scan_entity(
-            self.get_entity_as_s_stmt, (collection, s),
+            ),
             version=version, g=g, limit=limit,
         )
 
-    async def async_get_p(self, collection, p, g=None, version=None, limit=10):
-        return await self._async_scan_entity(
+    async def get_p(self, collection, p, g=None, version=None, limit=10):
+        return await self._scan_entity(
             self.get_entity_as_p_stmt, (collection, p),
+            lambda row: QuadResult(
+                s=row.s, p=p, o=row.o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
-    async def async_get_o(self, collection, o, g=None, version=None, limit=10):
-        return await self._async_scan_entity(
+    async def get_o(self, collection, o, g=None, version=None, limit=10):
+        return await self._scan_entity(
             self.get_entity_as_o_stmt, (collection, o),
+            lambda row: QuadResult(
+                s=row.s, p=row.p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
-    async def async_get_sp(self, collection, s, p, g=None, version=None, limit=10):
-        return await self._async_scan_entity(
+    async def get_sp(self, collection, s, p, g=None, version=None, limit=10):
+        return await self._scan_entity(
             self.get_entity_as_s_p_stmt, (collection, s, p),
+            lambda row: QuadResult(
+                s=s, p=p, o=row.o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
-    async def async_get_po(self, collection, p, o, g=None, version=None, limit=10):
-        return await self._async_scan_entity(
+    async def get_po(self, collection, p, o, g=None, version=None, limit=10):
+        return await self._scan_entity(
             self.get_entity_as_o_p_stmt, (collection, o, p),
+            lambda row: QuadResult(
+                s=row.s, p=p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
         )
 
-    async def async_get_os(self, collection, o, s, g=None, version=None, limit=10):
-        return await self._async_scan_entity(
+    async def get_os(self, collection, o, s, g=None, version=None, limit=10):
+        return await self._scan_entity(
             self.get_entity_as_s_stmt, (collection, s),
+            lambda row: QuadResult(
+                s=s, p=row.p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
             extra_filter=lambda row: row.o == o,
         )
 
-    async def async_get_spo(self, collection, s, p, o, g=None, version=None, limit=10):
-        return await self._async_scan_entity(
+    async def get_spo(self, collection, s, p, o, g=None, version=None, limit=10):
+        return await self._scan_entity(
             self.get_entity_as_s_p_stmt, (collection, s, p),
+            lambda row: QuadResult(
+                s=s, p=p, o=o, g=row.g,
+                otype=row.otype, dtype=row.dtype, lang=row.lang,
+            ),
             version=version, g=g, limit=limit,
             extra_filter=lambda row: row.o == o,
         )
 
-    async def async_get_g(self, collection, g, version=None, limit=50):
+    async def get_g(self, collection, g, version=None, limit=50):
         if g is None:
             g = DEFAULT_GRAPH
-        return await self._async_scan_manifest(
+        return await self._scan_manifest(
             collection, g=g, version=version, limit=limit,
         )
 
-    async def async_collection_exists(self, collection):
+    async def collection_exists(self, collection):
         try:
             result = await async_execute(
                 self.session,
@@ -832,7 +617,7 @@ class EntityCentricKnowledgeGraph:
             logger.error(f"Error checking collection existence: {e}")
             return False
 
-    async def async_create_collection(self, collection):
+    async def create_collection(self, collection):
         await async_execute(
             self.session,
             f"INSERT INTO {self.collection_metadata_table} (collection, created_at) VALUES (%s, %s)",
@@ -840,7 +625,7 @@ class EntityCentricKnowledgeGraph:
         )
         logger.info(f"Created collection metadata for {collection}")
 
-    async def async_delete_collection(self, collection):
+    async def delete_collection(self, collection):
         rows = await async_scan(
             self.session,
             f"SELECT g, s, p, o, otype, dtype, lang FROM {self.collection_table} WHERE collection = %s",
@@ -895,83 +680,21 @@ class EntityCentricKnowledgeGraph:
     # Version management
     # ========================================================================
 
-    def get_graph_version(self, collection, named_graph):
-        rows = self.session.execute(
-            self.get_graph_version_stmt, (collection, named_graph)
-        )
-        row = rows.one()
-        return row.current_version if row else None
-
-    def get_version_map(self, collection):
-        rows = self.session.execute(
-            self.get_version_map_stmt, (collection,)
-        )
-        return {row.named_graph: row.current_version for row in rows}
-
-    def bootstrap_graph_version(self, collection, named_graph):
-        existing = self.get_graph_version(collection, named_graph)
-        if existing is not None:
-            return existing
-
-        self.session.execute(
-            self.set_graph_version_stmt, (collection, named_graph, 1)
-        )
-        self.session.execute(
-            self.insert_version_log_stmt,
-            (collection, named_graph, 1, datetime.datetime.now(), "")
-        )
-        logger.info(
-            f"Bootstrapped version for {collection}/{named_graph} at v1"
-        )
-        return 1
-
-    def bump_graph_version(self, collection, named_graph, description=""):
-        current = self.bootstrap_graph_version(collection, named_graph)
-        new_version = current + 1
-
-        self.session.execute(
-            self.set_graph_version_stmt, (collection, named_graph, new_version)
-        )
-        self.session.execute(
-            self.insert_version_log_stmt,
-            (collection, named_graph, new_version, datetime.datetime.now(),
-             description)
-        )
-        logger.info(
-            f"Bumped version for {collection}/{named_graph}: "
-            f"v{current} -> v{new_version}"
-        )
-        return new_version
-
-    def get_version_log(self, collection, named_graph):
-        rows = self.session.execute(
-            self.get_version_log_stmt, (collection, named_graph)
-        )
-        return [
-            {
-                "version": row.version,
-                "created_at": row.created_at,
-                "names": row.names,
-                "description": row.description,
-            }
-            for row in rows
-        ]
-
-    async def async_get_graph_version(self, collection, named_graph):
+    async def get_graph_version(self, collection, named_graph):
         rows = await async_execute(
             self.session, self.get_graph_version_stmt,
             (collection, named_graph)
         )
         return rows[0].current_version if rows else None
 
-    async def async_get_version_map(self, collection):
+    async def get_version_map(self, collection):
         rows = await async_execute(
             self.session, self.get_version_map_stmt, (collection,)
         )
         return {row.named_graph: row.current_version for row in rows}
 
-    async def async_bootstrap_graph_version(self, collection, named_graph):
-        existing = await self.async_get_graph_version(collection, named_graph)
+    async def bootstrap_graph_version(self, collection, named_graph):
+        existing = await self.get_graph_version(collection, named_graph)
         if existing is not None:
             return existing
 
@@ -988,9 +711,9 @@ class EntityCentricKnowledgeGraph:
         )
         return 1
 
-    async def async_bump_graph_version(self, collection, named_graph,
+    async def bump_graph_version(self, collection, named_graph,
                                        description=""):
-        current = await self.async_bootstrap_graph_version(
+        current = await self.bootstrap_graph_version(
             collection, named_graph
         )
         new_version = current + 1
@@ -1010,7 +733,7 @@ class EntityCentricKnowledgeGraph:
         )
         return new_version
 
-    async def async_get_version_log(self, collection, named_graph):
+    async def get_version_log(self, collection, named_graph):
         rows = await async_execute(
             self.session, self.get_version_log_stmt,
             (collection, named_graph)
@@ -1029,34 +752,22 @@ class EntityCentricKnowledgeGraph:
     # Version label, diff, revert
     # ========================================================================
 
-    def label_version(self, collection, named_graph, version, name):
-        self.session.execute(
-            self.add_version_label_stmt,
-            ({name}, collection, named_graph, version)
-        )
-
-    async def async_label_version(self, collection, named_graph, version, name):
+    async def label_version(self, collection, named_graph, version, name):
         await async_execute(
             self.session, self.add_version_label_stmt,
             ({name}, collection, named_graph, version)
         )
 
-    def describe_version(self, collection, named_graph, version, description):
-        self.session.execute(
-            self.set_version_description_stmt,
-            (description, collection, named_graph, version)
-        )
-
-    async def async_describe_version(self, collection, named_graph, version,
+    async def describe_version(self, collection, named_graph, version,
                                      description):
         await async_execute(
             self.session, self.set_version_description_stmt,
             (description, collection, named_graph, version)
         )
 
-    def _get_quads_at_version(self, collection, named_graph, version):
+    async def get_quads_at_version(self, collection, named_graph, version):
         """Get all live quads in a named graph at a specific version."""
-        results = self._scan_manifest(
+        results = await self._scan_manifest(
             collection, g=named_graph, version=version,
         )
         return set(
@@ -1064,79 +775,41 @@ class EntityCentricKnowledgeGraph:
             for r in results
         )
 
-    async def async_get_quads_at_version(self, collection, named_graph, version):
-        """Get all live quads in a named graph at a specific version."""
-        results = await self._async_scan_manifest(
-            collection, g=named_graph, version=version,
-        )
-        return set(
-            (r.s, r.p, r.o, r.g, r.otype, r.dtype, r.lang)
-            for r in results
-        )
-
-    def diff_versions(self, collection, named_graph, v1, v2):
+    async def diff_versions(self, collection, named_graph, v1, v2):
         """Return (added, removed) quad tuples between versions v1 and v2."""
-        quads_v1 = self._get_quads_at_version(collection, named_graph, v1)
-        quads_v2 = self._get_quads_at_version(collection, named_graph, v2)
-        return quads_v2 - quads_v1, quads_v1 - quads_v2
-
-    async def async_diff_versions(self, collection, named_graph, v1, v2):
-        """Return (added, removed) quad tuples between versions v1 and v2."""
-        quads_v1 = await self.async_get_quads_at_version(
+        quads_v1 = await self.get_quads_at_version(
             collection, named_graph, v1
         )
-        quads_v2 = await self.async_get_quads_at_version(
+        quads_v2 = await self.get_quads_at_version(
             collection, named_graph, v2
         )
         return quads_v2 - quads_v1, quads_v1 - quads_v2
 
-    def revert_to_version(self, collection, named_graph, target_version):
-        """Revert a named graph to a previous version. Non-destructive."""
-        current = self.bootstrap_graph_version(collection, named_graph)
-        quads_target = self._get_quads_at_version(
-            collection, named_graph, target_version
-        )
-        quads_current = self._get_quads_at_version(
-            collection, named_graph, current
-        )
-
-        new_version = self.bump_graph_version(collection, named_graph)
-
-        for s, p, o, g, otype, dtype, lang in quads_target - quads_current:
-            self.insert(collection, s, p, o, g, new_version, False,
-                        otype, dtype, lang)
-
-        for s, p, o, g, otype, dtype, lang in quads_current - quads_target:
-            self.insert(collection, s, p, o, g, new_version, True,
-                        otype, dtype, lang)
-
-        return new_version
-
-    async def async_revert_to_version(self, collection, named_graph,
+    async def revert_to_version(self, collection, named_graph,
                                       target_version):
         """Revert a named graph to a previous version. Non-destructive."""
-        current = await self.async_bootstrap_graph_version(
+        current = await self.bootstrap_graph_version(
             collection, named_graph
         )
-        quads_target = await self.async_get_quads_at_version(
+        quads_target = await self.get_quads_at_version(
             collection, named_graph, target_version
         )
-        quads_current = await self.async_get_quads_at_version(
+        quads_current = await self.get_quads_at_version(
             collection, named_graph, current
         )
 
-        new_version = await self.async_bump_graph_version(
+        new_version = await self.bump_graph_version(
             collection, named_graph
         )
 
         for s, p, o, g, otype, dtype, lang in quads_target - quads_current:
-            await self.async_insert(
+            await self.insert(
                 collection, s, p, o, g, new_version, False,
                 otype, dtype, lang
             )
 
         for s, p, o, g, otype, dtype, lang in quads_current - quads_target:
-            await self.async_insert(
+            await self.insert(
                 collection, s, p, o, g, new_version, True,
                 otype, dtype, lang
             )
@@ -1147,7 +820,7 @@ class EntityCentricKnowledgeGraph:
     # Purge — drop version history before a cutoff
     # ========================================================================
 
-    async def async_purge_graph(self, collection, named_graph, before_version):
+    async def purge_graph(self, collection, named_graph, before_version):
         """
         Remove version history before ``before_version`` for a named graph.
 
@@ -1221,7 +894,7 @@ class EntityCentricKnowledgeGraph:
         if count % 10 != 0:
             await async_execute(self.session, batch)
 
-        log = await self.async_get_version_log(collection, named_graph)
+        log = await self.get_version_log(collection, named_graph)
         log_batch = BatchStatement()
         log_count = 0
         for entry in log:
@@ -1243,7 +916,7 @@ class EntityCentricKnowledgeGraph:
 
         return count
 
-    async def async_sync_triples(self, collection, named_graph, version,
+    async def sync_triples(self, collection, named_graph, version,
                                  triples, s_start=None, s_end=None,
                                  sync=False):
         """
@@ -1302,7 +975,7 @@ class EntityCentricKnowledgeGraph:
 
         inserted = 0
         for s, p, o, otype, dtype, lang in to_insert:
-            await self.async_insert(
+            await self.insert(
                 collection, s, p, o, named_graph, version, False,
                 otype=otype, dtype=dtype, lang=lang,
             )
@@ -1310,7 +983,7 @@ class EntityCentricKnowledgeGraph:
 
         deleted = 0
         for s, p, o, otype, dtype, lang in to_delete:
-            await self.async_insert(
+            await self.insert(
                 collection, s, p, o, named_graph, version, True,
                 otype=otype, dtype=dtype, lang=lang,
             )

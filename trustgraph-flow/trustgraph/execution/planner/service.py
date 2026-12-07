@@ -164,9 +164,12 @@ class Processor(PlannerService):
                         "artifact": {"text": str(value)},
                     }
 
+            action = cap.get("action", capability) if cap else capability
+
             step = ExecutionPlanStep(
                 step_id=str(item.get("step_id", "")),
                 capability=capability,
+                action=action,
                 depends_on=[
                     str(d) for d in item.get("depends_on", [])
                 ],

@@ -8,8 +8,8 @@ Inputs:
     text: TextBlobArtifact with text to redact.
     words: TextBlobArtifact with comma-separated list of words to redact.
 
-Returns:
-    TextBlobArtifact with redacted text.
+Outputs:
+    output: TextBlobArtifact with redacted text.
 
 Example remote-action config:
 {
@@ -40,31 +40,42 @@ def redact_text(text, words):
 
 class Processor(RemoteActionService):
 
+    inputs = {
+        "text": {"artifact-type": "TextBlobArtifact"},
+        "words": {"artifact-type": "TextBlobArtifact"},
+    }
+    outputs = {
+        "output": {"artifact-type": "TextBlobArtifact"},
+    }
+
     def __init__(self, **params):
         super(Processor, self).__init__(**params)
         logger.info("Redact action service initialized")
 
-    async def execute(self, inputs, user_context):
+    async def process(self, invocation, inputs):
 
-        words_param = inputs.get("words", {}).get("text", "")
+        if "words" not in inputs:
+            raise ValueError("No words specified for redaction")
+
+        words_param = inputs["words"][0].get("text", "")
         words = [w.strip() for w in words_param.split(",") if w.strip()]
 
         if not words:
             raise ValueError("No words specified for redaction")
 
-        text = inputs.get("text", {}).get("text", "")
+        if "text" not in inputs:
+            raise ValueError("No text input provided")
+
+        text = inputs["text"][0].get("text", "")
 
         if not text:
             raise ValueError("No text input provided")
 
         redacted = redact_text(text, words)
 
-        logger.info(
-            f"Redacted {len(words)} word(s), "
-            f"user={user_context.user_id if user_context else 'anonymous'}"
-        )
+        logger.info(f"Redacted {len(words)} word(s)")
 
-        return {"output": ("TextBlobArtifact", {"text": redacted})}
+        return {"output": {"text": redacted}}
 
     @staticmethod
     def add_args(parser):

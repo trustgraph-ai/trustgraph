@@ -6,8 +6,60 @@ an actual Cassandra connection. Uses mocking to verify correct behavior.
 """
 
 import pytest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch, call
-import os
+
+
+class FakePagedResultSet:
+    """Minimal stand-in for the driver's ResultSet paging contract."""
+
+    def __init__(self, pages):
+        self._pages = [list(page) for page in pages]
+        self._index = 0
+
+    @property
+    def current_rows(self):
+        return self._pages[self._index]
+
+    @property
+    def has_more_pages(self):
+        return self._index < len(self._pages) - 1
+
+    def fetch_next_page(self):
+        if not self.has_more_pages:
+            raise AssertionError("fetch_next_page() called with no further pages")
+        self._index += 1
+
+    def __iter__(self):
+        for page in self._pages:
+            for row in page:
+                yield row
+
+
+class FakeResponseFuture:
+    """execute_async() result: materialises only the first page."""
+
+    def __init__(self, rows):
+        self._rows = list(rows) if rows is not None else []
+
+    def add_callbacks(self, on_result, on_error):
+        on_result(self._rows)
+
+
+def _make_entity_row(s, p, o, g='', otype='u', dtype='', lang='',
+                     version=1, is_deleted=False):
+    return SimpleNamespace(
+        s=s, p=p, o=o, g=g, otype=otype, dtype=dtype, lang=lang,
+        version=version, is_deleted=is_deleted,
+    )
+
+
+def _make_manifest_row(s, p, o, g='', otype='u', dtype='', lang='',
+                       version=1, is_deleted=False):
+    return SimpleNamespace(
+        s=s, p=p, o=o, g=g, otype=otype, dtype=dtype, lang=lang,
+        version=version, is_deleted=is_deleted,
+    )
 
 
 class TestEntityCentricKnowledgeGraph:
@@ -21,6 +73,10 @@ class TestEntityCentricKnowledgeGraph:
             mock_session = MagicMock()
             mock_cluster.connect.return_value = mock_session
             mock_cluster_cls.return_value = mock_cluster
+            # Default execute_async to return an empty FakeResponseFuture
+            mock_session.execute_async.side_effect = (
+                lambda *a, **k: FakeResponseFuture([])
+            )
             yield mock_cluster_cls, mock_cluster, mock_session
 
     @pytest.fixture
@@ -29,7 +85,6 @@ class TestEntityCentricKnowledgeGraph:
         from trustgraph.direct.cassandra_kg import EntityCentricKnowledgeGraph
         mock_cluster_cls, mock_cluster, mock_session = mock_cluster
 
-        # Create instance
         kg = EntityCentricKnowledgeGraph(hosts=['localhost'], keyspace='test_keyspace')
         return kg, mock_session
 
@@ -40,23 +95,17 @@ class TestEntityCentricKnowledgeGraph:
 
         kg = EntityCentricKnowledgeGraph(hosts=['localhost'], keyspace='test_keyspace')
 
-        # Verify schema tables were created
         execute_calls = mock_session.execute.call_args_list
-        executed_statements = [str(c) for c in execute_calls]
 
-        # Check for keyspace creation
         keyspace_created = any('create keyspace' in str(c).lower() for c in execute_calls)
         assert keyspace_created
 
-        # Check for quads_by_entity table
         entity_table_created = any('quads_by_entity' in str(c) for c in execute_calls)
         assert entity_table_created
 
-        # Check for quads_by_collection table
         collection_table_created = any('quads_by_collection' in str(c) for c in execute_calls)
         assert collection_table_created
 
-        # Check for collection_metadata table
         metadata_table_created = any('collection_metadata' in str(c) for c in execute_calls)
         assert metadata_table_created
 
@@ -64,14 +113,9 @@ class TestEntityCentricKnowledgeGraph:
         """Test that prepared statements are initialized"""
         kg, mock_session = entity_kg
 
-        # Verify prepare was called for various statements
         assert mock_session.prepare.called
         prepare_calls = mock_session.prepare.call_args_list
 
-        # Check that key prepared statements exist
-        prepared_queries = [str(c) for c in prepare_calls]
-
-        # Insert statements
         insert_entity_stmt = any('INSERT INTO' in str(c) and 'quads_by_entity' in str(c)
                                   for c in prepare_calls)
         assert insert_entity_stmt
@@ -80,14 +124,15 @@ class TestEntityCentricKnowledgeGraph:
                                       for c in prepare_calls)
         assert insert_collection_stmt
 
-    def test_insert_uri_object_creates_4_entity_rows(self, entity_kg):
+    async def test_insert_uri_object_creates_4_entity_rows(self, entity_kg):
         """Test that inserting a quad with URI object creates 4 entity rows"""
         kg, mock_session = entity_kg
-
-        # Reset mocks to track only insert-related calls
         mock_session.reset_mock()
+        mock_session.execute_async.side_effect = (
+            lambda *a, **k: FakeResponseFuture([])
+        )
 
-        kg.insert(
+        await kg.insert(
             collection='test_collection',
             s='http://example.org/Alice',
             p='http://example.org/knows',
@@ -98,16 +143,17 @@ class TestEntityCentricKnowledgeGraph:
             otype='u'
         )
 
-        # Verify batch was executed
-        mock_session.execute.assert_called()
+        mock_session.execute_async.assert_called()
 
-    def test_insert_literal_object_creates_4_rows(self, entity_kg):
+    async def test_insert_literal_object_creates_4_rows(self, entity_kg):
         """Test that inserting a quad with literal object creates S+P+O entity rows + collection"""
         kg, mock_session = entity_kg
-
         mock_session.reset_mock()
+        mock_session.execute_async.side_effect = (
+            lambda *a, **k: FakeResponseFuture([])
+        )
 
-        kg.insert(
+        await kg.insert(
             collection='test_collection',
             s='http://example.org/Alice',
             p='http://www.w3.org/2000/01/rdf-schema#label',
@@ -120,16 +166,17 @@ class TestEntityCentricKnowledgeGraph:
             lang='en'
         )
 
-        # Verify batch was executed
-        mock_session.execute.assert_called()
+        mock_session.execute_async.assert_called()
 
-    def test_insert_default_graph(self, entity_kg):
+    async def test_insert_default_graph(self, entity_kg):
         """Test that None graph is stored as empty string"""
         kg, mock_session = entity_kg
-
         mock_session.reset_mock()
+        mock_session.execute_async.side_effect = (
+            lambda *a, **k: FakeResponseFuture([])
+        )
 
-        kg.insert(
+        await kg.insert(
             collection='test_collection',
             s='http://example.org/Alice',
             p='http://example.org/knows',
@@ -140,16 +187,17 @@ class TestEntityCentricKnowledgeGraph:
             otype='u'
         )
 
-        mock_session.execute.assert_called()
+        mock_session.execute_async.assert_called()
 
-    def test_insert_requires_otype(self, entity_kg):
+    async def test_insert_requires_otype(self, entity_kg):
         """Test that otype is required (no auto-detection)"""
         kg, mock_session = entity_kg
-
         mock_session.reset_mock()
+        mock_session.execute_async.side_effect = (
+            lambda *a, **k: FakeResponseFuture([])
+        )
 
-        # otype is a required positional argument
-        kg.insert(
+        await kg.insert(
             collection='test_collection',
             s='http://example.org/Alice',
             p='http://example.org/knows',
@@ -159,12 +207,11 @@ class TestEntityCentricKnowledgeGraph:
             is_deleted=False,
             otype='u',
         )
-        mock_session.execute.assert_called()
+        mock_session.execute_async.assert_called()
 
         mock_session.reset_mock()
 
-        # Literal with explicit otype
-        kg.insert(
+        await kg.insert(
             collection='test_collection',
             s='http://example.org/Alice',
             p='http://example.org/name',
@@ -174,249 +221,284 @@ class TestEntityCentricKnowledgeGraph:
             is_deleted=False,
             otype='l',
         )
-        mock_session.execute.assert_called()
+        mock_session.execute_async.assert_called()
 
-    def test_get_s_returns_quads_for_subject(self, entity_kg):
+    async def test_get_s_returns_quads_for_subject(self, entity_kg):
         """Test get_s queries by subject"""
         kg, mock_session = entity_kg
 
-        # Mock the query result
-        mock_result = [
-            MagicMock(p='http://example.org/knows', o='http://example.org/Bob',
-                      g='', otype='u', dtype='', lang='', s='http://example.org/Alice',
-                      version=1, is_deleted=False)
+        mock_rows = [
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_s('test_collection', 'http://example.org/Alice')
+        results = await kg.get_s('test_collection', 'http://example.org/Alice')
 
-        # Verify query was executed
-        mock_session.execute.assert_called()
-
-        # Results should be QuadResult objects
         assert len(results) == 1
         assert results[0].s == 'http://example.org/Alice'
         assert results[0].p == 'http://example.org/knows'
         assert results[0].o == 'http://example.org/Bob'
 
-    def test_get_p_returns_quads_for_predicate(self, entity_kg):
+    async def test_get_p_returns_quads_for_predicate(self, entity_kg):
         """Test get_p queries by predicate"""
         kg, mock_session = entity_kg
 
-        mock_result = [
-            MagicMock(s='http://example.org/Alice', o='http://example.org/Bob',
-                      g='', otype='u', dtype='', lang='', p='http://example.org/knows',
-                      version=1, is_deleted=False)
+        mock_rows = [
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_p('test_collection', 'http://example.org/knows')
+        results = await kg.get_p('test_collection', 'http://example.org/knows')
 
-        mock_session.execute.assert_called()
         assert len(results) == 1
 
-    def test_get_o_returns_quads_for_object(self, entity_kg):
+    async def test_get_o_returns_quads_for_object(self, entity_kg):
         """Test get_o queries by object"""
         kg, mock_session = entity_kg
 
-        mock_result = [
-            MagicMock(s='http://example.org/Alice', p='http://example.org/knows',
-                      g='', otype='u', dtype='', lang='', o='http://example.org/Bob',
-                      version=1, is_deleted=False)
+        mock_rows = [
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_o('test_collection', 'http://example.org/Bob')
+        results = await kg.get_o('test_collection', 'http://example.org/Bob')
 
-        mock_session.execute.assert_called()
         assert len(results) == 1
 
-    def test_get_sp_returns_quads_for_subject_predicate(self, entity_kg):
+    async def test_get_sp_returns_quads_for_subject_predicate(self, entity_kg):
         """Test get_sp queries by subject and predicate"""
         kg, mock_session = entity_kg
 
-        mock_result = [
-            MagicMock(o='http://example.org/Bob', g='', otype='u', dtype='', lang='',
-                      s='http://example.org/Alice', version=1, is_deleted=False)
+        mock_rows = [
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_sp('test_collection', 'http://example.org/Alice',
-                           'http://example.org/knows')
+        results = await kg.get_sp('test_collection', 'http://example.org/Alice',
+                                  'http://example.org/knows')
 
-        mock_session.execute.assert_called()
         assert len(results) == 1
 
-    def test_get_po_returns_quads_for_predicate_object(self, entity_kg):
+    async def test_get_po_returns_quads_for_predicate_object(self, entity_kg):
         """Test get_po queries by predicate and object"""
         kg, mock_session = entity_kg
 
-        mock_result = [
-            MagicMock(s='http://example.org/Alice', g='', otype='u', dtype='', lang='',
-                      o='http://example.org/Bob', version=1, is_deleted=False)
+        mock_rows = [
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_po('test_collection', 'http://example.org/knows',
-                           'http://example.org/Bob')
+        results = await kg.get_po('test_collection', 'http://example.org/knows',
+                                  'http://example.org/Bob')
 
-        mock_session.execute.assert_called()
         assert len(results) == 1
 
-    def test_get_os_returns_quads_for_object_subject(self, entity_kg):
+    async def test_get_os_returns_quads_for_object_subject(self, entity_kg):
         """Test get_os queries by object and subject"""
         kg, mock_session = entity_kg
 
-        mock_result = [
-            MagicMock(p='http://example.org/knows', g='', otype='u', dtype='', lang='',
-                      s='http://example.org/Alice', o='http://example.org/Bob',
-                      version=1, is_deleted=False)
+        mock_rows = [
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_os('test_collection', 'http://example.org/Bob',
-                           'http://example.org/Alice')
+        results = await kg.get_os('test_collection', 'http://example.org/Bob',
+                                  'http://example.org/Alice')
 
-        mock_session.execute.assert_called()
         assert len(results) == 1
 
-    def test_get_spo_returns_quads_for_subject_predicate_object(self, entity_kg):
+    async def test_get_spo_returns_quads_for_subject_predicate_object(self, entity_kg):
         """Test get_spo queries by subject, predicate, and object"""
         kg, mock_session = entity_kg
 
-        mock_result = [
-            MagicMock(g='', otype='u', dtype='', lang='',
-                      o='http://example.org/Bob', s='http://example.org/Alice',
-                      version=1, is_deleted=False)
+        mock_rows = [
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_spo('test_collection', 'http://example.org/Alice',
-                            'http://example.org/knows', 'http://example.org/Bob')
+        results = await kg.get_spo('test_collection', 'http://example.org/Alice',
+                                   'http://example.org/knows', 'http://example.org/Bob')
 
-        mock_session.execute.assert_called()
         assert len(results) == 1
 
-    def test_get_g_returns_quads_for_graph(self, entity_kg):
+    async def test_get_g_returns_quads_for_graph(self, entity_kg):
         """Test get_g queries by graph"""
         kg, mock_session = entity_kg
 
-        mock_result = [
-            MagicMock(s='http://example.org/Alice', p='http://example.org/knows',
-                      o='http://example.org/Bob', otype='u', dtype='', lang='')
+        mock_rows = [
+            _make_manifest_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+                g='http://example.org/graph1',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_g('test_collection', 'http://example.org/graph1')
+        results = await kg.get_g('test_collection', 'http://example.org/graph1')
 
-        mock_session.execute.assert_called()
+        assert len(results) == 1
 
-    def test_get_all_returns_all_quads_in_collection(self, entity_kg):
+    async def test_get_all_returns_all_quads_in_collection(self, entity_kg):
         """Test get_all returns all quads"""
         kg, mock_session = entity_kg
 
-        # get_all now scans the versioned manifest and resolves version history
-        # in-process, so mock rows need version / is_deleted set.
-        mock_result = [
-            MagicMock(g='', s='http://example.org/Alice', p='http://example.org/knows',
-                      o='http://example.org/Bob', otype='u', dtype='', lang='',
-                      version=1, is_deleted=False)
+        mock_rows = [
+            _make_manifest_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_all('test_collection')
+        results = await kg.get_all('test_collection')
 
-        mock_session.execute.assert_called()
         assert len(results) == 1
         assert results[0].s == 'http://example.org/Alice'
 
-    def test_graph_none_returns_all_graphs(self, entity_kg):
+    async def test_graph_none_returns_all_graphs(self, entity_kg):
         """Test that g=None returns quads from all graphs"""
         kg, mock_session = entity_kg
 
-        mock_result = [
-            MagicMock(p='http://example.org/knows', g='http://example.org/graph1',
-                      otype='u', dtype='', lang='', s='http://example.org/Alice',
-                      o='http://example.org/Bob', version=1, is_deleted=False),
-            MagicMock(p='http://example.org/knows', g='http://example.org/graph2',
-                      otype='u', dtype='', lang='', s='http://example.org/Alice',
-                      o='http://example.org/Charlie', version=1, is_deleted=False)
+        mock_rows = [
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+                g='http://example.org/graph1',
+            ),
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Charlie',
+                g='http://example.org/graph2',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_s('test_collection', 'http://example.org/Alice', g=None)
+        results = await kg.get_s('test_collection', 'http://example.org/Alice', g=None)
 
-        # Should return quads from both graphs
         assert len(results) == 2
 
-    def test_specific_graph_filters_results(self, entity_kg):
+    async def test_specific_graph_filters_results(self, entity_kg):
         """Test that specifying a graph filters results"""
         kg, mock_session = entity_kg
 
-        mock_result = [
-            MagicMock(p='http://example.org/knows', g='http://example.org/graph1',
-                      otype='u', dtype='', lang='', s='http://example.org/Alice',
-                      o='http://example.org/Bob', version=1, is_deleted=False),
-            MagicMock(p='http://example.org/knows', g='http://example.org/graph2',
-                      otype='u', dtype='', lang='', s='http://example.org/Alice',
-                      o='http://example.org/Charlie', version=1, is_deleted=False)
+        mock_rows = [
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob',
+                g='http://example.org/graph1',
+            ),
+            _make_entity_row(
+                s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Charlie',
+                g='http://example.org/graph2',
+            ),
         ]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute.return_value = FakePagedResultSet([mock_rows])
 
-        results = kg.get_s('test_collection', 'http://example.org/Alice',
-                          g='http://example.org/graph1')
+        results = await kg.get_s('test_collection', 'http://example.org/Alice',
+                                 g='http://example.org/graph1')
 
-        # Should only return quads from graph1
         assert len(results) == 1
         assert results[0].g == 'http://example.org/graph1'
 
-    def test_collection_exists_returns_true_when_exists(self, entity_kg):
+    async def test_collection_exists_returns_true_when_exists(self, entity_kg):
         """Test collection_exists returns True for existing collection"""
         kg, mock_session = entity_kg
 
-        mock_result = [MagicMock(collection='test_collection')]
-        mock_session.execute.return_value = mock_result
+        mock_session.execute_async.side_effect = (
+            lambda *a, **k: FakeResponseFuture(
+                [MagicMock(collection='test_collection')]
+            )
+        )
 
-        exists = kg.collection_exists('test_collection')
+        exists = await kg.collection_exists('test_collection')
 
         assert exists is True
 
-    def test_collection_exists_returns_false_when_not_exists(self, entity_kg):
+    async def test_collection_exists_returns_false_when_not_exists(self, entity_kg):
         """Test collection_exists returns False for non-existing collection"""
         kg, mock_session = entity_kg
 
-        mock_session.execute.return_value = []
+        mock_session.execute_async.side_effect = (
+            lambda *a, **k: FakeResponseFuture([])
+        )
 
-        exists = kg.collection_exists('nonexistent_collection')
+        exists = await kg.collection_exists('nonexistent_collection')
 
         assert exists is False
 
-    def test_create_collection_inserts_metadata(self, entity_kg):
+    async def test_create_collection_inserts_metadata(self, entity_kg):
         """Test create_collection inserts metadata row"""
         kg, mock_session = entity_kg
-
         mock_session.reset_mock()
-        kg.create_collection('test_collection')
+        mock_session.execute_async.side_effect = (
+            lambda *a, **k: FakeResponseFuture([])
+        )
 
-        # Verify INSERT was executed for collection_metadata
-        mock_session.execute.assert_called()
+        await kg.create_collection('test_collection')
 
-    def test_delete_collection_removes_all_data(self, entity_kg):
+        mock_session.execute_async.assert_called()
+
+    async def test_delete_collection_removes_all_data(self, entity_kg):
         """Test delete_collection removes entity partitions and collection rows"""
         kg, mock_session = entity_kg
 
-        # Mock reading quads from collection
         mock_quads = [
-            MagicMock(g='', s='http://example.org/Alice', p='http://example.org/knows',
-                      o='http://example.org/Bob', otype='u')
+            SimpleNamespace(
+                g='', s='http://example.org/Alice',
+                p='http://example.org/knows',
+                o='http://example.org/Bob', otype='u',
+                dtype='', lang='',
+            ),
         ]
-        mock_session.execute.return_value = mock_quads
+        mock_session.execute.return_value = FakePagedResultSet([mock_quads])
+        mock_session.execute_async.side_effect = (
+            lambda *a, **k: FakeResponseFuture([])
+        )
 
         mock_session.reset_mock()
-        kg.delete_collection('test_collection')
+        mock_session.execute.return_value = FakePagedResultSet([mock_quads])
+        mock_session.execute_async.side_effect = (
+            lambda *a, **k: FakeResponseFuture([])
+        )
 
-        # Verify delete operations were executed
-        assert mock_session.execute.called
+        await kg.delete_collection('test_collection')
+
+        assert mock_session.execute_async.called
 
     def test_close_shuts_down_connections(self, entity_kg):
         """Test close shuts down session and cluster"""
@@ -598,7 +680,6 @@ class TestServiceHelperFunctions:
         from trustgraph.schema import TRIPLE, IRI
         import json
 
-        # Valid JSON triple data
         triple_json = json.dumps({
             "s": {"type": "i", "iri": "http://example.org/Alice"},
             "p": {"type": "i", "iri": "http://example.org/knows"},

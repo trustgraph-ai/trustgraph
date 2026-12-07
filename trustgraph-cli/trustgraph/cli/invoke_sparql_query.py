@@ -35,8 +35,8 @@ def _term_str(val):
         return f"<{val.get('i', '')}>"
     elif t == "l":
         v = val.get("v", "")
-        dt = val.get("d", "")
-        lang = val.get("l", "")
+        dt = val.get("dt", "")
+        lang = val.get("ln", "")
         if lang:
             return f'"{v}"@{lang}'
         elif dt:

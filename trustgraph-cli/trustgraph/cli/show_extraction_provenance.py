@@ -72,7 +72,7 @@ def query_triples(socket, flow_id, collection, s=None, p=None, o=None, g=None, l
     try:
         for response in socket._send_request_sync("triples", flow_id, request, streaming_raw=True):
             if isinstance(response, dict):
-                triple_list = response.get("response", response.get("triples", []))
+                triple_list = response.get("triples", [])
             else:
                 triple_list = response
 

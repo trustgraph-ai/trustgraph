@@ -13,6 +13,7 @@ from .user_context import UserContext
 class ExecutionPlanStep:
     step_id: str = ""
     capability: str = ""
+    action: str = ""
     depends_on: list[str] = field(default_factory=list)
     params: dict = field(default_factory=dict)
 

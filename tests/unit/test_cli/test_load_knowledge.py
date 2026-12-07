@@ -19,14 +19,15 @@ def sample_turtle_content():
     """Sample Turtle RDF content for testing."""
     return """
 @prefix ex: <http://example.org/> .
-@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix schema: <http://schema.org/> .
 
-ex:john foaf:name "John Smith" ;
-        foaf:age "30" ;
-        foaf:knows ex:mary .
+ex:john rdfs:label "John Smith" ;
+        schema:description "A test person" ;
+        ex:knows ex:mary .
 
-ex:mary foaf:name "Mary Johnson" ;
-        foaf:email "mary@example.com" .
+ex:mary rdfs:label "Mary Johnson" ;
+        rdfs:comment "Another test person" .
 """
 
 
@@ -97,10 +98,10 @@ class TestKnowledgeLoader:
             assert isinstance(triple.o, str)
 
     def test_load_entity_contexts_from_file_yields_literals_only(self, temp_turtle_file, knowledge_loader):
-        """Test that entity contexts are created only for literals."""
+        """Test that entity contexts are created only for whitelisted literal predicates."""
         contexts = list(knowledge_loader.load_entity_contexts_from_file(temp_turtle_file))
 
-        # Should have contexts for literal objects (foaf:name, foaf:age, foaf:email)
+        # Should have contexts for whitelisted predicates (rdfs:label, schema:description, rdfs:comment)
         assert len(contexts) > 0
 
         # Verify format: (entity, context, rdf_types) tuples
@@ -145,15 +146,16 @@ ex:mary ex:knows ex:bob .
         turtle_content = """
 @prefix ex: <http://example.org/> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 
 ex:john rdf:type ex:Person ;
         rdf:type ex:Employee ;
-        ex:name "John Smith" .
+        rdfs:label "John Smith" .
 
 ex:acme rdf:type ex:Company ;
-        ex:name "Acme Corp" .
+        rdfs:label "Acme Corp" .
 
-ex:thing ex:label "No type here" .
+ex:thing rdfs:label "No type here" .
 """
 
         with tempfile.NamedTemporaryFile(mode='w', suffix='.ttl', delete=False) as f:
@@ -269,6 +271,7 @@ class TestCLIArgumentParsing:
             workspace='my-user',
             graph='',
             format='turtle',
+            context_predicates=None,
         )
 
         # Verify run was called
@@ -392,14 +395,16 @@ class TestDataValidation:
         Path(f.name).unlink(missing_ok=True)
 
     def test_turtle_with_mixed_literals_and_uris(self, knowledge_loader):
-        """Test handling of Turtle with mixed literal and URI objects."""
+        """Test that only whitelisted predicates produce entity contexts."""
         turtle_content = """
 @prefix ex: <http://example.org/> .
-ex:john ex:name "John Smith" ;
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix schema: <http://schema.org/> .
+ex:john rdfs:label "John Smith" ;
         ex:age "25" ;
         ex:knows ex:mary ;
-        ex:city "New York" .
-ex:mary ex:name "Mary Johnson" .
+        schema:description "A person" .
+ex:mary rdfs:label "Mary Johnson" .
 """
 
         with tempfile.NamedTemporaryFile(mode='w', suffix='.ttl', delete=False) as f:
@@ -408,16 +413,16 @@ ex:mary ex:name "Mary Johnson" .
 
             contexts = list(knowledge_loader.load_entity_contexts_from_file(f.name))
 
-            # Should have 4 entity contexts (for the 4 literals: "John Smith", "25", "New York", "Mary Johnson")
-            # URI ex:mary should be skipped
-            assert len(contexts) == 4
+            # Should have 3 entity contexts (rdfs:label x2, schema:description x1)
+            # ex:age "25" is excluded (not a whitelisted predicate)
+            # URI ex:mary object is excluded (not a literal)
+            assert len(contexts) == 3
 
-            # Verify all contexts are for literals (subjects should be URIs)
             context_values = [context for entity, context, rdf_types in contexts]
 
             assert "John Smith" in context_values
-            assert "25" in context_values
-            assert "New York" in context_values
+            assert "A person" in context_values
             assert "Mary Johnson" in context_values
+            assert "25" not in context_values
 
         Path(f.name).unlink(missing_ok=True)
