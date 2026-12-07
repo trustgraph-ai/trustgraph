@@ -472,6 +472,64 @@ class AsyncSocketFlowInstance:
             if hasattr(chunk, 'content'):
                 yield chunk.content
 
+    async def multihop_rag(
+        self,
+        query: str,
+        collection: str = "default",
+        doc_limit: int = 0,
+        fetch_limit: int = 0,
+        max_hops: int = 0,
+        total_doc_limit: int = 0,
+        streaming: bool = False,
+    ):
+        """Execute a MultiHop RAG query with optional streaming (single-hop in Part 1)."""
+        from .flow import build_multihop_rag_request
+
+        request = build_multihop_rag_request(
+            query=query,
+            collection=collection,
+            doc_limit=doc_limit,
+            fetch_limit=fetch_limit,
+            max_hops=max_hops,
+            total_doc_limit=total_doc_limit,
+            streaming=streaming,
+        )
+
+        if streaming:
+            return self._multihop_rag_streaming(request)
+
+        text_parts = []
+        async for resp in self.client._send_request_streaming_raw(
+            "multihop-rag", self.flow_id, request,
+        ):
+            if "error" in resp:
+                raise_from_error_dict(resp["error"])
+            msg_type = resp.get("message_type")
+            if msg_type == "explain":
+                continue
+            if msg_type != "end" and resp.get("response") is not None:
+                text_parts.append(resp["response"])
+            if resp.get("end_of_session"):
+                break
+        return "".join(text_parts)
+
+    async def _multihop_rag_streaming(self, request):
+        """Helper for streaming MultiHop RAG with strict error propagation."""
+        async for resp in self.client._send_request_streaming_raw(
+            "multihop-rag", self.flow_id, request,
+        ):
+            if "error" in resp:
+                raise_from_error_dict(resp["error"])
+            if resp.get("message_type") in ("explain", "end"):
+                if resp.get("end_of_session"):
+                    break
+                continue
+            text = resp.get("response")
+            if text is not None:
+                yield text
+            if resp.get("end_of_session"):
+                break
+
     async def prompt(self, id: str, variables: Dict[str, str], streaming: bool = False, **kwargs):
         """Execute prompt with optional streaming"""
         request = {

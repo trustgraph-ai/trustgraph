@@ -52,6 +52,7 @@ class MessageDispatcher:
             "config": "config",
             "librarian": "librarian",
             "document-rag": "document-rag",
+            "multihop-rag": "multihop-rag",
         }
 
     async def handle_message(

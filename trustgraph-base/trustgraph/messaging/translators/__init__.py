@@ -5,6 +5,7 @@ from .agent import AgentRequestTranslator, AgentResponseTranslator
 from .embeddings import EmbeddingsRequestTranslator, EmbeddingsResponseTranslator
 from .text_completion import TextCompletionRequestTranslator, TextCompletionResponseTranslator
 from .retrieval import DocumentRagRequestTranslator, DocumentRagResponseTranslator
+from .retrieval import MultiHopRagRequestTranslator, MultiHopRagResponseTranslator
 from .retrieval import GraphRagRequestTranslator, GraphRagResponseTranslator
 from .retrieval import GraphDiffRagRequestTranslator, GraphDiffRagResponseTranslator
 from .triples import TriplesQueryRequestTranslator, TriplesQueryResponseTranslator
