@@ -10,8 +10,8 @@ description = "HuggingFace embeddings support for TrustGraph."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "trustgraph-base>=3.1.0a0,<3.2",
-    "trustgraph-flow>=3.1.0a0,<3.2",
+    "trustgraph-base>=3.2.0a0,<3.3",
+    "trustgraph-flow>=3.2.0a0,<3.3",
     "torch",
     "urllib3",
     "transformers",

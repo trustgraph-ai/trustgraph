@@ -10,12 +10,12 @@ description = "TrustGraph provides a means to run a pipeline of flexible AI proc
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "trustgraph-base>=3.1.0a0,<3.2",
-    "trustgraph-bedrock>=3.1.0a0,<3.2",
-    "trustgraph-cli>=3.1.0a0,<3.2",
-    "trustgraph-embeddings-hf>=3.1.0a0,<3.2",
-    "trustgraph-flow>=3.1.0a0,<3.2",
-    "trustgraph-vertexai>=3.1.0a0,<3.2",
+    "trustgraph-base>=3.2.0a0,<3.3",
+    "trustgraph-bedrock>=3.2.0a0,<3.3",
+    "trustgraph-cli>=3.2.0a0,<3.3",
+    "trustgraph-embeddings-hf>=3.2.0a0,<3.3",
+    "trustgraph-flow>=3.2.0a0,<3.3",
+    "trustgraph-vertexai>=3.2.0a0,<3.3",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
