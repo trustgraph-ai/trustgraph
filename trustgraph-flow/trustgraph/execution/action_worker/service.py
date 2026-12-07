@@ -258,6 +258,8 @@ class Processor(ActionService):
                 self.handlers[capability] = RemoteActionHandler(
                     client=client,
                     capability=capability,
+                    inputs=desc.get("inputs", {}),
+                    outputs=desc.get("outputs", {}),
                 )
 
                 logger.info(
@@ -277,6 +279,61 @@ class Processor(ActionService):
             f"for workspace {workspace}"
         )
 
+    def _describe_handler(self, name, handler):
+        return {
+            "action": name,
+            "inputs": dict(handler.inputs),
+            "outputs": dict(handler.outputs),
+        }
+
+    async def _handle_meta_operation(self, request, flow, msg_id):
+
+        operation = request.operation
+
+        if operation == "list":
+            result = {
+                "actions": sorted(self.handlers.keys()),
+            }
+
+        elif operation == "describe":
+            params = (
+                json.loads(request.params) if request.params else {}
+            )
+            action_name = params.get("action", "")
+
+            if action_name:
+                handler = self.handlers.get(action_name)
+                if handler is None:
+                    raise HandlerError(
+                        f"Unknown action: {action_name}"
+                    )
+                result = self._describe_handler(action_name, handler)
+            else:
+                result = {
+                    "actions": [
+                        self._describe_handler(name, handler)
+                        for name, handler in sorted(
+                            self.handlers.items()
+                        )
+                    ],
+                }
+
+        else:
+            raise HandlerError(
+                f"Unknown operation: {operation}"
+            )
+
+        response = ActionResponse(
+            run_id=request.run_id,
+            step_id=request.step_id,
+            artifacts=json.dumps(result),
+            is_final=True,
+        )
+
+        await flow("response").send(
+            response, properties={"id": msg_id},
+        )
+
     async def on_message(self, msg, consumer, flow):
 
         msg_id = None
@@ -285,6 +342,13 @@ class Processor(ActionService):
 
             request = msg.value()
             msg_id = msg.properties().get("id", "unknown")
+
+            if request.operation and request.operation != "invoke":
+                await self._handle_meta_operation(
+                    request, flow, msg_id,
+                )
+                return
+
             key = (request.run_id, request.step_id)
 
             if key not in self._invocations:
