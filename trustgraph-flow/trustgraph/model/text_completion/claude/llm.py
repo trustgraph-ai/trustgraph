@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 default_ident = "text-completion"
 
-default_model = 'claude-3-5-sonnet-20240620'
+default_model = 'claude-sonnet-4-6'
 default_temperature = 0.0
 default_max_output = 8192
 default_api_key = os.getenv("CLAUDE_KEY")
@@ -222,8 +222,8 @@ class Processor(LlmService):
 
         parser.add_argument(
             '-m', '--model',
-            default="claude-3-5-sonnet-20240620",
-            help=f'LLM model (default: claude-3-5-sonnet-20240620)'
+            default=default_model,
+            help=f'LLM model (default: {default_model})'
         )
 
         parser.add_argument(
