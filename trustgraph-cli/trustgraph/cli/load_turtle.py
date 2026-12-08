@@ -10,6 +10,7 @@ from typing import Iterator
 
 from trustgraph.api import Api, Triple
 from trustgraph.api.types import Uri, Literal
+from trustgraph.cli.turtle_stream import iter_turtle_triples
 from trustgraph.log_level import LogLevel
 
 default_url = os.getenv("TRUSTGRAPH_URL", 'http://localhost:8888/')
@@ -37,12 +38,14 @@ class Loader:
         self.token = token
 
     def load_triples_from_file(self, file) -> Iterator[Triple]:
-        """Generator that yields Triple objects from a Turtle file"""
+        """Generator that yields Triple objects from a Turtle file.
 
-        g = rdflib.Graph()
-        g.parse(file, format="turtle")
+        The file is parsed in pieces (see turtle_stream), so memory does
+        not grow with the file size and the first triples are sent while
+        the rest of the file is still being read.
+        """
 
-        for e in g:
+        for e in iter_turtle_triples(file):
             s_value = Uri(str(e[0]))
             p_value = Uri(str(e[1]))
 
