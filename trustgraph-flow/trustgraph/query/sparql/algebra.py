@@ -801,7 +801,11 @@ def _compute_aggregate(agg, group):
         return None
 
     if agg_name == "Aggregate_GroupConcat":
-        separator = agg.separator if hasattr(agg, "separator") else " "
+        # CompValue answers attribute access for keys it does not have
+        # (with None), so hasattr() cannot tell whether SEPARATOR was
+        # given. SPARQL's default is a single space; SEPARATOR="" stays
+        # empty.
+        separator = agg["separator"] if "separator" in agg else " "
         vals = []
         for sol in group:
             val = evaluate_expression(expr, sol) if expr else None

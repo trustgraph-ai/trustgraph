@@ -869,3 +869,37 @@ class TestAggregates:
             "WHERE { ?s <http://ex/age> ?a } GROUP BY ?s"
         )
         assert await self.run(query, []) == []
+
+
+class TestGroupConcat:
+    """GROUP_CONCAT over real parsed SPARQL, as the query service runs it."""
+
+    NAMES = [
+        make_triple(iri("http://ex/p1"), iri("http://ex/name"), lit("a")),
+        make_triple(iri("http://ex/p1"), iri("http://ex/name"), lit("b")),
+    ]
+
+    async def concat(self, aggregate):
+        query = (
+            f"SELECT ?s ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/name> ?v } GROUP BY ?s"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            make_tc(query_return=self.NAMES),
+            collection="default",
+        )
+        assert len(solutions) == 1
+        return solutions[0]["n"].value
+
+    @pytest.mark.asyncio
+    async def test_default_separator_is_a_space(self):
+        assert await self.concat("GROUP_CONCAT(?v)") == "a b"
+
+    @pytest.mark.asyncio
+    async def test_explicit_separator(self):
+        assert await self.concat('GROUP_CONCAT(?v; SEPARATOR=", ")') == "a, b"
+
+    @pytest.mark.asyncio
+    async def test_empty_separator(self):
+        assert await self.concat('GROUP_CONCAT(?v; SEPARATOR="")') == "ab"
