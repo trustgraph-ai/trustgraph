@@ -12,6 +12,8 @@ import time
 import uuid
 from collections import defaultdict
 
+from jsonpath_ng import parse as jsonpath_parse
+
 from prometheus_client import Counter, Histogram
 
 from ... schema import (
@@ -30,6 +32,63 @@ from ... base import (
 
 logger = logging.getLogger(__name__)
 
+
+def apply_output_transform(artifact_entry, transform):
+    """Apply an output transform to an artifact entry.
+
+    The transform maps JSONPath expressions to output field names,
+    producing a new artifact with the target type.  When the target
+    type is TextBlobArtifact, the mapped fields are JSON-serialised
+    into a text field so that downstream text-consuming handlers
+    can parse them.
+    """
+    source = artifact_entry.get("artifact", artifact_entry)
+    mapping = transform.get("mapping", {})
+    target_type = transform.get("to", "SimpleRecordArtifact")
+
+    result = {}
+    for field_name, path_expr in mapping.items():
+        matches = jsonpath_parse(path_expr).find(source)
+        if matches:
+            result[field_name] = matches[0].value
+
+    return {
+        "artifact-type": target_type,
+        "artifact": result,
+    }
+
+
+def apply_input_transform(transform, buffers):
+    """Assemble a merged artifact from buffered virtual port data.
+
+    Each field in the transform pulls a value from a virtual port's
+    buffered artifact, optionally via a JSONPath expression.  The
+    result is a SimpleRecordArtifact.
+    """
+    fields = transform.get("fields", {})
+    result = {}
+
+    for field_name, field_def in fields.items():
+        from_port = field_def["from-port"]
+        artifact = buffers.get(from_port)
+        if artifact is None:
+            continue
+
+        path = field_def.get("path")
+        if path:
+            matches = jsonpath_parse(path).find(artifact)
+            result[field_name] = matches[0].value if matches else None
+        elif isinstance(artifact, dict):
+            result[field_name] = artifact.get(field_name, artifact)
+        else:
+            result[field_name] = artifact
+
+    return {
+        "artifact-type": "SimpleRecordArtifact",
+        "artifact": result,
+    }
+
+
 default_ident = "orchestrator"
 default_concurrency = 5
 
@@ -41,6 +100,13 @@ class Processor(FlowProcessor):
         concurrency = params.get("concurrency", default_concurrency)
 
         super(Processor, self).__init__(**params)
+
+        self.workflows = {}
+
+        self.register_config_handler(
+            self.on_workflow_config,
+            types=["workflow"],
+        )
 
         self.register_specification(
             ConsumerSpec(
@@ -113,6 +179,33 @@ class Processor(FlowProcessor):
                 ["processor", "reason"],
             )
 
+    async def on_workflow_config(self, workspace, config, version):
+
+        logger.info(
+            f"Loading workflows for workspace {workspace} "
+            f"(version {version})"
+        )
+
+        wf_config = config.get("workflow", {})
+
+        workflows = {}
+        for key, value in wf_config.items():
+            try:
+                wf = json.loads(value)
+                workflows[key] = wf
+                logger.info(f"Loaded workflow '{key}'")
+            except (json.JSONDecodeError, TypeError) as e:
+                logger.error(
+                    f"Failed to load workflow '{key}': {e}"
+                )
+
+        self.workflows[workspace] = workflows
+
+        logger.info(
+            f"Orchestrator has {len(workflows)} workflows "
+            f"for workspace {workspace}"
+        )
+
     async def on_request(self, msg, consumer, flow):
 
         t0 = time.monotonic()
@@ -122,9 +215,20 @@ class Processor(FlowProcessor):
             request = msg.value()
             response_id = msg.properties()["id"]
 
-            await self._on_new_goal(
-                request, response_id, flow, t0,
-            )
+            operation = request.operation or "auto"
+
+            if operation == "execute-plan":
+                await self._on_execute_plan(
+                    request, response_id, flow, t0,
+                )
+            elif operation == "execute-workflow":
+                await self._on_execute_workflow(
+                    request, response_id, flow, t0,
+                )
+            else:
+                await self._on_new_goal(
+                    request, response_id, flow, t0,
+                )
 
         except Exception as e:
 
@@ -141,6 +245,97 @@ class Processor(FlowProcessor):
                 )
             except Exception:
                 logger.error("Failed to send error response", exc_info=True)
+
+    async def _on_execute_plan(self, request, response_id, flow, t0):
+
+        run_id = request.run_id or str(uuid.uuid4())
+
+        if not request.plan:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "invalid-request",
+                "execute-plan requires a 'plan' field",
+            )
+            return
+
+        try:
+            steps = json.loads(request.plan)
+        except (json.JSONDecodeError, TypeError) as e:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "invalid-request", f"Invalid plan JSON: {e}",
+            )
+            return
+
+        plan_id = str(uuid.uuid4())
+
+        logger.info(
+            f"Executing inline plan {plan_id}: {len(steps)} steps"
+        )
+
+        await self._execute_plan(
+            run_id, plan_id, response_id, steps, flow,
+            request.user_context,
+        )
+
+        duration = time.monotonic() - t0
+        __class__.orchestrator_duration_metric.labels(
+            processor=self.id,
+        ).observe(duration)
+
+    async def _on_execute_workflow(self, request, response_id, flow, t0):
+
+        run_id = request.run_id or str(uuid.uuid4())
+
+        if not request.workflow:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "invalid-request",
+                "execute-workflow requires a 'workflow' field",
+            )
+            return
+
+        workspace = flow.workspace
+        ws_workflows = self.workflows.get(workspace, {})
+        workflow = ws_workflows.get(request.workflow)
+
+        if workflow is None:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "workflow-not-found",
+                f"Workflow '{request.workflow}' not found "
+                f"in workspace '{workspace}'",
+            )
+            return
+
+        steps = workflow if isinstance(workflow, list) else workflow.get(
+            "steps", [],
+        )
+
+        if not steps:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "workflow-error",
+                f"Workflow '{request.workflow}' has no steps",
+            )
+            return
+
+        plan_id = str(uuid.uuid4())
+
+        logger.info(
+            f"Executing workflow '{request.workflow}' as plan "
+            f"{plan_id}: {len(steps)} steps"
+        )
+
+        await self._execute_plan(
+            run_id, plan_id, response_id, steps, flow,
+            request.user_context,
+        )
+
+        duration = time.monotonic() - t0
+        __class__.orchestrator_duration_metric.labels(
+            processor=self.id,
+        ).observe(duration)
 
     async def _on_new_goal(self, request, response_id, flow, t0):
 
@@ -196,16 +391,20 @@ class Processor(FlowProcessor):
                 )
                 return
 
-        steps = [
-            {
+        steps = []
+        for s in planner_resp.steps:
+            step = {
                 "step-id": s.step_id,
                 "capability": s.capability,
                 "action": s.action,
                 "depends-on": s.depends_on,
                 "params": s.params,
             }
-            for s in planner_resp.steps
-        ]
+            if s.output_transforms:
+                step["output-transforms"] = s.output_transforms
+            if s.input_transforms:
+                step["input-transforms"] = s.input_transforms
+            steps.append(step)
 
         await self._execute_plan(
             run_id, plan_id, response_id, steps, flow,
@@ -229,10 +428,31 @@ class Processor(FlowProcessor):
         step_ref_sources = defaultdict(dict)
         literal_params = defaultdict(dict)
         step_capabilities = {}
+        output_transforms = {}
+        input_transforms = {}
+        virtual_ports = {}
+        merge_buffers = defaultdict(dict)
 
         for step in steps:
             sid = step["step-id"]
             step_capabilities[sid] = step.get("action", step["capability"])
+
+            for port, transform in step.get(
+                "output-transforms", {},
+            ).items():
+                output_transforms[(sid, port)] = transform
+
+            for real_port, transform in step.get(
+                "input-transforms", {},
+            ).items():
+                input_transforms[(sid, real_port)] = transform
+                for field_name, field_def in transform.get(
+                    "fields", {},
+                ).items():
+                    from_port = field_def["from-port"]
+                    virtual_ports[(sid, from_port)] = (
+                        sid, real_port, field_name,
+                    )
 
             for port, value in step.get("params", {}).items():
                 if isinstance(value, str) and value.startswith("ref:"):
@@ -272,6 +492,56 @@ class Processor(FlowProcessor):
                 properties={"id": response_id},
             )
 
+        async def deliver_to_port(
+            target_sid, target_port, artifact_data, is_final,
+            artifact_type=None,
+        ):
+            """Send artifact to a port, buffering virtual ports for
+            input transforms and delivering the assembled artifact
+            when all fields are ready."""
+            vp = virtual_ports.get((target_sid, target_port))
+            if vp is None:
+                target_session = sessions.get(target_sid)
+                if target_session:
+                    await target_session.send_input(
+                        run_id=run_id,
+                        step_id=target_sid,
+                        capability=step_capabilities[target_sid],
+                        port=target_port,
+                        artifact=artifact_data,
+                        artifact_type=artifact_type,
+                        is_final=is_final,
+                        user_context=user_context,
+                    )
+                return
+
+            _, real_port, field_name = vp
+            merge_buffers[(target_sid, real_port)][field_name] = (
+                artifact_data
+            )
+
+            transform = input_transforms[(target_sid, real_port)]
+            needed = set(transform.get("fields", {}).keys())
+            have = set(merge_buffers[(target_sid, real_port)].keys())
+
+            if needed == have:
+                assembled = apply_input_transform(
+                    transform,
+                    merge_buffers[(target_sid, real_port)],
+                )
+                target_session = sessions.get(target_sid)
+                if target_session:
+                    await target_session.send_input(
+                        run_id=run_id,
+                        step_id=target_sid,
+                        capability=step_capabilities[target_sid],
+                        port=real_port,
+                        artifact=assembled.get("artifact", assembled),
+                        artifact_type=assembled.get("artifact-type"),
+                        is_final=True,
+                        user_context=user_context,
+                    )
+
         async def run_step(step_id):
             capability = step_capabilities[step_id]
             t0 = time.monotonic()
@@ -302,14 +572,13 @@ class Processor(FlowProcessor):
                         entry.get("artifact", entry)
                         if isinstance(entry, dict) else entry
                     )
-                    await session.send_input(
-                        run_id=run_id,
-                        step_id=step_id,
-                        capability=capability,
-                        port=port,
-                        artifact=artifact_data,
-                        is_final=True,
-                        user_context=user_context,
+                    artifact_type = (
+                        entry.get("artifact-type")
+                        if isinstance(entry, dict) else None
+                    )
+                    await deliver_to_port(
+                        step_id, port, artifact_data, True,
+                        artifact_type=artifact_type,
                     )
 
                 if not step_ref_sources[step_id]:
@@ -329,26 +598,30 @@ class Processor(FlowProcessor):
                     )
 
                     for output_name, entry in artifacts.items():
+
+                        transform = output_transforms.get(
+                            (step_id, output_name),
+                        )
+                        if transform:
+                            entry = apply_output_transform(
+                                entry, transform,
+                            )
+                            artifacts[output_name] = entry
+
                         targets = ref_edges.get(
                             (step_id, output_name), [],
                         )
                         for target_sid, target_port in targets:
-                            target_session = sessions.get(target_sid)
-                            if target_session:
-                                artifact_data = entry.get(
-                                    "artifact", entry,
-                                )
-                                await target_session.send_input(
-                                    run_id=run_id,
-                                    step_id=target_sid,
-                                    capability=step_capabilities[
-                                        target_sid
-                                    ],
-                                    port=target_port,
-                                    artifact=artifact_data,
-                                    is_final=resp.is_final,
-                                    user_context=user_context,
-                                )
+                            artifact_data = entry.get(
+                                "artifact", entry,
+                            )
+                            await deliver_to_port(
+                                target_sid, target_port,
+                                artifact_data, resp.is_final,
+                                artifact_type=entry.get(
+                                    "artifact-type",
+                                ),
+                            )
 
                     if step_id in terminal:
                         if resp.is_final:

@@ -8,23 +8,23 @@ parent: "Tech Specs"
 
 ## Problem
 
-Execution DAG steps currently exchange complete artifacts as single
-Pulsar messages.  This breaks when payloads exceed Pulsar's message
-size limit — remote actions returning large GeoJSON, bulk tabular
-data, or paginated API results cause silent hangs because the
-oversized message is never delivered and the downstream consumer
-blocks on a Future that will never resolve.
+Before streaming, execution DAG steps exchanged complete artifacts as
+single Pulsar messages.  This broke when payloads exceeded Pulsar's
+message size limit — remote actions returning large GeoJSON, bulk
+tabular data, or paginated API results caused silent hangs because the
+oversized message was never delivered and the downstream consumer
+blocked on a Future that never resolved.
 
 The immediate symptom was observed with Environment Agency flood
 polygons: the remote action service produced a valid response, but it
 never reached the action worker.  The client-side websocket `max_size`
-(1 MB default) compounds the problem, but even after raising that
-limit the Pulsar message size remains the binding constraint.
+(1 MB default) compounded the problem, but even after raising that
+limit the Pulsar message size remained the binding constraint.
 
-Beyond size limits, the single-message model forces the full payload
+Beyond size limits, the single-message model forced the full payload
 to be assembled in memory at every step boundary.  A pipeline that
-fetches 50 k rows, redacts, joins, and synthesises holds the entire
-dataset at each stage.  Streaming removes that requirement.
+fetches 50 k rows, redacts, joins, and synthesises would hold the
+entire dataset at each stage.  Streaming removes that requirement.
 
 ## Design
 
@@ -65,9 +65,14 @@ class Invocation:
     run_id: str
     step_id: str
     user_context: UserContext
+    flow: Callable         # service client accessor
 
-    def input_complete(self, port=None):
-        """Check if a specific input port (or all) received is_final."""
+    def input_final(self, port):
+        """Check if a specific input port received is_final."""
+
+    @property
+    def inputs_complete(self):
+        """True when the framework has signalled all inputs delivered."""
 
     async def send(self, port, artifact, is_final=False):
         """Send a chunk on an output port."""
@@ -75,24 +80,28 @@ class Invocation:
     async def close(self, port=None):
         """Close an output port (or all).
         Shorthand for send with is_final=True and no artifact."""
+
+    @property
+    def all_outputs_closed(self):
+        """True when every output port has sent is_final."""
 ```
 
 **Lifecycle:**
 
 1. First message for a `(run_id, step_id)` pair → framework creates
-   the invocation, starts an idle timer, calls handler's `on_message`.
+   the invocation, starts an idle timer, calls handler's `on_input`.
 2. Subsequent messages → framework routes to the same invocation,
-   resets the idle timer, calls `on_message`.
+   resets the idle timer, calls `on_input`.
 3. Framework tracks per-input-port `is_final` state automatically
    when it receives a message with `is_final=true`.
-4. Handler sends output via `invocation.send()` at any time.
-5. When all output ports are closed → framework tears down the
+4. `inputs_complete` signal from orchestrator → framework calls
+   handler's `on_inputs_complete`.
+5. Handler sends output via `invocation.send()` at any time.
+6. When all output ports are closed → framework tears down the
    invocation (removes from registry, cancels timer, signals
    completion to orchestrator).
-6. If the idle timer fires (default 90 seconds) → framework calls
+7. If the idle timer fires (default 90 seconds) → framework calls
    `on_timeout`.  The handler can clean up or send an error.
-   Action workers are multi-threaded (configurable concurrency), so
-   a few blocked invocations timing out won't freeze the system.
 
 ### Handler interface
 
@@ -114,12 +123,21 @@ class ActionHandler:
     inputs = {}    # port declarations: {name: {"artifact-type": ...}}
     outputs = {}   # port declarations: {name: {"artifact-type": ...}}
 
-    async def on_message(self, invocation, port, artifact, is_final):
+    async def on_input(self, invocation, port, artifact, is_final):
         """A chunk arrived on an input port.
 
         Called once per incoming message.  The handler decides what
         to do: buffer the artifact, process it immediately, send
         output, or wait for more input.
+        """
+        pass
+
+    async def on_inputs_complete(self, invocation):
+        """All inputs have been delivered.
+
+        Called when the orchestrator signals that all input ports
+        have received their data.  For buffering handlers, this
+        triggers processing.
         """
         raise NotImplementedError
 
@@ -136,7 +154,7 @@ when all input ports have received `is_final`.
 
 ```python
 class BufferingActionHandler(ActionHandler):
-    """Collects all input until every port is final,
+    """Collects all input until inputs_complete is signalled,
     then calls process()."""
 
     async def process(self, invocation, inputs):
@@ -152,10 +170,10 @@ class BufferingActionHandler(ActionHandler):
         raise NotImplementedError
 ```
 
-Most existing handlers (retrieval, synthesis, System 1) will subclass
-`BufferingActionHandler` with minimal changes.  Handlers that benefit
-from incremental processing (redaction, chunking, transforms) will
-subclass `ActionHandler` directly.
+Most handlers (retrieval, synthesis, System 1) subclass
+`BufferingActionHandler`.  Handlers that benefit from incremental
+processing (redaction, chunking, transforms) subclass
+`ActionHandler` directly.
 
 ### Orchestrator as message router
 
@@ -346,9 +364,14 @@ Handlers that benefit from incremental processing subclass
 
 ### Planner
 
-- No changes to plan structure — DAG edges already carry source/
-  target step IDs
-- Add port binding when a downstream step declares named input ports
+- Plan steps carry `output-transforms` and `input-transforms` from
+  capability config — the planner attaches them, the orchestrator
+  applies them
+- `prepare_capabilities` advertises post-transform output types to
+  the LLM so type-compatible wiring works without the LLM knowing
+  about transforms
+- Fixed params are injected by the planner after LLM params, hiding
+  implementation details from the LLM prompt
 
 ## Design Decisions
 
@@ -357,20 +380,19 @@ Handlers that benefit from incremental processing subclass
    downstream services.  Passing `flow` to handlers would couple them
    to transport internals and indicate the port abstraction is leaking.
 
-2. **Idle timeout: 90 seconds.**  Action workers run with configurable
-   concurrency (default 10 threads), so a few blocked invocations
-   timing out won't starve the system.  Timeout is per-invocation
-   and resets on each incoming message.
+2. **Idle timeout: 90 seconds.**  Timeout is per-invocation and
+   resets on each incoming message.
 
 3. **`is_final` defaults to `False`.**  Streaming is the primary
    interface — every sender must explicitly mark the last chunk.
    There is no backward-compatible "single message" default; the
    execution pipeline has not shipped yet.
 
-## Open Questions
+## Resolved Questions
 
-1. **Orchestrator continuation with streaming.**  The current
-   orchestrator serialises step results into JSON on continuation
-   messages.  With streaming, intermediate chunks shouldn't be
-   serialised into continuations.  Needs design thought when the
-   orchestrator is converted to streaming (Phase 4).
+1. **Orchestrator continuation with streaming.**  The orchestrator
+   uses `asyncio.TaskGroup` to run all steps concurrently.  Ref
+   edges provide implicit ordering — a downstream step blocks on
+   `session.receive()` until its upstream source delivers data.
+   Step results stream through as they're produced; there is no
+   serialisation of intermediate state into continuation messages.

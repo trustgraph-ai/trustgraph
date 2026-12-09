@@ -25,6 +25,8 @@ def _normalize_artifact_type(artifact_type):
 def prepare_capabilities(capabilities):
     result = []
     for cap in capabilities.values():
+        output_transforms = cap.get("output-transforms", {})
+        fixed_params = cap.get("fixed-params", {})
         prepared = {
             "name": cap.get("name", ""),
             "type": cap.get("type", "tool"),
@@ -38,13 +40,17 @@ def prepare_capabilities(capabilities):
                     "optional": inp.get("optional", False),
                 }
                 for inp in cap.get("inputs", [])
+                if inp["port"] not in fixed_params
             ],
             "outputs": [
                 {
                     "port": out["port"],
-                    "artifact_type": _normalize_artifact_type(
-                        out["artifact_type"],
-                    ),
+                    "artifact_type": output_transforms[
+                        out["port"]
+                    ].get(
+                        "to", "SimpleRecordArtifact",
+                    ) if out["port"] in output_transforms else
+                    _normalize_artifact_type(out["artifact_type"]),
                 }
                 for out in cap.get("outputs", [])
             ],
@@ -164,7 +170,20 @@ class Processor(PlannerService):
                         "artifact": {"text": str(value)},
                     }
 
+            if cap:
+                for port, value in cap.get("fixed-params", {}).items():
+                    params[port] = self._wrap_literal(
+                        capability, cap, port, value,
+                    )
+
             action = cap.get("action", capability) if cap else capability
+
+            output_transforms = (
+                cap.get("output-transforms", {}) if cap else {}
+            )
+            input_transforms = (
+                cap.get("input-transforms", {}) if cap else {}
+            )
 
             step = ExecutionPlanStep(
                 step_id=str(item.get("step_id", "")),
@@ -174,6 +193,8 @@ class Processor(PlannerService):
                     str(d) for d in item.get("depends_on", [])
                 ],
                 params=params,
+                output_transforms=output_transforms,
+                input_transforms=input_transforms,
             )
             steps.append(step)
 
@@ -222,6 +243,13 @@ class Processor(PlannerService):
                 return None
             for out in cap.get("outputs", []):
                 if out["port"] == output_name:
+                    transform = step.output_transforms.get(
+                        output_name,
+                    )
+                    if transform:
+                        return transform.get(
+                            "to", "SimpleRecordArtifact",
+                        )
                     return out["artifact_type"]
             return None
         return None
