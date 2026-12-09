@@ -247,14 +247,25 @@ def _print_text_blob(artifact):
 
 
 def _print_subgraph(artifact):
+    graph = artifact.get("graph")
+
+    if graph is not None:
+        nodes = graph if isinstance(graph, list) else [graph]
+        print(f"Nodes ({len(nodes)}):")
+        for node in nodes[:20]:
+            node_id = node.get("@id", "?")
+            props = [
+                k for k in node
+                if k not in ("@id", "@type", "@graph")
+            ]
+            types = node.get("@type", [])
+            type_str = f" a {', '.join(types)}" if types else ""
+            print(f"  {node_id}{type_str}  [{len(props)} properties]")
+        if len(nodes) > 20:
+            print(f"  ... and {len(nodes) - 20} more")
+        return
+
     triples = artifact.get("triples", [])
-    summary = artifact.get("summary", "")
-
-    if summary:
-        print("Summary:")
-        print(summary)
-        print()
-
     print(f"Triples ({len(triples)}):")
     for t in triples[:20]:
         s = t.get("s", "?")

@@ -21,7 +21,6 @@ from . retrieval import (
 from . transform import (
     RerankHandler,
     TabularRedactHandler,
-    TabularJoinHandler,
 )
 
 from . synthesis import LlmSynthesisHandler
@@ -39,6 +38,9 @@ from . mcp_tool import McpToolHandler
 from . query_formulation import QueryFormulationHandler
 from . query_spec_join import QuerySpecJoinHandler
 from . query_spec_summarise import QuerySpecSummariseHandler
+from . text_completion import TextCompletionHandler
+from . prompt_handler import PromptHandler
+from . image_to_text import ImageToTextHandler
 
 
 BUILTIN_HANDLERS = {
@@ -51,7 +53,6 @@ BUILTIN_HANDLERS = {
     "entity-triples-query": EntityTriplesQueryHandler(),
     "rerank": RerankHandler(),
     "tabular-redact": TabularRedactHandler(),
-    "tabular-join": TabularJoinHandler(),
     "document-rag-query": DocumentRagQueryHandler(),
     "sparql-query": SparqlQueryHandler(),
     "cloze": ClozeHandler(),
@@ -66,4 +67,7 @@ BUILTIN_HANDLERS = {
     "query-formulation": QueryFormulationHandler(),
     "query-spec-join": QuerySpecJoinHandler(),
     "query-spec-summarise": QuerySpecSummariseHandler(),
+    "text-completion": TextCompletionHandler(),
+    "prompt": PromptHandler(),
+    "image-to-text": ImageToTextHandler(),
 }

@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+
+import sys
+from rdflib import Dataset
+
+ds = Dataset()
+ds.parse(data=sys.stdin.read(), format="trig")
+sys.stdout.write(ds.serialize(format="json-ld"))
+

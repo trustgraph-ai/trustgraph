@@ -2,6 +2,8 @@
 import json
 import logging
 
+from rdflib import Dataset, URIRef, Literal as RdfLiteral, BNode
+
 logger = logging.getLogger(__name__)
 
 
@@ -140,24 +142,58 @@ def schema_term_to_dict(term):
     return {"type": "unknown", "value": str(term)}
 
 
-def term_dict_to_str(d):
-    if not d or not isinstance(d, dict):
-        return str(d) if d else ""
-    t = d.get("type", "")
-    if t == "iri":
-        return d.get("iri", "")
-    elif t == "literal":
-        return d.get("value", "")
-    elif t == "blank":
-        return d.get("id", "")
-    elif t == "triple":
-        tri = d.get("triple", {})
-        return " ".join([
-            term_dict_to_str(tri.get("s")),
-            term_dict_to_str(tri.get("p")),
-            term_dict_to_str(tri.get("o")),
-        ])
-    return ""
+def _schema_term_to_rdflib(term):
+    if term is None:
+        return None
+    if term.type == 'i':
+        return URIRef(term.iri)
+    elif term.type == 'l':
+        kwargs = {}
+        if term.language:
+            kwargs["lang"] = term.language
+        elif term.datatype:
+            kwargs["datatype"] = URIRef(term.datatype)
+        return RdfLiteral(term.value, **kwargs)
+    elif term.type == 'b':
+        return BNode(term.id)
+    return RdfLiteral(str(term))
+
+
+def schema_triples_to_jsonld(triples):
+    ds = Dataset()
+    for t in triples:
+        s = _schema_term_to_rdflib(t.s)
+        p = _schema_term_to_rdflib(t.p)
+        o = _schema_term_to_rdflib(t.o)
+        if s is not None and p is not None and o is not None:
+            if t.g:
+                ds.add((s, p, o, URIRef(t.g)))
+            else:
+                ds.add((s, p, o))
+    return json.loads(ds.serialize(format="json-ld"))
+
+
+def _knowledge_term_to_rdflib(val):
+    if val is None:
+        return None
+    if hasattr(val, 'is_uri') and val.is_uri():
+        return URIRef(str(val))
+    return RdfLiteral(str(val))
+
+
+def knowledge_triples_to_jsonld(triples):
+    ds = Dataset()
+    for t in triples:
+        s = _knowledge_term_to_rdflib(t.s)
+        p = _knowledge_term_to_rdflib(t.p)
+        o = _knowledge_term_to_rdflib(t.o)
+        if s is not None and p is not None and o is not None:
+            if t.g:
+                ds.add((s, p, o, URIRef(t.g)))
+            else:
+                ds.add((s, p, o))
+    return json.loads(ds.serialize(format="json-ld"))
+
 
 
 def format_tabular(artifact):

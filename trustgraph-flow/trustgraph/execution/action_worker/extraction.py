@@ -1,7 +1,10 @@
 
 import logging
 
-from . common import BufferingActionHandler, HandlerError, schema_term_to_dict
+from . common import (
+    BufferingActionHandler, HandlerError, schema_term_to_dict,
+    schema_triples_to_jsonld,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,13 +64,6 @@ class ExtractionHandler(BufferingActionHandler):
                 f"Extraction failed: {e}"
             ) from e
 
-        def encode_triple(t):
-            return {
-                "s": schema_term_to_dict(t.s),
-                "p": schema_term_to_dict(t.p),
-                "o": schema_term_to_dict(t.o),
-            }
-
         def encode_entity_context(ec):
             d = {
                 "entity": schema_term_to_dict(ec.entity),
@@ -79,16 +75,13 @@ class ExtractionHandler(BufferingActionHandler):
 
         return {
             "extraction": {
-                "triples": [
-                    encode_triple(t) for t in result.triples
-                ],
+                "graph": schema_triples_to_jsonld(result.triples),
                 "entity_contexts": [
                     encode_entity_context(ec)
                     for ec in result.entity_contexts
                 ],
-                "provenance_triples": [
-                    encode_triple(t)
-                    for t in result.provenance_triples
-                ],
+                "provenance": schema_triples_to_jsonld(
+                    result.provenance_triples
+                ),
             }
         }

@@ -5,7 +5,7 @@ import uuid
 import logging
 
 from ..capabilities import PUBLIC, AUTHENTICATED
-from ..registry import ResourceLevel
+from ..registry import ResourceLevel, resolve_capability
 
 # Module logger
 logger = logging.getLogger(__name__)
@@ -169,10 +169,13 @@ class Mux:
             try:
                 await enforce_workspace(data, self.identity, self.auth)
 
-                # Authorisation: capability sentinels short-circuit
-                # the regime call; capability strings go through
-                # authorise().
-                if op.capability not in (PUBLIC, AUTHENTICATED):
+                # Authorisation: resolve dynamic capabilities, then
+                # short-circuit sentinels; capability strings go
+                # through authorise().
+                capability = resolve_capability(
+                    op, inner if isinstance(inner, dict) else {},
+                )
+                if capability not in (PUBLIC, AUTHENTICATED):
                     if data.get("flow"):
                         resource = {
                             "workspace": data.get("workspace", ""),
@@ -201,7 +204,7 @@ class Mux:
                         parameters = op.extract_parameters(ctx)
 
                     await self.auth.authorise(
-                        self.identity, op.capability, resource, parameters,
+                        self.identity, capability, resource, parameters,
                     )
             except _web.HTTPNotFound:
                 await self.ws.send_json({

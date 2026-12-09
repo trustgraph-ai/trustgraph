@@ -10,10 +10,12 @@ logger = logging.getLogger(__name__)
 
 class RemoteActionHandler(ActionHandler):
 
-    def __init__(self, client, capability):
+    def __init__(self, client, capability, inputs=None, outputs=None):
         self._client = client
         self._capability = capability
         self._sessions = {}
+        self.inputs = inputs or {}
+        self.outputs = outputs or {}
 
     async def on_input(self, invocation, port, artifact, is_final):
         key = (invocation.run_id, invocation.step_id)

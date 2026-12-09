@@ -19,6 +19,7 @@ class ActionRequest:
     is_final: bool = False
     port: str = ""
     inputs_complete: bool = False
+    operation: str = ""
 
 @dataclass
 class ActionResponse:

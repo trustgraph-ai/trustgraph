@@ -10,7 +10,7 @@ description = "TrustGraph provides a means to run a pipeline of flexible AI proc
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "trustgraph-base>=3.1.0a0,<3.2",
+    "trustgraph-base>=3.2.0a0,<3.3",
     "requests",
     "pulsar-client",
     "aiohttp",
@@ -124,6 +124,7 @@ tg-set-mcp-tool = "trustgraph.cli.set_mcp_tool:main"
 tg-set-prompt = "trustgraph.cli.set_prompt:main"
 tg-set-token-costs = "trustgraph.cli.set_token_costs:main"
 tg-set-tool = "trustgraph.cli.set_tool:main"
+tg-show-actions = "trustgraph.cli.show_actions:main"
 tg-show-config = "trustgraph.cli.show_config:main"
 tg-show-flow-blueprints = "trustgraph.cli.show_flow_blueprints:main"
 tg-show-flow-state = "trustgraph.cli.show_flow_state:main"

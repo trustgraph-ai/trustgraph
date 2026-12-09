@@ -626,8 +626,11 @@ async def _eval_group(node, tc, collection, limit, user_context, graph):
             key_parts.append(_term_key(val) if isinstance(val, Term) else val)
         groups[tuple(key_parts)].append(sol)
 
-    if not group_exprs:
-        groups[()].extend(solutions)
+    # Without GROUP BY, the loop above has already put every solution in
+    # the single group (). When there are no solutions, that group must
+    # still exist, so that e.g. COUNT(*) returns 0 rather than no row.
+    if not group_exprs and not groups:
+        groups[()] = []
 
     for key, group_sols in groups.items():
         sol = {}
@@ -798,7 +801,11 @@ def _compute_aggregate(agg, group):
         return None
 
     if agg_name == "Aggregate_GroupConcat":
-        separator = agg.separator if hasattr(agg, "separator") else " "
+        # CompValue answers attribute access for keys it does not have
+        # (with None), so hasattr() cannot tell whether SEPARATOR was
+        # given. SPARQL's default is a single space; SEPARATOR="" stays
+        # empty.
+        separator = agg["separator"] if "separator" in agg else " "
         vals = []
         for sol in group:
             val = evaluate_expression(expr, sol) if expr else None

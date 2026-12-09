@@ -100,19 +100,21 @@ class TestKnowledgeRetrievalHandler:
         call_kwargs = service.retrieve.call_args[1]
         assert call_kwargs["concepts"] == ["ukraine", "conflict"]
 
-        all_triples = []
+        all_nodes = []
         for c in sender.call_args_list:
             resp = c[0][0]
             if resp.artifacts:
                 arts = json.loads(resp.artifacts)
                 if "subgraph" in arts:
                     artifact = arts["subgraph"]["artifact"]
-                    if artifact and artifact.get("triples"):
-                        all_triples.extend(artifact["triples"])
+                    if artifact and artifact.get("graph"):
+                        all_nodes.extend(artifact["graph"])
 
-        assert len(all_triples) == 3
-        assert all_triples[0]["s"]["iri"] == "http://ex.org/s0"
-        assert all_triples[0]["score"] == 0.9
+        assert len(all_nodes) > 0
+        node_ids = {n.get("@id") for n in all_nodes if "@id" in n}
+        assert "http://ex.org/s0" in node_ids
+        assert "http://ex.org/p0" in node_ids
+        assert "http://ex.org/o0" in node_ids
 
     @pytest.mark.asyncio
     async def test_concepts_from_text(self):
@@ -191,15 +193,15 @@ class TestKnowledgeRetrievalHandler:
         assert len(non_final) == 2
         assert len(final) == 1
 
-        first_triples = json.loads(
+        first_graph = json.loads(
             non_final[0][0][0].artifacts
-        )["subgraph"]["artifact"]["triples"]
-        assert len(first_triples) == 2
+        )["subgraph"]["artifact"]["graph"]
+        assert len(first_graph) > 0
 
-        last_triples = json.loads(
+        last_graph = json.loads(
             final[0][0][0].artifacts
-        )["subgraph"]["artifact"]["triples"]
-        assert len(last_triples) == 1
+        )["subgraph"]["artifact"]["graph"]
+        assert len(last_graph) > 0
 
     @pytest.mark.asyncio
     async def test_optional_params_passed(self):

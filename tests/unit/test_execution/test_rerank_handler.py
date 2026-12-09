@@ -37,11 +37,10 @@ def make_invocation(handler, sender=None, service_mock=None):
 
 def make_subgraph(triples):
     return {
-        "triples": [
+        "graph": [
             {
-                "s": {"type": "iri", "iri": s},
-                "p": {"type": "iri", "iri": p},
-                "o": {"type": "literal", "value": o},
+                "@id": s,
+                p: [{"@value": o}],
             }
             for s, p, o in triples
         ],
@@ -101,11 +100,11 @@ class TestRerankHandler:
                 arts = json.loads(resp.artifacts)
                 if "data" in arts:
                     artifact = arts["data"]["artifact"]
-                    if artifact and artifact.get("triples"):
-                        triples = artifact["triples"]
-                        assert len(triples) == 2
-                        assert triples[0]["o"]["value"] == "second"
-                        assert triples[1]["o"]["value"] == "first"
+                    if artifact and artifact.get("graph"):
+                        graph = artifact["graph"]
+                        assert len(graph) == 2
+                        assert graph[0]["http://ex.org/p"][0]["@value"] == "second"
+                        assert graph[1]["http://ex.org/p"][0]["@value"] == "first"
                         return
 
         pytest.fail("No reranked output found")
@@ -203,8 +202,8 @@ class TestRerankHandler:
                 arts = json.loads(resp.artifacts)
                 if "data" in arts:
                     artifact = arts["data"]["artifact"]
-                    if artifact and artifact.get("triples"):
-                        assert len(artifact["triples"]) == 1
+                    if artifact and artifact.get("graph"):
+                        assert len(artifact["graph"]) == 1
                         return
 
         pytest.fail("No reranked output found")

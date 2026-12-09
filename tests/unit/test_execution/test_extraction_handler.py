@@ -1,7 +1,7 @@
 """
 Tests for ExtractionHandler — buffers inputs via
 BufferingActionHandler, calls parameterized extraction service,
-returns triples, entity_contexts, and provenance_triples.
+returns graph (JSON-LD), entity_contexts, and provenance (JSON-LD).
 """
 
 import json
@@ -34,10 +34,11 @@ def LiteralTerm(value):
 
 
 class FakeTriple:
-    def __init__(self, s, p, o):
+    def __init__(self, s, p, o, g=None):
         self.s = s
         self.p = p
         self.o = o
+        self.g = g
 
 
 class FakeEntityContext:
@@ -134,16 +135,18 @@ class TestExtractionHandler:
         arts = json.loads(final[0][0][0].artifacts)
         artifact = arts["extraction"]["artifact"]
 
-        assert len(artifact["triples"]) == 1
-        assert artifact["triples"][0]["s"]["iri"] == "http://ex.org/a"
-        assert artifact["triples"][0]["p"]["iri"] == "http://ex.org/rel"
-        assert artifact["triples"][0]["o"]["value"] == "hello"
+        graph = artifact["graph"]
+        assert len(graph) >= 1
+        node = next(n for n in graph if n.get("@id") == "http://ex.org/a")
+        vals = node["http://ex.org/rel"]
+        assert any(v.get("@value") == "hello" for v in vals)
 
         assert len(artifact["entity_contexts"]) == 1
         assert artifact["entity_contexts"][0]["context"] == "some context"
         assert artifact["entity_contexts"][0]["chunk_id"] == "chunk-1"
 
-        assert len(artifact["provenance_triples"]) == 1
+        provenance = artifact["provenance"]
+        assert len(provenance) >= 1
 
     @pytest.mark.asyncio
     async def test_text_only(self):

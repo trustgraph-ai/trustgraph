@@ -14,7 +14,7 @@ tg-exec-pol vocabulary terms for verdict, disclosure, etc.
 """
 
 import logging
-from rdflib import Graph, Namespace, URIRef, Literal, RDF, RDFS, XSD
+from rdflib import Graph, Namespace, URIRef, BNode, Literal, RDF, RDFS, XSD
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +231,7 @@ def build_eval_graph(evaluation_type, subject, user_context):
             g.add((CONTEXT_IRI, TG_UC.purpose, Literal(user_context.purpose)))
 
         for assignment in user_context.assignments:
-            a_node = URIRef(EVAL_NS + f"assignment-{assignment.resource}")
+            a_node = BNode()
             g.add((CONTEXT_IRI, TG_UC.assignment, a_node))
             if assignment.resource:
                 g.add((a_node, TG_UC.resource, Literal(assignment.resource)))
@@ -241,9 +241,7 @@ def build_eval_graph(evaluation_type, subject, user_context):
                 g.add((a_node, TG_UC.status, Literal(assignment.status)))
 
         for entitlement in user_context.entitlements:
-            e_node = URIRef(
-                EVAL_NS + f"entitlement-{entitlement.resource_scope}"
-            )
+            e_node = BNode()
             g.add((CONTEXT_IRI, TG_UC.entitlement, e_node))
             if entitlement.resource_scope:
                 g.add((
@@ -257,7 +255,7 @@ def build_eval_graph(evaluation_type, subject, user_context):
                 ))
 
         for oa in user_context.override_authorities:
-            oa_node = URIRef(EVAL_NS + f"override-{oa.policy_area}")
+            oa_node = BNode()
             g.add((CONTEXT_IRI, TG_UC.overrideAuthority, oa_node))
             if oa.policy_area:
                 g.add((
