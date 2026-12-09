@@ -1,653 +1,494 @@
-# TrustGraph Execution Core — Technical Specification
+---
+layout: default
+title: "Execution Core — Technical Specification"
+parent: "Tech Specs"
+---
 
-## Vision
+# Execution Core — Technical Specification
 
-Add a distributed, policy-governed execution runtime built on
-TrustGraph's existing Pulsar pub/sub backbone and RDF knowledge graph
-as an alternative to the single-process, in-memory ReAct agent loop.
+## Overview
 
-Agent execution becomes a first-class graph data structure —
-plannable, verifiable, auditable, and governable — without introducing
-an external workflow engine.
+The execution core is a distributed, streaming pipeline that
+decomposes a natural-language goal into a DAG of typed steps and
+executes them concurrently over Pulsar.  It sits alongside
+TrustGraph's existing single-process agent loop, adding structured
+execution with typed artifacts, concurrent step dispatch, and an
+extensible capability registry.
 
-## Key Goals
+Three services cooperate: the **orchestrator** receives goals and
+drives execution, the **planner** decomposes goals into step DAGs
+using an LLM, and the **action worker** dispatches steps to
+capability handlers.  Optional **policy engine** and
+**verification** services plug in without changing the core flow.
 
-1. **Structured execution, not text-passing.** Plans, artifacts, and
-   tool contracts are typed RDF — not untyped blobs an LLM must parse.
-   Steps declare what they accept and emit. The system validates
-   compatibility before execution begins.
-
-2. **LLM cost control.** A tiered verification funnel handles ~90% of
-   step validation with deterministic graph/SHACL checks (zero LLM
-   cost). Fast classifiers cover another tier. The LLM planner is only
-   re-invoked on exceptions or unexpected state changes.
-
-3. **Parallel execution.** Plans are DAGs, not linear chains. Independent
-   branches run concurrently over Pulsar. The rolling-horizon loop
-   (Plan, Decide, Act, Re-evaluate) replaces sequential ReAct turns.
-
-4. **Policy before side effects.** Every plan and every tool invocation
-   passes through a pluggable policy engine before execution. SHACL-AF
-   rules, RBAC, semantic risk scoring — chained per workspace.
-
-5. **Graduated disclosure.** Four levels from silent redaction (no trace
-   visible to agent or user) through full transparency (what was
-   redacted, why, which policy rule). Dual-plane provenance separates
-   the agent's working graph from the restricted audit graph.
-
-6. **Zero breaking changes.** The Execution Coordinator drops into the
-   existing Agent Manager role, preserving current Pulsar topics and
-   WebSocket gateway contracts.
-
-## Microservice Topology
-
-Six pluggable services over Pulsar:
+## Service Topology
 
 | Service | Role |
 |---|---|
-| **Execution Coordinator** | Drop-in for Agent Manager. Manages run state machine, validates port compatibility, splices adapters/redactors, routes control frames. |
-| **Planner** | Consumes goals + context, emits `tg:ExecutionPlan` DAG subgraphs. Swappable: static ontology workflows, DAG decomposers, incremental planners. |
-| **Policy Engine (PDP)** | Evaluates plans, context ingress, tool egress. Emits immutable `tg:PolicyAttestation` with ALLOW / FILTER / REQUIRE_APPROVAL / DENY decisions. Independent of Coordinator. |
-| **Redaction Services (PEP)** | Dynamically spliced by Coordinator on FILTER or boundary failure. Dedicated processors per artifact type (graph, tabular, text). |
-| **Action Workers** | MCP servers, GraphRAG, legacy tools. Consume typed control frames, dereference bulk payloads on demand. |
-| **Verification** | Deterministic SHACL/graph checks + fast classifiers. Gates step completion without LLM calls. |
+| **Orchestrator** | Entry point.  Receives goals (or inline plans, or workflow names), calls the planner, executes the resulting DAG, streams terminal output to the caller. |
+| **Planner** | Consumes a goal + capability registry, asks the LLM to produce a step DAG, validates it, and returns `ExecutionPlanStep` objects. |
+| **Action Worker** | Dispatches steps to built-in or remote capability handlers.  Manages invocation lifecycle, streaming I/O, and idle timeouts. |
+| **Policy Engine** | *(Optional.)* Evaluates plans (pre-flight) and steps (ingress) against workspace policy.  Returns ALLOW or DENY verdicts. |
+| **Verification** | *(Optional.)* Post-step structural checks. |
 
-We need to take care not to duplicate policy code between Verification and
-Policy Engine.  Verification owns task-contract shapes (e.g., "did the SQL
-tool return valid rows matching tg:emitsOutput?"), while Policy Engine owns
-workspace/principal rules (e.g., "can this user/agent see those rows?").
+All services communicate over Pulsar using request/response
+multiplexing (message property `id` identifies the stream).
 
-## Key Design Decisions
+## Execution Modes
 
-### Plans are graph data
+The orchestrator supports three operation modes, selected by the
+`operation` field on `OrchestratorRequest`:
 
-An `tg:ExecutionPlan` is an RDF DAG of `tg:Step` nodes with
-`tg:dependsOn` edges, stored in a run-scoped named graph
-(`urn:tg:run:<run_id>`). This enables:
+### `auto` (default) — Goal to execution
 
-- Pre-flight structural validation and policy checks
-- Parallel branch detection and concurrent dispatch
-- Dynamic mutation (insert/reorder steps mid-run)
-- Full PROV-O lineage without bolt-on tracing
+The caller provides a natural-language `goal`.  The orchestrator
+calls the planner to produce a DAG, optionally runs pre-flight
+policy, then executes the plan.
 
-### Typed artifacts, not text blobs
+### `execute-plan` — Inline plan
 
-Every step output is a typed `tg:Artifact`:
+The caller provides a JSON plan directly in the `plan` field,
+bypassing the planner.  Useful for testing, replaying known plans,
+or external planners.
 
-- **TextBlobArtifact** — prose, RAG chunks, document content
-- **TabularArtifact** — structured rows/columns with schema
-- **SubgraphArtifact** — RDF triples conforming to an OWL/SHACL shape
-- **ExternalReferenceArtifact** — cursors/handles to external systems
-- **CompositeArtifact** — ordered manifest of child artifact
-  references with role labels. Distinct from SubgraphArtifact so
-  the serialisation layer can dispatch on type: SubgraphArtifact
-  payloads are RDF to serialise, CompositeArtifact payloads are
-  references to resolve and assemble
-- **ReportArtifact** — a human-readable document assembling
-  narrative, tables, maps, and other visualisations into a
-  deliverable. Distinct from CompositeArtifact: a
-  CompositeArtifact is a structural manifest for machine
-  consumption, a ReportArtifact is a rendered document for
-  people
+### `execute-workflow` — Stored workflow
 
-Capabilities declare `tg:acceptsInput` and `tg:emitsOutput` with
-type + shape. The Planner uses port contracts to choose and sequence
-steps — including any format conversions or extractions. The
-Coordinator validates edge compatibility at plan time but does not
-inject steps. All steps come from the Planner.
+The caller names a workflow (the `workflow` field) that was loaded
+from config.  The orchestrator looks up the stored step list and
+executes it.  Workflows are pushed to the orchestrator via the
+config handler system (type `"workflow"`).
 
-### Tiered verification funnel
+## Plan Wire Format
 
-| Tier | Method | Cost | Coverage |
-|---|---|---|---|
-| 1 | SHACL/graph structural checks | 0ms LLM | ~90% of steps |
-| 2 | Fast classifiers / Decision Scoring | ~35ms | Edge cases |
-| 3 | LLM Planner re-evaluation | Full LLM call | Exceptions only |
+A plan is a JSON array of step objects.  Keys are hyphenated.
+Params are either artifact dicts (literals) or `ref:` strings
+(data-flow edges).
 
-### Three-axis policy evaluation
+```json
+[
+  {
+    "step-id": "1",
+    "capability": "field-extraction",
+    "action": "field-extraction",
+    "depends-on": [],
+    "params": {
+      "state": {
+        "artifact-type": "TextBlobArtifact",
+        "artifact": {"text": "Alan Turing was British"}
+      },
+      "fields": {
+        "artifact-type": "TextBlobArtifact",
+        "artifact": {
+          "text": "{\"name\": \"Name\", \"nationality\": \"Nationality\"}"
+        }
+      }
+    },
+    "output-transforms": {
+      "extracted": {
+        "mapping": {
+          "name": "$.answers.name.[0]",
+          "nationality": "$.answers.nationality.[0]"
+        }
+      }
+    }
+  },
+  {
+    "step-id": "2",
+    "capability": "prompt",
+    "action": "prompt",
+    "depends-on": ["1"],
+    "params": {
+      "id": {
+        "artifact-type": "TextBlobArtifact",
+        "artifact": {"text": "describe-person"}
+      },
+      "variables": "ref:1:extracted"
+    }
+  }
+]
+```
 
-Policy evaluation output is compositional, not combinatorial.
-Every `tg:PolicyAttestation` carries three orthogonal dimensions:
+### Step fields
 
-**Verdict** — what action to take:
-
-| Verdict | Meaning |
-|---|---|
-| `ALLOW` | Proceed as planned |
-| `FILTER` | Splice a redaction processor to strip/mask restricted content |
-| `REQUIRE_APPROVAL` | Suspend execution, route to HITL approval over WebSockets |
-| `DENY` | Block the step — feed violation back to Planner or abort |
-
-**Disclosure** — how much to reveal in-band (applies to FILTER and
-DENY):
-
-| Disclosure | Agent/User sees |
-|---|---|
-| `SILENT` | Nothing — lineage rewritten, indistinguishable from normal response |
-| `OPAQUE` | Generic notice: "some restricted items were omitted" or "action unavailable due to policy" |
-| `TRANSPARENT` | Full `tg:RedactionReceipt` with policy citations — what, why, which rule |
-
-**Boundary failure flag** — independent out-of-band signal:
-
-A boolean flag emitted alongside the verdict when a security boundary
-permitted something it should not have. This is not necessarily a
-breach — the recipient may be authorised — but it indicates the
-boundary itself failed and needs investigation. Decoupled from
-filtering: normal data minimisation (strip PII for an unprivileged
-role) is `FILTER + SILENT + boundary_failure: false`. An unexpected
-boundary failure is `FILTER + SILENT + boundary_failure: true` —
-masked in-band, immediate alert to
-`tg.security.boundary_failure`, raw artifact quarantined to
-`urn:tg:audit:<run_id>`.
-
-### Dual-plane provenance
-
-Two separate named graphs per run:
-
-- **Working graph** (`urn:tg:run:<run_id>`) — visible to the agent
-  and downstream steps. Subject to redaction.
-- **Audit graph** (`urn:tg:audit:<run_id>`) — immutable, restricted.
-  Contains unredacted provenance, policy attestations, boundary failure records.
-
-### Mandatory causal justification
-
-Every tool invocation requires PROV-O justification
-(`prov:wasInformedBy` / `tg:justifiedBy`). No orphaned or runaway
-tool loops — the graph must show why each step exists.
-
-### Operational governance as data
-
-Retry limits, timeouts, approval requirements, and idempotency
-templates are RDF triples (`tg:maxRetries`, `tg:timeoutMs`,
-`tg:requiresApproval`, `tg:idempotencyKeyTemplate`) — not
-hardcoded config. Policy can vary them per workspace, per principal,
-per capability.
-
-## Migration Path
-
-The Execution Coordinator preserves the existing Agent Manager's
-Pulsar topic contracts and WebSocket gateway interface. Existing
-`AgentRequest`/response schemas map onto `tg:ExecutionRun`
-initialization. The swap is internal — callers see no API change.
-
-## Ontologies
-
-Three ontologies, two new:
-
-| Ontology | Scope | Status |
+| Field | Type | Description |
 |---|---|---|
-| **`tg-exec`** | Plans, steps, DAG edges, artifact types, port contracts, run state machine, operational governance | New |
-| **`tg-exec-pol`** | Execution policy: verdicts, disclosure posture, boundary failure, obligations, attestations | New |
-| **PROV-O** | Lineage (wasGeneratedBy, wasInformedBy, etc.) | W3C standard, adopt as-is |
+| `step-id` | string | Unique within the plan |
+| `capability` | string | Capability name from the registry |
+| `action` | string | Action handler name (may differ from capability) |
+| `depends-on` | string[] | Step IDs that must complete first |
+| `params` | dict | Port → artifact dict or `ref:STEP:OUTPUT` |
+| `output-transforms` | dict | Port → transform spec (optional) |
+| `input-transforms` | dict | Port → merge spec (optional) |
 
-Note: the existing `tg-pol` ontology covers query-time data filtering
-(SHACL-AF rules on triple visibility). `tg-exec-pol` is a separate
-concern — runtime governance of plans and tool invocations, not
-query results.
+### Param values
 
-## `tg-exec-pol` Ontology Design
+- **Literal artifact**: `{"artifact-type": "TextBlobArtifact", "artifact": {"text": "..."}}`
+- **Ref (data-flow edge)**: `"ref:1:extracted"` — resolved at runtime from step 1's `extracted` output port
 
-Namespace: `https://trustgraph.ai/ontology/exec-pol/`
+## Artifact Types
 
-### Classes
+Artifacts are typed JSON dicts.  Every artifact on the wire carries
+an `artifact-type` string and an `artifact` body.
 
-**PolicyEvaluation** — a single evaluation event. Created each time
-the Policy Engine assesses a plan, step, or artifact. Immutable once
-written. Links to the subject being evaluated, the rules that matched,
-and the resulting attestation.
+| Type | Body shape | Usage |
+|---|---|---|
+| `TextBlobArtifact` | `{"text": "..."}` | Prose, queries, identifiers |
+| `SimpleRecordArtifact` | `{"key": "value", ...}` | Flat key-value records |
+| `ExtractedFieldsArtifact` | `{"answers": {"field": [values]}, "model": "..."}` | Field extraction output |
+| `TabularArtifact` | `{"columns": [...], "rows": [...]}` | Structured rows/columns |
+| `SubgraphArtifact` | JSON-LD | RDF triples |
 
-**PolicyAttestation** — the three-axis output of an evaluation:
-verdict, disclosure, and boundary failure flag. Attached to the
-evaluation. Written to the audit graph; a redacted projection may
-appear in the working graph depending on disclosure posture.
+The type system is open — handlers can declare any type string.
+The planner validates type compatibility on `ref:` edges at plan
+time.
 
-**RedactionReceipt** — created when verdict is FILTER. Records what
-was removed or masked, which fields/triples were affected, and which
-rule triggered it. Only surfaces in the working graph under
-TRANSPARENT disclosure.
+## Capability Config
 
-**ApprovalRequest** — created when verdict is REQUIRE_APPROVAL.
-Records the step being held, the principal whose approval is needed,
-and the WebSocket channel for HITL response. Carries a timeout after
-which the Coordinator treats it as DENY.
+Capabilities are JSON objects pushed to the planner via the config
+handler system (type `"planner-capability"`).  Each capability
+declares its ports, transforms, and fixed params.
 
-**ApprovalDecision** — the HITL response to an ApprovalRequest.
-Records who approved/denied, when, and an optional justification.
-Immutable once written.
-
-**BoundaryFailureRecord** — created when the boundary failure flag
-is set. Records the artifact that crossed the boundary, the expected
-boundary constraint, and the quarantine location in the audit graph.
-Published to `tg.security.boundary_failure` for out-of-band alerting.
-
-**ExecutionPolicyRule** — a named, versionable policy rule. References
-the conditions under which it fires and the verdict/disclosure it
-produces. Scoped to workspace, principal roles, and capability types.
-
-### Properties
-
-**Evaluation → subject linkage:**
-
-- `evaluates` — what is being evaluated (a Plan, Step, or Artifact IRI)
-- `evaluationType` — the evaluation context: `plan-preflight`,
-  `step-ingress`, `step-egress`, `artifact-egress`
-- `evaluatedAt` — timestamp
-- `evaluatedBy` — the Policy Engine instance that performed the
-  evaluation
-
-**Evaluation → rule linkage:**
-
-- `matchedRule` — the ExecutionPolicyRule(s) that fired
-- `producedAttestation` — the resulting PolicyAttestation
-
-**Attestation fields (the three axes):**
-
-- `verdict` — ALLOW, FILTER, REQUIRE_APPROVAL, or DENY
-- `disclosure` — SILENT, OPAQUE, or TRANSPARENT
-- `boundaryFailure` — boolean, default false
-
-**Attestation → obligations:**
-
-- `redactionDirective` — links to a RedactionReceipt describing
-  what to strip/mask (present when verdict is FILTER)
-- `approvalRequest` — links to an ApprovalRequest (present when
-  verdict is REQUIRE_APPROVAL)
-- `boundaryFailureRecord` — links to a BoundaryFailureRecord
-  (present when boundaryFailure is true)
-
-**RedactionReceipt fields:**
-
-- `affectedField` — the property or triple pattern that was
-  redacted
-- `redactionMethod` — how: `strip`, `mask`, `generalise`,
-  `synthetic-replace`
-- `triggeredByRule` — back-link to the ExecutionPolicyRule
-
-**ApprovalRequest fields:**
-
-- `heldStep` — the Step awaiting approval
-- `requiredApprover` — principal role or specific user IRI
-- `approvalChannel` — WebSocket channel identifier
-- `approvalTimeout` — duration after which treated as DENY
-
-**ApprovalDecision fields:**
-
-- `respondsTo` — the ApprovalRequest
-- `decision` — `approved` or `denied`
-- `decidedBy` — user IRI
-- `decidedAt` — timestamp
-- `justification` — free text
-
-**BoundaryFailureRecord fields:**
-
-- `failedArtifact` — the artifact that crossed the boundary
-- `expectedConstraint` — the SHACL shape or policy rule that
-  should have prevented it
-- `quarantineLocation` — the audit graph URI where the raw
-  artifact is stored
-
-**ExecutionPolicyRule fields:**
-
-- `ruleId` — stable identifier for the rule
-- `ruleVersion` — version string
-- `appliesTo` — workspace, principal roles, capability types
-  (multiple values)
-- `condition` — SPARQL or SHACL condition expression
-- `defaultVerdict` — the verdict when this rule fires
-- `defaultDisclosure` — the disclosure posture when this rule fires
-- `effectiveFrom` / `effectiveTo` — validity period
-
-### Relationships
-
-```
-ExecutionPolicyRule
-    ├── appliesTo ──▶ (workspace / role / capability IRI)
-    ├── condition ──▶ (SPARQL / SHACL expression)
-    ├── defaultVerdict ──▶ {ALLOW, FILTER, REQUIRE_APPROVAL, DENY}
-    ├── defaultDisclosure ──▶ {SILENT, OPAQUE, TRANSPARENT}
-    └── effectiveFrom / effectiveTo ──▶ xsd:dateTime
-
-PolicyEvaluation
-    ├── evaluates ──▶ (Plan / Step / Artifact IRI)
-    ├── evaluationType ──▶ {plan-preflight, step-ingress, step-egress, artifact-egress}
-    ├── matchedRule ──▶ ExecutionPolicyRule (0..n)
-    ├── producedAttestation ──▶ PolicyAttestation
-    └── evaluatedBy ──▶ (Policy Engine instance)
-
-PolicyAttestation
-    ├── verdict ──▶ {ALLOW, FILTER, REQUIRE_APPROVAL, DENY}
-    ├── disclosure ──▶ {SILENT, OPAQUE, TRANSPARENT}
-    ├── boundaryFailure ──▶ xsd:boolean
-    ├── redactionDirective ──▶ RedactionReceipt (0..n)
-    ├── approvalRequest ──▶ ApprovalRequest (0..1)
-    └── boundaryFailureRecord ──▶ BoundaryFailureRecord (0..1)
-
-RedactionReceipt
-    ├── affectedField ──▶ (property / triple pattern)
-    ├── redactionMethod ──▶ {strip, mask, generalise, synthetic-replace}
-    └── triggeredByRule ──▶ ExecutionPolicyRule
-
-ApprovalRequest
-    ├── heldStep ──▶ tg-exec:Step
-    ├── requiredApprover ──▶ (principal IRI)
-    ├── approvalChannel ──▶ xsd:string
-    └── approvalTimeout ──▶ xsd:duration
-
-ApprovalDecision
-    ├── respondsTo ──▶ ApprovalRequest
-    ├── decision ──▶ {approved, denied}
-    ├── decidedBy ──▶ (user IRI)
-    └── justification ──▶ xsd:string
-
-BoundaryFailureRecord
-    ├── failedArtifact ──▶ tg-exec:Artifact
-    ├── expectedConstraint ──▶ (shape / rule IRI)
-    └── quarantineLocation ──▶ (audit graph URI)
+```json
+{
+  "name": "extract-person-fields",
+  "type": "tool",
+  "description": "Extract name and nationality from text",
+  "action": "field-extraction",
+  "inputs": [
+    {"port": "state", "artifact_type": "TextBlobArtifact"},
+    {"port": "fields", "artifact_type": "TextBlobArtifact"}
+  ],
+  "outputs": [
+    {"port": "extracted", "artifact_type": "ExtractedFieldsArtifact"}
+  ],
+  "fixed-params": {
+    "fields": "{\"name\": \"Name\", \"nationality\": \"Nationality\"}"
+  },
+  "output-transforms": {
+    "extracted": {
+      "mapping": {
+        "name": "$.answers.name.[0]",
+        "nationality": "$.answers.nationality.[0]"
+      }
+    }
+  }
+}
 ```
 
-### Storage
+### LLM / Planner separation
 
-PolicyAttestations are always written to the audit graph
-(`urn:tg:audit:<run_id>`). Under TRANSPARENT disclosure, a
-projection (attestation + RedactionReceipt) is also written to
-the working graph. Under OPAQUE, only a flag
-(`tg-exec-pol:containsRedactions true`) appears in the working
-graph. Under SILENT, nothing appears in the working graph.
+The LLM's job is to choose capabilities and wire them together
+based on type-compatible connections.  Everything else — transforms,
+fixed params, action resolution — is handled by the planner and
+orchestrator.
 
-BoundaryFailureRecords are audit-graph-only — never exposed
-in-band.
+When presenting capabilities to the LLM:
 
-ExecutionPolicyRules are stored per-workspace in the config
-service, analogous to how `tg-pol` shapes are stored in
-`urn:graph:policy`.
+- **Fixed-param ports** are hidden from the LLM's input list
+- **Post-transform output types** are advertised instead of raw
+  types (e.g. `SimpleRecordArtifact` instead of
+  `ExtractedFieldsArtifact`)
+- **Action mapping** is resolved from capability config, not by the
+  LLM
 
-## `tg-exec` Ontology Design
+This keeps the LLM's prompt clean — it sees composable
+capabilities with compatible types, not implementation details.
 
-Namespace: `https://trustgraph.ai/ontology/exec/`
+## Transform System
 
-### Classes — Run and Plan
+Transforms bridge type mismatches between handler outputs and
+downstream inputs without the LLM needing to know about them.
 
-**ExecutionRun** — top-level container for a single agent execution.
-Created when a request arrives (e.g. from the gateway). Owns the
-run-scoped named graphs (working and audit). Carries the goal,
-principal, workspace, and current status.
+### Output transforms
 
-**ExecutionPlan** — the DAG of steps the Planner produces for a run.
-A run may have multiple plans over its lifetime — the initial plan
-plus any revisions from re-planning. Each plan is immutable once
-committed; re-planning creates a new plan that supersedes the
-previous one.
+Applied by the orchestrator after a handler emits output.  Uses
+JSONPath to extract fields from the raw artifact into a new typed
+artifact.
 
-**Step** — a single node in the plan DAG. Represents one unit of
-work: a tool invocation, an adapter transformation, a redaction
-splice, or an LLM call. Steps are typed by the capability they
-invoke and the artifact types they consume and produce.
-
-### Classes — Artifacts
-
-**Artifact** — abstract base. Every step output is recorded as a
-typed artifact linked to the step via PROV-O (`prov:wasGeneratedBy`).
-
-**TextBlobArtifact** — prose, RAG chunks, document content. Carries
-the text content and optional metadata (source URI, chunk index).
-
-**TabularArtifact** — structured rows and columns. References a
-schema describing column names and types. Content stored as a
-serialised payload or external reference.
-
-**SubgraphArtifact** — RDF triples conforming to an OWL/SHACL shape.
-Stored in a step-scoped named graph
-(`urn:tg:run:<run_id>:step:<step_id>`). References the shape it
-conforms to.
-
-**ExternalReferenceArtifact** — a pointer to data held outside the
-execution graph. Examples: database cursor, object storage URI,
-paginated API endpoint, download URL, streaming query handle. The
-data isn't inline — something has to dereference it.
-
-The consuming step is responsible for dereferencing. The Planner
-must understand the available reference types and plan appropriate
-steps to materialise them. The reference should declare enough for
-the Planner and consumer to work with: what kind of external system,
-what artifact type it resolves to, and any TTL/validity constraints.
-
-Open: the full taxonomy of reference types needs detailed design
-per integration. Enough is understood to validate the architecture;
-the specifics will follow when concrete integrations are built.
-
-**CompositeArtifact** — an ordered manifest of child artifact
-references. Each component carries a role label (e.g. `map`,
-`narrative`, `table`, `timeline`) and a reference to the child
-artifact IRI. Distinct from SubgraphArtifact: the serialisation
-layer treats SubgraphArtifact payloads as RDF to store directly,
-while CompositeArtifact payloads are references to resolve and
-assemble. Used when downstream steps or the serialisation layer need
-to resolve and process child artifacts programmatically.
-
-**ReportArtifact** — a human-readable document. Combines narrative
-text with embedded or referenced visualisations (tables, maps,
-charts, timelines) into a deliverable for people. Distinct from
-CompositeArtifact: CompositeArtifact is a structural manifest for
-machine consumption, ReportArtifact is a rendered document intended
-for human readers. Carries a document format (e.g. markdown, HTML,
-PDF) and references to any embedded artifacts.
-
-### Classes — Capabilities and Ports
-
-**Capability** — a registered tool or service the system can invoke.
-MCP servers, GraphRAG, SPARQL query, LLM completion, extractors,
-adapters. Each capability declares its port contracts.
-
-**PortContract** — describes one input or output slot on a
-capability. Specifies the artifact type accepted/emitted and
-optionally a SHACL shape the artifact must conform to.
-
-### Domain-extensible capabilities
-
-Capabilities and port contracts are RDF resources. Beyond the core
-`tg-exec` properties the Coordinator requires, they MAY carry
-additional properties from arbitrary domain ontologies — a geospatial
-tool might use `geo:supportedCRS`, a financial tool might reference
-FIBO classes, etc. This is not a special extension mechanism; it is
-standard RDF open-world behaviour, stated here to make the intent
-explicit:
-
-1. Capabilities MAY carry additional properties from domain
-   ontologies beyond the `tg-exec` core.
-2. Port contract SHACL shapes MAY reference those domain properties
-   when specifying what an input or output must look like.
-3. The Planner SHOULD use extended properties when selecting and
-   sequencing capabilities — e.g. preferring a tool whose ports
-   declare compatibility with a domain-specific shape over one that
-   only matches on artifact type.
-
-This keeps the core ontology minimal while allowing the capability
-registry to grow as rich as the domain requires.
-
-### Classes — Operational Governance
-
-**GovernancePolicy** — per-capability operational constraints stored
-as RDF. Not access control (that's `tg-exec-pol`) — these are
-execution mechanics: retry behaviour, timeouts, approval
-requirements, idempotency.
-
-### Properties — ExecutionRun
-
-- `goal` — the natural language or structured goal for this run
-- `principal` — the user/agent principal who initiated the run
-- `workspace` — workspace scope
-- `status` — current run status: `planning`, `executing`,
-  `awaiting-approval`, `completed`, `failed`, `aborted`
-- `currentPlan` — the active ExecutionPlan
-- `workingGraph` — URI of the run's working named graph
-- `auditGraph` — URI of the run's audit named graph
-- `startedAt` / `completedAt` — timestamps
-
-### Properties — ExecutionPlan
-
-- `forRun` — back-link to the ExecutionRun
-- `supersedes` — the previous plan this one replaces (if re-planned)
-- `rootStep` — entry point(s) of the DAG (steps with no dependencies)
-- `createdBy` — the Planner instance that produced this plan
-- `createdAt` — timestamp
-
-### Properties — Step
-
-- `partOfPlan` — the ExecutionPlan this step belongs to
-- `dependsOn` — other Step(s) that must complete before this one
-  can execute (DAG edges)
-- `invokesCapability` — the Capability this step calls
-- `inputBinding` — links to the Artifact(s) consumed as input,
-  with the PortContract they bind to
-- `status` — `pending`, `ready`, `executing`, `completed`,
-  `failed`, `skipped`, `awaiting-approval`
-- `retryCount` — current retry attempt number
-- `startedAt` / `completedAt` — timestamps
-
-**Parameters vs input ports.** Step parameters (`params`) are
-configuration values the Planner sets when it creates the step —
-query strings, join keys, format instructions. Input ports
-(`inputBinding`) carry typed artifacts produced by upstream steps.
-Source capabilities (e.g. `erp-finance-query`) currently take their
-query as a parameter and declare no input ports — the Planner knows
-what to ask and writes it directly into the step.
-
-Future use cases will likely need richer inputs that don't fit
-parameters: images, documents, or dynamically-generated queries from
-upstream steps. When that happens, the natural evolution is to add
-optional input ports to the capability and have the Planner wire
-upstream artifacts to them. This is a backward-compatible change —
-existing plans that use parameters continue to work. The design
-should anticipate this but does not need to solve it now.
-
-### Properties — Artifact
-
-- `producedByStep` — the Step that created this artifact
-  (mirrors `prov:wasGeneratedBy`)
-- `artifactType` — IRI identifying the concrete artifact subclass
-- `conformsToShape` — SHACL shape this artifact validates against
-  (for SubgraphArtifact and TabularArtifact). Used by the
-  Verification service for structural validation
-- `renderHint` — how the UI should display this artifact (e.g.
-  `map`, `timeline`, `chart`, `table`, `markdown`, `graph-viz`).
-  Set by the producer. Unknown hints fall back to generic display.
-  Applies to all artifact types, not just SubgraphArtifact
-- `contentRef` — for ExternalReferenceArtifact, the external URI
-  or handle
-- `createdAt` — timestamp
-
-### Properties — CompositeArtifact
-
-- `hasComponent` — ordered link to a child artifact, with:
-  - `componentRole` — role label (e.g. `map`, `narrative`, `table`,
-    `timeline`)
-  - `componentArtifact` — IRI of the child Artifact
-  - `componentOrder` — integer for ordering
-
-### Properties — ReportArtifact
-
-- `documentFormat` — output format: `markdown`, `html`, `pdf`
-- `narrative` — the document body text
-- `embeddedArtifact` — references to artifacts rendered inline
-  (tables, maps, charts) with placement/ordering metadata
-
-### Properties — Capability
-
-- `capabilityId` — stable identifier
-- `acceptsInput` — PortContract(s) for inputs
-- `emitsOutput` — PortContract(s) for outputs
-- `capabilityType` — classification: `tool`, `adapter`, `redactor`,
-  `llm`, `retrieval`
-
-### Properties — PortContract
-
-- `portName` — identifier for this port on the capability
-- `artifactType` — the Artifact subclass accepted/emitted
-- `shape` — optional SHACL shape the artifact must conform to
-- `required` — boolean, whether this port must be bound
-
-### Properties — GovernancePolicy
-
-- `governsCapability` — the Capability this policy applies to
-- `maxRetries` — integer
-- `timeoutMs` — milliseconds before the step is timed out
-- `requiresApproval` — boolean, forces HITL before execution
-- `idempotencyKeyTemplate` — string template for deduplication
-- `appliesInWorkspace` — workspace scope (or all if absent)
-
-### Relationships
-
-```
-ExecutionRun
-    ├── principal ──▶ (user/agent IRI)
-    ├── workspace ──▶ (workspace IRI)
-    ├── currentPlan ──▶ ExecutionPlan
-    ├── workingGraph ──▶ urn:tg:run:<run_id>
-    └── auditGraph ──▶ urn:tg:audit:<run_id>
-
-ExecutionPlan
-    ├── forRun ──▶ ExecutionRun
-    ├── supersedes ──▶ ExecutionPlan (0..1)
-    ├── rootStep ──▶ Step (1..n)
-    └── createdBy ──▶ (Planner instance)
-
-Step
-    ├── partOfPlan ──▶ ExecutionPlan
-    ├── dependsOn ──▶ Step (0..n)
-    ├── invokesCapability ──▶ Capability
-    ├── inputBinding ──▶ Artifact (0..n)
-    └── prov:wasInformedBy ──▶ Step (causal justification)
-
-Artifact (and subtypes)
-    ├── prov:wasGeneratedBy ──▶ Step
-    ├── conformsToShape ──▶ (SHACL shape IRI)
-    └── prov:wasDerivedFrom ──▶ Artifact (0..n)
-
-CompositeArtifact (extends Artifact)
-    └── hasComponent ──▶ ComponentEntry (1..n)
-        ├── componentRole ──▶ xsd:string
-        ├── componentArtifact ──▶ Artifact
-        └── componentOrder ──▶ xsd:integer
-
-ReportArtifact (extends Artifact)
-    ├── documentFormat ──▶ {markdown, html, pdf}
-    ├── narrative ──▶ xsd:string
-    └── embeddedArtifact ──▶ Artifact (0..n)
-
-Capability
-    ├── acceptsInput ──▶ PortContract (0..n)
-    └── emitsOutput ──▶ PortContract (1..n)
-
-PortContract
-    ├── artifactType ──▶ {TextBlobArtifact, TabularArtifact, SubgraphArtifact, ExternalReferenceArtifact, CompositeArtifact, ReportArtifact}
-    └── shape ──▶ (SHACL shape IRI, optional)
-
-GovernancePolicy
-    ├── governsCapability ──▶ Capability
-    └── appliesInWorkspace ──▶ (workspace IRI, optional)
+```json
+{
+  "mapping": {
+    "name": "$.answers.name.[0]",
+    "nationality": "$.answers.nationality.[0]"
+  },
+  "to": "SimpleRecordArtifact"
+}
 ```
 
-### Storage
+The `to` field defaults to `SimpleRecordArtifact` when omitted.
+JSONPath paths that match nothing produce no field in the output.
 
-The ExecutionRun, its plans, steps, and artifacts are stored in the
-working graph (`urn:tg:run:<run_id>`). SubgraphArtifact content goes
-in step-scoped named graphs underneath the run graph.
+### Input transforms
 
-Capability and PortContract definitions are registered per-workspace
-in the config service — they describe what the system can do, not
-what a particular run is doing.
+Merge multiple upstream artifacts into a single artifact before
+delivering to a handler port.  Each field pulls from a virtual
+port's buffered data.
 
-GovernancePolicy triples are stored alongside capabilities in config,
-allowing operational constraints to be updated without redeploying
-services.
+```json
+{
+  "fields": {
+    "name": {"from-port": "vp-name"},
+    "city": {"from-port": "vp-loc", "path": "$.address.city"}
+  }
+}
+```
 
-## Message Flow Traces
+Virtual ports are buffered by the orchestrator.  When all fields
+are ready, the assembled `SimpleRecordArtifact` is delivered to
+the real port.
 
-See [execution-core-flow-trace.md](execution-core-flow-trace.md) for
-worked message-level traces exercising this design against the use
-cases.
+## Action Worker
 
-## Next Steps
+### Invocation model
 
-1. Define the Agent Manager migration seam — map existing schemas onto
-   `tg:ExecutionRun`
+Each step execution is an **invocation** identified by
+`(run_id, step_id)`.  The action worker maintains a registry of
+live invocations, creates one on first message, and routes
+subsequent messages to it.
+
+The **Invocation** handle provides:
+
+- Identity: `run_id`, `step_id`, `user_context`
+- Per-port completion tracking
+- `send(port, artifact, is_final)` for output
+- `close(port)` to close output ports
+- `flow` accessor for downstream service clients
+
+### Lifecycle
+
+1. First message for a `(run_id, step_id)` → create invocation,
+   start idle timer, deliver input
+2. Subsequent messages → route to invocation, reset timer, deliver
+3. `inputs_complete` signal → handler processes collected input
+4. Handler sends output via `invocation.send()` at any time
+5. All output ports closed → teardown (remove from registry,
+   cancel timer)
+6. Idle timeout (90s default) → `on_timeout`, then teardown
+
+### Handler types
+
+**`ActionHandler`** — base class for all handlers.  Receives
+per-message callbacks.
+
+```python
+class ActionHandler:
+    inputs = {}    # {port_name: {"artifact-type": "..."}}
+    outputs = {}
+
+    async def on_input(self, invocation, port, artifact, is_final):
+        ...
+    async def on_inputs_complete(self, invocation):
+        ...
+    async def on_timeout(self, invocation):
+        ...
+```
+
+**`BufferingActionHandler`** — convenience base for handlers that
+need all input before producing output.  Buffers per-port input
+and calls `process(invocation, inputs)` when inputs are complete.
+
+Most handlers subclass `BufferingActionHandler`.  Handlers that
+benefit from incremental processing (transforms, chunking)
+subclass `ActionHandler` directly.
+
+### Built-in handlers
+
+| Handler | Action name | Category |
+|---|---|---|
+| LLM synthesis | `llm-synthesis` | Generation |
+| Text completion | `text-completion` | Generation |
+| Prompt template | `prompt` | Generation |
+| Image to text | `image-to-text` | Generation |
+| Graph RAG query | `graph-rag-query` | Retrieval |
+| Document RAG query | `document-rag-query` | Retrieval |
+| Knowledge retrieval | `knowledge-retrieval` | Retrieval |
+| Triples query | `triples-query` | Retrieval |
+| SPARQL query | `sparql-query` | Retrieval |
+| Entity triples query | `entity-triples-query` | Retrieval |
+| Graph embeddings query | `graph-embeddings-query` | Retrieval |
+| Concept extraction | `concept-extraction` | Retrieval |
+| Field extraction | `field-extraction` | Extraction |
+| Extract definitions | `extract-definitions` | Extraction |
+| Extract relationships | `extract-relationships` | Extraction |
+| Extract ontology | `extract-ontology` | Extraction |
+| Query formulation | `query-formulation` | Extraction |
+| Cloze | `cloze` | System 1 |
+| Decision scoring | `decision-scoring` | System 1 |
+| Rerank | `rerank` | Transform |
+| Tabular redact | `tabular-redact` | Transform |
+| Document decode | `document-decode` | Processing |
+| Chunk | `chunk` | Processing |
+| Query spec join | `query-spec-join` | Processing |
+| Query spec summarise | `query-spec-summarise` | Processing |
+| MCP tool | `mcp-tool` | External |
+
+### Remote actions
+
+External services register as remote actions via config (type
+`"remote-action"`).  Each declares Pulsar request/response topics
+and port contracts.  The action worker proxies invocations to them
+through `RemoteActionHandler`.
+
+## Orchestrator Execution
+
+### Concurrent step dispatch
+
+All steps launch concurrently via `asyncio.TaskGroup`.  Data
+dependencies are enforced implicitly: a step blocks on
+`session.receive()` until its upstream ref sources have delivered
+data.
+
+### Data flow
+
+1. **Literal params** are delivered to ports immediately on step
+   start
+2. **Ref params** create edges: when a source step emits output on
+   a named port, the orchestrator routes it to the target step's
+   input port
+3. **Output transforms** are applied inline before routing
+4. **Input transforms** buffer virtual ports and assemble when
+   complete
+5. **`inputs_complete`** is sent to a step only when all its ref
+   sources have finalized
+
+### Terminal step detection
+
+Steps whose `step-id` is never referenced by another step's `ref:`
+params are terminal.  Their output is streamed to the caller as
+`OrchestratorResponse` messages.  The plan is complete when all
+terminal steps have sent `is_final`.
+
+### Error handling
+
+Any step failure aborts the entire plan.  The orchestrator catches
+`ExceptionGroup` from the `TaskGroup`, cleans up sessions, and
+sends an error response.
+
+## Streaming
+
+Every handler operates on streams.  There is no separate batch
+mode.
+
+- A handler that needs complete input (LLM synthesis, joins)
+  subclasses `BufferingActionHandler` and buffers internally
+- A handler that produces a single artifact emits one chunk with
+  `is_final=True` — a degenerate stream, not a special case
+- A handler that processes incrementally (transforms, chunking)
+  emits chunks as they're ready
+
+Streams work in both directions — a step's output stream feeds
+directly into the next step's input stream through the
+orchestrator.  No full-payload assembly at step boundaries.
+
+### Wire protocol
+
+Messages carry `is_final` (boolean) and `port` (string) fields.
+The existing Pulsar message property `id` identifies the stream.
+Completion of a step is signalled by `is_final` on all output
+ports.
+
+See [execution-streaming.md](execution-streaming.md) for the full
+streaming design including schema changes and the bill of
+materials.
+
+## Schema
+
+### Key dataclasses
+
+**`ExecutionPlanStep`** — planner output, one step in the DAG:
+
+```python
+@dataclass
+class ExecutionPlanStep:
+    step_id: str = ""
+    capability: str = ""
+    action: str = ""
+    depends_on: list[str] = field(default_factory=list)
+    params: dict = field(default_factory=dict)
+    output_transforms: dict = field(default_factory=dict)
+    input_transforms: dict = field(default_factory=dict)
+```
+
+**`OrchestratorRequest`** — entry point for all three execution
+modes:
+
+```python
+@dataclass
+class OrchestratorRequest:
+    run_id: str = ""
+    goal: str = ""
+    user_context: UserContext | None = None
+    operation: str = "auto"      # auto | execute-plan | execute-workflow
+    plan: str = ""               # JSON plan for execute-plan
+    workflow: str = ""           # config key for execute-workflow
+```
+
+**`OrchestratorResponse`** — streamed output from terminal steps:
+
+```python
+@dataclass
+class OrchestratorResponse:
+    error: Error | None = None
+    run_id: str = ""
+    plan_id: str = ""
+    step_id: str = ""
+    artifacts: dict = field(default_factory=dict)
+    is_final: bool = False
+```
+
+## Plan Validation
+
+The planner validates every plan before returning it:
+
+1. **Capability check** — every step references a known capability
+2. **Dependency check** — `depends-on` references valid step IDs
+3. **Ref validation** — `ref:STEP:OUTPUT` references valid steps
+   and known output ports
+4. **Type compatibility** — source output type must match target
+   input type (including post-transform types)
+
+Type checking supports union types (list of type strings) and
+handles the transform-aware case: if a step has an output
+transform, the post-transform type is used for validation, not the
+raw handler output type.
+
+## Config System
+
+Both the planner (capabilities) and orchestrator (workflows) use
+push-based config via `register_config_handler(handler, types=[...])`.
+When config is updated in the config service, handlers receive the
+new config keyed by type and workspace.
+
+Remote actions are pushed to the action worker the same way (type
+`"remote-action"`).
+
+## Metrics
+
+The orchestrator exports Prometheus metrics:
+
+| Metric | Type | Description |
+|---|---|---|
+| `tg_orchestrator_duration_seconds` | Histogram | Total plan execution time |
+| `tg_orchestrator_step_duration_seconds` | Histogram | Per-step latency, labeled by capability |
+| `tg_orchestrator_step_total` | Counter | Steps executed, labeled by status |
+| `tg_orchestrator_plan_fail_total` | Counter | Failed plans, labeled by reason |
+
+## Future Directions
+
+These are areas identified for future development.  They are
+directional, not commitments — the actual design will be shaped by
+what we learn from real usage.
+
+- **Richer policy integration** — the policy engine currently
+  supports ALLOW/DENY verdicts.  Future work may add FILTER
+  (redaction splicing) and REQUIRE_APPROVAL (HITL gating) verdicts
+  with graduated disclosure
+- **Re-planning** — when a step fails, the orchestrator could
+  invoke the planner to produce a revised plan rather than aborting
+- **Verification service** — deterministic post-step validation
+  (structural checks, schema conformance) before accepting step
+  output
+- **Provenance** — linking artifacts to the steps that produced
+  them for audit and lineage tracking
+- **Dynamic plan mutation** — inserting or reordering steps
+  mid-execution based on intermediate results
