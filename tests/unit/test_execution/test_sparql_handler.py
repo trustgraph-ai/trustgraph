@@ -149,8 +149,11 @@ class TestSparqlQueryHandler:
         assert resp.is_final is True
         artifacts = json.loads(resp.artifacts)
         result = artifacts["result"]["artifact"]
-        assert len(result["triples"]) == 1
-        assert result["triples"][0]["s"]["iri"] == "http://example.org/s"
+        graph = result["graph"]
+        assert len(graph) >= 1
+        node = graph[0]
+        assert node["@id"] == "http://example.org/s"
+        assert "http://example.org/p" in node
 
     @pytest.mark.asyncio
     async def test_select_streams_batches(self):

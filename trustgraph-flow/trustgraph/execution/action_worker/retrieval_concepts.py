@@ -1,5 +1,9 @@
 
+import json
 import logging
+
+from rdflib import Dataset, URIRef, Literal as RdfLiteral
+from rdflib.namespace import RDFS
 
 from . common import BufferingActionHandler, ActionHandler, HandlerError
 
@@ -187,31 +191,35 @@ class KnowledgeRetrievalHandler(ActionHandler):
             timeout=300,
         )
 
-        triples = [
-            {
-                "s": {"type": "iri", "iri": e.s},
-                "p": {"type": "iri", "iri": e.p},
-                "o": {"type": "iri", "iri": e.o},
-                "s_label": e.s_label, "p_label": e.p_label,
-                "o_label": e.o_label,
-                "score": e.score, "concept": e.concept,
-            }
-            for e in response.edges
-        ]
-
         logger.info(
-            f"Knowledge retrieval: {len(triples)} triples"
+            f"Knowledge retrieval: {len(response.edges)} edges"
         )
 
         batch = []
-        for i, triple in enumerate(triples):
-            batch.append(triple)
+        for i, e in enumerate(response.edges):
+            batch.append(e)
 
-            if len(batch) >= self.BATCH_SIZE or i == len(triples) - 1:
-                is_final = (i == len(triples) - 1)
+            if len(batch) >= self.BATCH_SIZE or i == len(response.edges) - 1:
+                is_final = (i == len(response.edges) - 1)
+
+                ds = Dataset()
+                for edge in batch:
+                    s = URIRef(edge.s)
+                    p = URIRef(edge.p)
+                    o = URIRef(edge.o)
+                    ds.add((s, p, o))
+                    if edge.s_label:
+                        ds.add((s, RDFS.label, RdfLiteral(edge.s_label)))
+                    if edge.p_label:
+                        ds.add((p, RDFS.label, RdfLiteral(edge.p_label)))
+                    if edge.o_label:
+                        ds.add((o, RDFS.label, RdfLiteral(edge.o_label)))
+
+                jsonld = json.loads(ds.serialize(format="json-ld"))
+
                 await invocation.send(
                     "subgraph",
-                    {"triples": batch},
+                    {"graph": jsonld},
                     is_final=is_final,
                 )
                 batch = []

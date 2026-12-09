@@ -1,24 +1,11 @@
 
 import logging
 
-from . common import ActionHandler, HandlerError, term_to_str
+from . common import (
+    ActionHandler, HandlerError, term_to_str, knowledge_triples_to_jsonld,
+)
 
 logger = logging.getLogger(__name__)
-
-
-def _value_to_dict(val):
-    if val is None:
-        return None
-    if hasattr(val, 'is_uri') and val.is_uri():
-        return {"type": "iri", "iri": str(val)}
-    if hasattr(val, 'is_literal') and val.is_literal():
-        d = {"type": "literal", "value": str(val)}
-        if hasattr(val, 'language') and val.language:
-            d["language"] = val.language
-        if hasattr(val, 'datatype') and val.datatype:
-            d["datatype"] = val.datatype
-        return d
-    return {"type": "literal", "value": str(val)}
 
 
 class EntityTriplesQueryHandler(ActionHandler):
@@ -140,7 +127,7 @@ class EntityTriplesQueryHandler(ActionHandler):
             async def on_batch(batch, is_final, _last=is_last_query):
                 nonlocal total
 
-                triples = []
+                unique = []
                 for t in batch:
                     key = (
                         term_to_str(t.s), term_to_str(t.p),
@@ -148,20 +135,17 @@ class EntityTriplesQueryHandler(ActionHandler):
                     )
                     if key not in seen:
                         seen.add(key)
-                        triples.append({
-                            "s": _value_to_dict(t.s),
-                            "p": _value_to_dict(t.p),
-                            "o": _value_to_dict(t.o),
-                        })
+                        unique.append(t)
 
-                total += len(triples)
+                total += len(unique)
 
                 send_final = is_final and _last
 
-                if triples or send_final:
+                if unique or send_final:
+                    jsonld = knowledge_triples_to_jsonld(unique) if unique else None
                     await invocation.send(
                         "subgraph",
-                        {"triples": triples} if triples else None,
+                        {"graph": jsonld} if jsonld else None,
                         is_final=send_final,
                     )
 
@@ -262,20 +246,13 @@ class TriplesQueryHandler(ActionHandler):
 
         triples_client = invocation.flow("triples-request")
 
-        def triple_to_dict(t):
-            return {
-                "s": _value_to_dict(t.s),
-                "p": _value_to_dict(t.p),
-                "o": _value_to_dict(t.o),
-            }
-
         total = 0
 
         async def on_batch(batch, is_final):
 
             nonlocal total
 
-            triples = []
+            filtered = []
             for t in batch:
                 if languages:
                     o_val = t.o
@@ -285,14 +262,15 @@ class TriplesQueryHandler(ActionHandler):
                             and o_val.language
                             and o_val.language not in languages):
                         continue
-                triples.append(triple_to_dict(t))
+                filtered.append(t)
 
-            total += len(triples)
+            total += len(filtered)
 
-            if triples or is_final:
+            if filtered or is_final:
+                jsonld = knowledge_triples_to_jsonld(filtered) if filtered else None
                 await invocation.send(
                     "subgraph",
-                    {"triples": triples} if triples else None,
+                    {"graph": jsonld} if jsonld else None,
                     is_final=is_final,
                 )
 

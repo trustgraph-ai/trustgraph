@@ -2,10 +2,28 @@
 import logging
 
 from . common import (
-    ActionHandler, BufferingActionHandler, HandlerError, term_dict_to_str,
+    ActionHandler, BufferingActionHandler, HandlerError,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _jsonld_node_to_text(node):
+    parts = []
+    node_id = node.get("@id", "")
+    if node_id:
+        parts.append(node_id.rsplit("/", 1)[-1].rsplit("#", 1)[-1])
+    for key, values in node.items():
+        if key in ("@id", "@type", "@graph"):
+            continue
+        if not isinstance(values, list):
+            continue
+        for v in values:
+            if isinstance(v, dict):
+                val = v.get("@value") or v.get("@id", "")
+                if val:
+                    parts.append(str(val))
+    return " ".join(parts)
 
 
 _RERANK_SERIALISERS = {
@@ -20,12 +38,8 @@ _RERANK_SERIALISERS = {
         ])),
     },
     "SubgraphArtifact": {
-        "items_key": "triples",
-        "to_text": lambda item: " ".join([
-            term_dict_to_str(item.get("s")),
-            term_dict_to_str(item.get("p")),
-            term_dict_to_str(item.get("o")),
-        ]),
+        "items_key": "graph",
+        "to_text": _jsonld_node_to_text,
     },
     "KeywordsArtifact": {
         "items_key": "keywords",
@@ -241,123 +255,3 @@ class TabularRedactHandler(ActionHandler):
         if not invocation.all_outputs_closed:
             await invocation.close("data")
 
-
-class TabularJoinHandler(ActionHandler):
-
-    BATCH_SIZE = 20
-
-    inputs = {
-        "tabular": {"artifact-type": "TabularArtifact"},
-        "graph": {"artifact-type": "SubgraphArtifact"},
-        "join-key": {
-            "artifact-type": "TextBlobArtifact", "optional": True,
-        },
-    }
-    outputs = {
-        "data": {"artifact-type": "TabularArtifact"},
-    }
-
-    def __init__(self):
-        self._buffers = {}
-
-    async def on_input(self, invocation, port, artifact, is_final):
-        key = (invocation.run_id, invocation.step_id)
-        if key not in self._buffers:
-            self._buffers[key] = {}
-        buf = self._buffers[key]
-        if port not in buf:
-            buf[port] = []
-        if artifact is not None:
-            buf[port].append(artifact)
-
-    async def on_inputs_complete(self, invocation):
-        key = (invocation.run_id, invocation.step_id)
-        inputs = self._buffers.pop(key, {})
-        await self._join(invocation, inputs)
-
-    async def on_timeout(self, invocation):
-        key = (invocation.run_id, invocation.step_id)
-        self._buffers.pop(key, None)
-
-    async def _join(self, invocation, inputs):
-
-        if "tabular" not in inputs:
-            raise HandlerError(
-                "tabular-join requires a 'tabular' input"
-            )
-        if "graph" not in inputs:
-            raise HandlerError(
-                "tabular-join requires a 'graph' input"
-            )
-
-        join_key = (
-            inputs["join-key"][0].get("text", "id")
-            if "join-key" in inputs else "id"
-        )
-
-        # Merge streamed tabular chunks
-        columns = []
-        rows = []
-        for chunk in inputs["tabular"]:
-            if not columns and chunk.get("columns"):
-                columns = list(chunk["columns"])
-            rows.extend(chunk.get("rows", []))
-
-        # Merge streamed graph chunks and build index
-        graph_data = {}
-        for chunk in inputs["graph"]:
-            for triple in chunk.get("triples", []):
-                s = term_dict_to_str(triple.get("s"))
-                p = term_dict_to_str(triple.get("p"))
-                o = term_dict_to_str(triple.get("o"))
-                if s not in graph_data:
-                    graph_data[s] = {}
-                graph_data[s][p] = o
-
-        # Compute full column set upfront
-        new_columns = set()
-        for row in rows:
-            key_value = row.get(join_key, "")
-            if key_value in graph_data:
-                for prop in graph_data[key_value]:
-                    col_name = (
-                        prop.rsplit("/", 1)[-1].rsplit("#", 1)[-1]
-                    )
-                    new_columns.add(col_name)
-
-        for col_name in sorted(new_columns):
-            if not any(c.get("name") == col_name for c in columns):
-                columns.append({"name": col_name, "type": "string"})
-
-        logger.info(
-            f"Tabular join: {len(rows)} rows, "
-            f"{len(new_columns)} new columns from graph"
-        )
-
-        # Stream enriched rows in batches
-        batch = []
-        for i, row in enumerate(rows):
-            new_row = dict(row)
-            key_value = row.get(join_key, "")
-            if key_value in graph_data:
-                for prop, val in graph_data[key_value].items():
-                    col_name = (
-                        prop.rsplit("/", 1)[-1].rsplit("#", 1)[-1]
-                    )
-                    new_row[col_name] = val
-            batch.append(new_row)
-
-            if len(batch) >= self.BATCH_SIZE or i == len(rows) - 1:
-                is_final = (i == len(rows) - 1)
-                await invocation.send(
-                    "data",
-                    {
-                        "columns": columns,
-                        "rows": batch,
-                    },
-                    is_final=is_final,
-                )
-                batch = []
-
-        if not invocation.all_outputs_closed:
-            await invocation.close("data")

@@ -3,7 +3,7 @@ import json
 import logging
 
 from . common import (
-    ActionHandler, HandlerError, term_to_str, schema_term_to_dict,
+    ActionHandler, HandlerError, term_to_str, schema_triples_to_jsonld,
 )
 
 logger = logging.getLogger(__name__)
@@ -136,19 +136,12 @@ class SparqlQueryHandler(ActionHandler):
                 return
 
             if resp.query_type in ("construct", "describe"):
-                triples = [
-                    {
-                        "s": schema_term_to_dict(t.s),
-                        "p": schema_term_to_dict(t.p),
-                        "o": schema_term_to_dict(t.o),
-                    }
-                    for t in resp.triples
-                ]
+                jsonld = schema_triples_to_jsonld(resp.triples)
                 await invocation.send(
                     "result",
                     {
                         "artifact-type": "SubgraphArtifact",
-                        "triples": triples,
+                        "graph": jsonld,
                     },
                     is_final=True,
                 )
