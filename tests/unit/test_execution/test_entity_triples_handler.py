@@ -17,10 +17,11 @@ from trustgraph.knowledge import Uri, Literal
 
 
 class FakeTriple:
-    def __init__(self, s, p, o):
+    def __init__(self, s, p, o, g=None):
         self.s = s
         self.p = p
         self.o = o
+        self.g = g
 
 
 def make_invocation(handler, sender=None, query_batches=None):
@@ -106,7 +107,7 @@ class TestEntityTriplesQueryHandler:
                 arts = json.loads(resp.artifacts)
                 if "subgraph" in arts:
                     artifact = arts["subgraph"]["artifact"]
-                    if artifact and artifact.get("triples"):
+                    if artifact and artifact.get("graph"):
                         has_triples = True
         assert has_triples
 
@@ -215,17 +216,17 @@ class TestEntityTriplesQueryHandler:
         )
         await h.on_inputs_complete(inv)
 
-        all_triples = []
+        all_nodes = []
         for c in sender.call_args_list:
             resp = c[0][0]
             if resp.artifacts:
                 arts = json.loads(resp.artifacts)
                 if "subgraph" in arts:
                     artifact = arts["subgraph"]["artifact"]
-                    if artifact and artifact.get("triples"):
-                        all_triples.extend(artifact["triples"])
+                    if artifact and artifact.get("graph"):
+                        all_nodes.extend(artifact["graph"])
 
-        assert len(all_triples) == 1
+        assert len(all_nodes) == 1
 
     @pytest.mark.asyncio
     async def test_no_seed_entities_in_output(self):
