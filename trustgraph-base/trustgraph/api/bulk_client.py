@@ -79,6 +79,39 @@ class BulkClient:
             ws_url = f"{ws_url}?{'&'.join(params)}"
         return ws_url
 
+    def _connect_for_import(self, ws_url: str):
+        """Open a WebSocket connection for a one-way import.
+
+        Keepalive pings are off. The gateway reads frames in order and
+        answers a ping only after it has handled every message sent before
+        it; a client that sends faster than the gateway publishes can have
+        tens of megabytes queued in the socket buffers, so the pong can
+        take longer than any reasonable ping timeout, and a healthy import
+        would be dropped. A stuck gateway is detected by ``_send`` instead.
+        """
+        return websockets.connect(ws_url, ping_interval=None)
+
+    async def _send(self, websocket, message: Any) -> None:
+        """Send one message, then let the event loop run.
+
+        Sending waits only when the socket buffers are full, that is when
+        the gateway has stopped reading; if it takes no data for
+        ``self.timeout`` seconds the send fails with ``TimeoutError``. The
+        connection is then aborted, since closing it normally would wait
+        for the same full buffers.
+
+        The import loops read plain iterators, and sending a small message
+        does not wait, so the yield afterwards lets the connection answer
+        pings from a server that sends them.
+        """
+        try:
+            await asyncio.wait_for(websocket.send(json.dumps(message)),
+                                   self.timeout)
+        except TimeoutError:
+            websocket.transport.abort()
+            raise
+        await asyncio.sleep(0)
+
     def _run_async(self, coro: Coroutine[Any, Any, Any]) -> Any:
         """Run async coroutine synchronously"""
         try:
@@ -142,7 +175,7 @@ class BulkClient:
         if metadata is None:
             metadata = {"id": "", "metadata": [], "collection": "default"}
 
-        async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
+        async with self._connect_for_import(ws_url) as websocket:
             batch = []
             for triple in triples:
                 t = {
@@ -158,7 +191,7 @@ class BulkClient:
                         "metadata": metadata,
                         "triples": batch
                     }
-                    await websocket.send(json.dumps(message))
+                    await self._send(websocket, message)
                     batch = []
             # Send remaining items
             if batch:
@@ -166,7 +199,7 @@ class BulkClient:
                     "metadata": metadata,
                     "triples": batch
                 }
-                await websocket.send(json.dumps(message))
+                await self._send(websocket, message)
 
     def export_triples(self, flow: str, **kwargs: Any) -> Iterator[Triple]:
         """
@@ -261,9 +294,9 @@ class BulkClient:
         """Async implementation of graph embeddings import"""
         ws_url = self._build_ws_url(f"/api/v1/flow/{flow}/import/graph-embeddings")
 
-        async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
+        async with self._connect_for_import(ws_url) as websocket:
             for embedding in embeddings:
-                await websocket.send(json.dumps(embedding))
+                await self._send(websocket, embedding)
 
     def export_graph_embeddings(self, flow: str, **kwargs: Any) -> Iterator[Dict[str, Any]]:
         """
@@ -355,9 +388,9 @@ class BulkClient:
         """Async implementation of document embeddings import"""
         ws_url = self._build_ws_url(f"/api/v1/flow/{flow}/import/document-embeddings")
 
-        async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
+        async with self._connect_for_import(ws_url) as websocket:
             for embedding in embeddings:
-                await websocket.send(json.dumps(embedding))
+                await self._send(websocket, embedding)
 
     def export_document_embeddings(self, flow: str, **kwargs: Any) -> Iterator[Dict[str, Any]]:
         """
@@ -464,7 +497,7 @@ class BulkClient:
         if metadata is None:
             metadata = {"id": "", "metadata": [], "collection": "default"}
 
-        async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
+        async with self._connect_for_import(ws_url) as websocket:
             batch = []
             for context in contexts:
                 batch.append(context)
@@ -473,7 +506,7 @@ class BulkClient:
                         "metadata": metadata,
                         "entities": batch
                     }
-                    await websocket.send(json.dumps(message))
+                    await self._send(websocket, message)
                     batch = []
             # Send remaining items
             if batch:
@@ -481,7 +514,7 @@ class BulkClient:
                     "metadata": metadata,
                     "entities": batch
                 }
-                await websocket.send(json.dumps(message))
+                await self._send(websocket, message)
 
     def export_entity_contexts(self, flow: str, **kwargs: Any) -> Iterator[Dict[str, Any]]:
         """
@@ -581,7 +614,7 @@ class BulkClient:
         """Async implementation of rows import"""
         ws_url = self._build_ws_url(f"/api/v1/flow/{flow}/import/rows")
 
-        async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
+        async with self._connect_for_import(ws_url) as websocket:
             batch = []
             template = None
             for row in rows:
@@ -591,12 +624,12 @@ class BulkClient:
                 if len(batch) >= batch_size:
                     message = dict(template)
                     message["values"] = batch
-                    await websocket.send(json.dumps(message))
+                    await self._send(websocket, message)
                     batch = []
             if batch:
                 message = dict(template)
                 message["values"] = batch
-                await websocket.send(json.dumps(message))
+                await self._send(websocket, message)
 
     def close(self) -> None:
         """Close connections"""
