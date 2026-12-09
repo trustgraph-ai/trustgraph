@@ -16,6 +16,7 @@ from trustgraph.schema import Term, IRI, LITERAL
 from trustgraph.query.sparql.algebra import (
     evaluate, materialise, _query_pattern, _eval_bgp,
 )
+from trustgraph.query.sparql.parser import parse_sparql
 
 
 # --- Helpers ---
@@ -787,3 +788,84 @@ class TestGraphClause:
         g_values = [q.get("g") for q in queries_issued]
         assert "urn:graph:scoped" in g_values
         assert None in g_values
+
+
+class TestAggregates:
+    """Aggregates over real parsed SPARQL, as the query service runs it."""
+
+    AGES = [
+        make_triple(iri("http://ex/p1"), iri("http://ex/age"), lit("10")),
+        make_triple(iri("http://ex/p2"), iri("http://ex/age"), lit("20")),
+        make_triple(iri("http://ex/p3"), iri("http://ex/age"), lit("30")),
+    ]
+
+    async def run(self, query, rows):
+        algebra = parse_sparql(query).algebra
+        return await materialise(
+            algebra, make_tc(query_return=rows), collection="default",
+        )
+
+    async def single_value(self, query, rows):
+        solutions = await self.run(query, rows)
+        assert len(solutions) == 1
+        return solutions[0]["n"].value
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("aggregate, expected", [
+        ("COUNT(*)", "3"),
+        ("COUNT(?s)", "3"),
+        ("COUNT(DISTINCT ?s)", "3"),
+        ("SUM(?a)", "60"),
+        ("AVG(?a)", "20.0"),
+        ("MIN(?a)", "10"),
+        ("MAX(?a)", "30"),
+    ])
+    async def test_aggregate_without_group_by(self, aggregate, expected):
+        query = (
+            f"SELECT ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/age> ?a }"
+        )
+        assert await self.single_value(query, self.AGES) == expected
+
+    @pytest.mark.asyncio
+    async def test_group_concat_without_group_by_lists_each_value_once(self):
+        query = (
+            'SELECT (GROUP_CONCAT(?a; SEPARATOR=" ") AS ?n) '
+            "WHERE { ?s <http://ex/age> ?a }"
+        )
+        value = await self.single_value(query, self.AGES)
+        assert sorted(value.split()) == ["10", "20", "30"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("aggregate", ["COUNT(*)", "COUNT(?s)"])
+    async def test_count_without_group_by_and_no_matches_is_zero(
+        self, aggregate,
+    ):
+        query = (
+            f"SELECT ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/age> ?a }"
+        )
+        assert await self.single_value(query, []) == "0"
+
+    @pytest.mark.asyncio
+    async def test_count_with_group_by(self):
+        rows = self.AGES + [
+            make_triple(iri("http://ex/p1"), iri("http://ex/age"), lit("11")),
+        ]
+        query = (
+            "SELECT ?s (COUNT(*) AS ?n) "
+            "WHERE { ?s <http://ex/age> ?a } GROUP BY ?s"
+        )
+        solutions = await self.run(query, rows)
+        counts = {sol["s"].iri: sol["n"].value for sol in solutions}
+        assert counts == {
+            "http://ex/p1": "2", "http://ex/p2": "1", "http://ex/p3": "1",
+        }
+
+    @pytest.mark.asyncio
+    async def test_group_by_with_no_matches_returns_no_rows(self):
+        query = (
+            "SELECT ?s (COUNT(*) AS ?n) "
+            "WHERE { ?s <http://ex/age> ?a } GROUP BY ?s"
+        )
+        assert await self.run(query, []) == []
