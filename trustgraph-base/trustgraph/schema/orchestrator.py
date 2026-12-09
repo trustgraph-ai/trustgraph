@@ -14,6 +14,16 @@ class OrchestratorRequest:
     run_id: str = ""
     goal: str = ""
     user_context: UserContext | None = None
+    # Operation mode: "auto" (plan + execute), "execute-plan" (skip
+    # planner, use the plan field), "execute-workflow" (look up a
+    # stored workflow by name from the workflow field).
+    operation: str = "auto"
+    # Inline plan — list of step dicts, used when operation is
+    # "execute-plan".
+    plan: str = ""
+    # Workflow name — config key for a stored plan, used when
+    # operation is "execute-workflow".
+    workflow: str = ""
     # Continuation state — empty for new goals, populated for step
     # re-invocations via the "next" queue.
     plan_id: str = ""

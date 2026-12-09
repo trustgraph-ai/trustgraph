@@ -16,6 +16,8 @@ class ExecutionPlanStep:
     action: str = ""
     depends_on: list[str] = field(default_factory=list)
     params: dict = field(default_factory=dict)
+    output_transforms: dict = field(default_factory=dict)
+    input_transforms: dict = field(default_factory=dict)
 
 ############################################################################
 

@@ -56,14 +56,18 @@ class PromptHandler(ActionHandler):
             )
 
         prompt_id = inputs["id"][0].get("text", "")
-        variables_raw = inputs["variables"][0].get("text", "{}")
 
-        try:
-            variables = json.loads(variables_raw)
-        except json.JSONDecodeError as e:
-            raise HandlerError(
-                f"prompt 'variables' must be valid JSON: {e}"
-            )
+        variables_input = inputs["variables"][0]
+        if isinstance(variables_input, dict) and "text" not in variables_input:
+            variables = variables_input
+        else:
+            variables_raw = variables_input.get("text", "{}")
+            try:
+                variables = json.loads(variables_raw)
+            except json.JSONDecodeError as e:
+                raise HandlerError(
+                    f"prompt 'variables' must be valid JSON: {e}"
+                )
 
         if not isinstance(variables, dict):
             raise HandlerError(
