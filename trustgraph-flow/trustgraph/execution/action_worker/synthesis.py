@@ -65,10 +65,23 @@ class LlmSynthesisHandler(ActionHandler):
         key = (invocation.run_id, invocation.step_id)
         self._buffers.pop(key, None)
 
+    @staticmethod
+    def _collect_text(entries):
+        """Concatenate text from all buffered artifact entries."""
+        parts = []
+        for e in entries:
+            if isinstance(e, str):
+                parts.append(e)
+            elif isinstance(e, dict):
+                parts.append(
+                    e.get("text") or e.get("narrative") or ""
+                )
+        return "".join(parts)
+
     async def _generate(self, invocation, inputs):
 
         if "system" in inputs and inputs["system"]:
-            system = inputs["system"][0].get("text", "")
+            system = self._collect_text(inputs["system"])
         else:
             system = (
                 "You are an analyst. Synthesise a clear, structured "
@@ -84,16 +97,18 @@ class LlmSynthesisHandler(ActionHandler):
 
         if "context" in inputs and inputs["context"]:
             prompt_parts.append(
-                "Context:\n" + inputs["context"][0].get("text", "")
+                "Context:\n" + self._collect_text(inputs["context"])
             )
 
         if "goal" in inputs and inputs["goal"]:
             prompt_parts.append(
-                f"Goal: {inputs['goal'][0].get('text', '')}"
+                f"Goal: {self._collect_text(inputs['goal'])}"
             )
 
         if "prompt" in inputs and inputs["prompt"]:
-            prompt_parts.append(inputs["prompt"][0].get("text", ""))
+            prompt_parts.append(
+                self._collect_text(inputs["prompt"])
+            )
 
         if not prompt_parts:
             raise HandlerError(
@@ -105,9 +120,9 @@ class LlmSynthesisHandler(ActionHandler):
 
         response_format = None
         if "response-format" in inputs and inputs["response-format"]:
-            response_format = (
-                inputs["response-format"][0].get("text")
-            )
+            response_format = self._collect_text(
+                inputs["response-format"]
+            ) or None
 
         logger.info(f"LLM synthesis: {len(full_prompt)} chars input")
 

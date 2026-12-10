@@ -15,6 +15,7 @@ class OrchestratorRequestTranslator(MessageTranslator):
             operation=data.get("operation", "plan-execute"),
             plan=data.get("plan", ""),
             workflow=data.get("workflow", ""),
+            bindings=data.get("bindings", ""),
         )
 
     def encode(self, obj: OrchestratorRequest) -> Dict[str, Any]:
@@ -30,6 +31,8 @@ class OrchestratorRequestTranslator(MessageTranslator):
             result["plan"] = obj.plan
         if obj.workflow:
             result["workflow"] = obj.workflow
+        if obj.bindings:
+            result["bindings"] = obj.bindings
         return result
 
 

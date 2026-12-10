@@ -24,6 +24,9 @@ class OrchestratorRequest:
     # Workflow name — config key for a stored plan, used when
     # operation is "execute-workflow".
     workflow: str = ""
+    # Input bindings — JSON string mapping input names to artifact
+    # dicts, used to supply values for input: params in a plan.
+    bindings: str = ""
     # Continuation state — empty for new goals, populated for step
     # re-invocations via the "next" queue.
     plan_id: str = ""

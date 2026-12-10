@@ -35,6 +35,7 @@ class PlannerResponse:
     run_id: str = ""
     plan_id: str = ""
     steps: list[ExecutionPlanStep] = field(default_factory=list)
+    inputs: dict = field(default_factory=dict)
 
 planner_request_queue = queue('planner', cls='request')
 planner_response_queue = queue('planner', cls='response')

@@ -259,13 +259,27 @@ class Processor(FlowProcessor):
             return
 
         try:
-            steps = json.loads(request.plan)
+            parsed = json.loads(request.plan)
         except (json.JSONDecodeError, TypeError) as e:
             await self._send_error(
                 flow, response_id, run_id, "",
                 "invalid-request", f"Invalid plan JSON: {e}",
             )
             return
+
+        steps = parsed.get("steps", [])
+        bindings = parsed.get("bindings", {})
+
+        if request.bindings:
+            try:
+                bindings.update(json.loads(request.bindings))
+            except (json.JSONDecodeError, TypeError) as e:
+                await self._send_error(
+                    flow, response_id, run_id, "",
+                    "invalid-request",
+                    f"Invalid bindings JSON: {e}",
+                )
+                return
 
         plan_id = str(uuid.uuid4())
 
@@ -275,7 +289,7 @@ class Processor(FlowProcessor):
 
         await self._execute_plan(
             run_id, plan_id, response_id, steps, flow,
-            request.user_context,
+            request.user_context, bindings=bindings,
         )
 
         duration = time.monotonic() - t0
@@ -308,9 +322,7 @@ class Processor(FlowProcessor):
             )
             return
 
-        steps = workflow if isinstance(workflow, list) else workflow.get(
-            "steps", [],
-        )
+        steps = workflow.get("steps", [])
 
         if not steps:
             await self._send_error(
@@ -319,6 +331,18 @@ class Processor(FlowProcessor):
                 f"Workflow '{request.workflow}' has no steps",
             )
             return
+
+        bindings = {}
+        if request.bindings:
+            try:
+                bindings = json.loads(request.bindings)
+            except (json.JSONDecodeError, TypeError) as e:
+                await self._send_error(
+                    flow, response_id, run_id, "",
+                    "invalid-request",
+                    f"Invalid bindings JSON: {e}",
+                )
+                return
 
         plan_id = str(uuid.uuid4())
 
@@ -329,7 +353,7 @@ class Processor(FlowProcessor):
 
         await self._execute_plan(
             run_id, plan_id, response_id, steps, flow,
-            request.user_context,
+            request.user_context, bindings=bindings,
         )
 
         duration = time.monotonic() - t0
@@ -418,7 +442,7 @@ class Processor(FlowProcessor):
 
     async def _execute_plan(
         self, run_id, plan_id, response_id, steps, flow,
-        user_context,
+        user_context, bindings=None,
     ):
 
         step_map = {s["step-id"]: s for s in steps}
@@ -465,16 +489,27 @@ class Processor(FlowProcessor):
                     src_step, src_output = parts
                     ref_edges[(src_step, src_output)].append((sid, port))
                     step_ref_sources[sid][port] = (src_step, src_output)
+                elif isinstance(value, str) and value.startswith("input:"):
+                    input_name = value[6:]
+                    if bindings and input_name in bindings:
+                        literal_params[sid][port] = bindings[input_name]
+                    else:
+                        raise RuntimeError(
+                            f"No binding for input '{input_name}' "
+                            f"referenced by step '{sid}' port '{port}'"
+                        )
                 elif isinstance(value, dict):
                     literal_params[sid][port] = value
                 else:
                     raise RuntimeError(
                         f"Unexpected param value for '{port}': "
-                        f"expected artifact dict or ref: string, "
+                        f"expected artifact dict, ref: or "
+                        f"input: string, "
                         f"got {type(value).__name__}"
                     )
 
         finalized = set()
+        seen_outputs = defaultdict(set)
         terminal_done = set()
         sessions = {}
         policy = flow("policy-request")
@@ -599,6 +634,8 @@ class Processor(FlowProcessor):
 
                     for output_name, entry in artifacts.items():
 
+                        seen_outputs[step_id].add(output_name)
+
                         transform = output_transforms.get(
                             (step_id, output_name),
                         )
@@ -632,10 +669,15 @@ class Processor(FlowProcessor):
                         )
 
                     if resp.is_final:
-                        for output_name in artifacts:
+                        outputs_to_finalize = (
+                            set(artifacts.keys())
+                            or seen_outputs[step_id]
+                        )
+
+                        for output_name in outputs_to_finalize:
                             finalized.add((step_id, output_name))
 
-                        for output_name in artifacts:
+                        for output_name in outputs_to_finalize:
                             targets = ref_edges.get(
                                 (step_id, output_name), [],
                             )
