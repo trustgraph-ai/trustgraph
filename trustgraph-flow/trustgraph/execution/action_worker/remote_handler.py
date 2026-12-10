@@ -63,6 +63,9 @@ class RemoteActionHandler(ActionHandler):
                     is_final=resp.is_final,
                 )
                 await invocation._sender(action_resp)
+
+            for port_name in self.outputs:
+                invocation._output_closed[port_name] = True
         finally:
             session.close()
             self._sessions.pop(key, None)

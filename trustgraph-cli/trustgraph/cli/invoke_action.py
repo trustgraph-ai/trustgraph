@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import sys
+import uuid
 from trustgraph.api import Api
 
 default_url = os.getenv("TRUSTGRAPH_URL", 'http://localhost:8888/')
@@ -43,18 +44,6 @@ def main():
         '-f', '--flow-id',
         default="default",
         help='Flow ID (default: default)',
-    )
-
-    parser.add_argument(
-        '-r', '--run-id',
-        default="run-cli",
-        help='Run ID (default: run-cli)',
-    )
-
-    parser.add_argument(
-        '-s', '--step-id',
-        default="step-cli",
-        help='Step ID (default: step-cli)',
     )
 
     parser.add_argument(
@@ -170,8 +159,8 @@ def main():
             for chunk in socket._send_request_sync(
                 "action", args.flow_id,
                 {
-                    "run-id": args.run_id,
-                    "step-id": args.step_id,
+                    "run-id": f"run-cli-{uuid.uuid4().hex[:8]}",
+                    "step-id": "step-1",
                     "capability": args.capability,
                     "params": params,
                 },
