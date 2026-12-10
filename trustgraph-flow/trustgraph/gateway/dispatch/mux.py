@@ -283,28 +283,30 @@ class Mux:
 
     async def maybe_tidy_workers(self, workers):
 
-        while True:
+        if not workers:
+            return
 
-            try:
+        if not any(w.done() for w in workers):
+            await asyncio.wait(
+                workers,
+                timeout=WORKER_CLOSE_WAIT,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
 
-                await asyncio.wait_for(
-                    asyncio.shield(workers[0]),
-                    WORKER_CLOSE_WAIT
-                )
+        remaining = []
+        for worker in workers:
+            if worker.done():
+                if not worker.cancelled():
+                    exc = worker.exception()
+                    if exc is not None:
+                        logger.error(
+                            f"Worker task failed: {exc}",
+                            exc_info=(type(exc), exc, exc.__traceback__),
+                        )
+            else:
+                remaining.append(worker)
 
-                # worker[0] now stopped
-                # FIXME: Delete reference???
-
-                workers.pop(0)
-
-                if len(workers) == 0:
-                    break
-
-                # Loop iterates to try the next worker
-
-            except TimeoutError:
-                # worker[0] still running, move on
-                break
+        workers[:] = remaining
 
     async def start_request_task(
         self, ws, id, workspace, flow, svc, request, workers,
@@ -370,6 +372,8 @@ class Mux:
 
         while self.running.get():
 
+            request_id = None
+
             try:
 
                 if len(workers) > 0:
@@ -377,7 +381,7 @@ class Mux:
 
                 # Get next request on queue
                 item = await asyncio.wait_for(self.q.get(), 1)
-                id, workspace, flow, svc, request = item
+                request_id, workspace, flow, svc, request = item
 
             except TimeoutError:
                 continue
@@ -385,11 +389,14 @@ class Mux:
             except Exception as e:
                 # This is an internal working error, may not be recoverable
                 logger.error(f"Run prepare exception: {e}", exc_info=True)
-                await self.ws.send_json({
-                    "id": id,
-                    "error": {"message": str(e), "type": "error"},
-                    "complete": True,
-                })
+                if self.ws:
+                    error_resp = {
+                        "error": {"message": str(e), "type": "error"},
+                        "complete": True,
+                    }
+                    if request_id is not None:
+                        error_resp["id"] = request_id
+                    await self.ws.send_json(error_resp)
                 self.running.stop()
 
                 if self.ws:
@@ -401,16 +408,17 @@ class Mux:
             try:
 
                 await self.start_request_task(
-                    self.ws, id, workspace, flow, svc, request, workers
+                    self.ws, request_id, workspace, flow, svc, request, workers
                 )
 
             except Exception as e:
                 logger.error(f"Exception in mux: {e}", exc_info=True)
-                await self.ws.send_json({
-                    "id": id,
-                    "error": {"message": str(e), "type": "error"},
-                    "complete": True,
-                })
+                if self.ws:
+                    await self.ws.send_json({
+                        "id": request_id,
+                        "error": {"message": str(e), "type": "error"},
+                        "complete": True,
+                    })
 
         self.running.stop()
 

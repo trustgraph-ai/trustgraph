@@ -59,9 +59,9 @@ def main():
 
     parser.add_argument(
         '--operation',
-        choices=['auto', 'execute-plan', 'execute-workflow'],
-        default='auto',
-        help='Operation mode (default: auto)',
+        choices=['plan-execute', 'execute-plan', 'execute-workflow'],
+        default='plan-execute',
+        help='Operation mode (default: plan-execute)',
     )
 
     parser.add_argument(
@@ -75,6 +75,11 @@ def main():
     )
 
     parser.add_argument(
+        '--bindings-file',
+        help='Path to a JSON bindings file (input values for parameterised plans)',
+    )
+
+    parser.add_argument(
         'goal',
         nargs='?',
         help='Goal for the orchestrator (or read from stdin if not provided)',
@@ -84,7 +89,7 @@ def main():
 
     kwargs = {}
 
-    if args.operation != 'auto':
+    if args.operation != 'plan-execute':
         kwargs['operation'] = args.operation
 
     if args.operation == 'execute-plan':
@@ -102,8 +107,12 @@ def main():
             sys.exit(1)
         kwargs['workflow'] = args.workflow
 
+    if args.bindings_file:
+        with open(args.bindings_file) as f:
+            kwargs['bindings'] = f.read()
+
     goal = args.goal or ""
-    if args.operation == 'auto':
+    if args.operation == 'plan-execute':
         if goal is None or goal == "":
             if sys.stdin.isatty():
                 print("Enter goal (Ctrl-D to finish):", file=sys.stderr)
@@ -161,14 +170,16 @@ def _run_streaming(flow, goal, run_id, **kwargs):
                 seen_ports.add(key)
                 print(f"--- {step_id}/{port} ({artifact_type}) ---")
 
-            if artifact_type == "TabularArtifact":
+            if artifact_type in ("ReportArtifact", "TextBlobArtifact"):
+                text = artifact.get(
+                    "narrative" if artifact_type == "ReportArtifact"
+                    else "text", ""
+                )
+                print(text, end="", flush=True)
+            elif artifact_type == "TabularArtifact":
                 _print_tabular(artifact)
-            elif artifact_type == "TextBlobArtifact":
-                _print_text_blob(artifact)
             elif artifact_type == "SubgraphArtifact":
                 _print_subgraph(artifact)
-            elif artifact_type == "ReportArtifact":
-                _print_report(artifact)
             elif artifact_type == "GeoJsonArtifact":
                 _print_geojson(artifact)
             else:

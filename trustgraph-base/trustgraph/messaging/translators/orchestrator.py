@@ -12,9 +12,10 @@ class OrchestratorRequestTranslator(MessageTranslator):
             run_id=data.get("run-id", ""),
             goal=data.get("goal", ""),
             user_context=dict_to_dataclass(uc, UserContext) if uc else None,
-            operation=data.get("operation", "auto"),
+            operation=data.get("operation", "plan-execute"),
             plan=data.get("plan", ""),
             workflow=data.get("workflow", ""),
+            bindings=data.get("bindings", ""),
         )
 
     def encode(self, obj: OrchestratorRequest) -> Dict[str, Any]:
@@ -24,12 +25,14 @@ class OrchestratorRequestTranslator(MessageTranslator):
         }
         if obj.user_context:
             result["user-context"] = dataclass_to_dict(obj.user_context)
-        if obj.operation and obj.operation != "auto":
+        if obj.operation and obj.operation != "plan-execute":
             result["operation"] = obj.operation
         if obj.plan:
             result["plan"] = obj.plan
         if obj.workflow:
             result["workflow"] = obj.workflow
+        if obj.bindings:
+            result["bindings"] = obj.bindings
         return result
 
 

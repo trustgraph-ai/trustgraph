@@ -39,7 +39,7 @@ multiplexing (message property `id` identifies the stream).
 The orchestrator supports three operation modes, selected by the
 `operation` field on `OrchestratorRequest`:
 
-### `auto` (default) — Goal to execution
+### `plan-execute` (default) — Goal to execution
 
 The caller provides a natural-language `goal`.  The orchestrator
 calls the planner to produce a DAG, optionally runs pre-flight
@@ -418,7 +418,7 @@ class OrchestratorRequest:
     run_id: str = ""
     goal: str = ""
     user_context: UserContext | None = None
-    operation: str = "auto"      # auto | execute-plan | execute-workflow
+    operation: str = "plan-execute"  # plan-execute | execute-plan | execute-workflow
     plan: str = ""               # JSON plan for execute-plan
     workflow: str = ""           # config key for execute-workflow
 ```

@@ -199,3 +199,91 @@ class TestMux:
             "error": {"message": "Invalid JSON", "type": "error"},
             "complete": True,
         })
+
+    @pytest.mark.asyncio
+    async def test_maybe_tidy_workers_empty(self):
+        """maybe_tidy_workers should handle an empty worker list cleanly."""
+        mux = Mux(
+            dispatcher_manager=MagicMock(),
+            ws=AsyncMock(),
+            running=MagicMock(),
+            auth=MagicMock(),
+        )
+        workers = []
+        await mux.maybe_tidy_workers(workers)
+        assert workers == []
+
+    @pytest.mark.asyncio
+    async def test_maybe_tidy_workers_no_head_of_line_blocking(self):
+        """Completed workers behind a slow worker must still be pruned."""
+        mux = Mux(
+            dispatcher_manager=MagicMock(),
+            ws=AsyncMock(),
+            running=MagicMock(),
+            auth=MagicMock(),
+        )
+
+        gate = asyncio.Event()
+
+        async def slow():
+            await gate.wait()
+
+        async def fast():
+            return "done"
+
+        slow_task = asyncio.create_task(slow())
+        fast_task = asyncio.create_task(fast())
+        await asyncio.sleep(0)  # Let fast_task complete while slow_task waits
+
+        workers = [slow_task, fast_task]
+        await mux.maybe_tidy_workers(workers)
+
+        assert workers == [slow_task]
+        gate.set()
+        await slow_task
+
+    @pytest.mark.asyncio
+    async def test_maybe_tidy_workers_prunes_failed_worker_safely(self):
+        """A worker that raises an exception is pruned without crashing Mux."""
+        mux = Mux(
+            dispatcher_manager=MagicMock(),
+            ws=AsyncMock(),
+            running=MagicMock(),
+            auth=MagicMock(),
+        )
+
+        async def failing():
+            raise RuntimeError("boom")
+
+        failed_task = asyncio.create_task(failing())
+        await asyncio.sleep(0)
+
+        workers = [failed_task]
+        await mux.maybe_tidy_workers(workers)
+
+        assert workers == []
+
+    @pytest.mark.asyncio
+    async def test_run_prepare_exception_without_request_id(self):
+        """An error before dequeuing an item must not raise UnboundLocalError."""
+        mock_ws = AsyncMock()
+        mock_running = MagicMock()
+        mock_running.get.side_effect = [True, False]
+
+        mux = Mux(
+            dispatcher_manager=MagicMock(),
+            ws=mock_ws,
+            running=mock_running,
+            auth=MagicMock(),
+        )
+        mux.q = MagicMock()
+        mux.q.get = AsyncMock(side_effect=RuntimeError("queue failure"))
+
+        await mux.run()
+
+        mock_ws.send_json.assert_called_once_with({
+            "error": {"message": "queue failure", "type": "error"},
+            "complete": True,
+        })
+        mock_running.stop.assert_called()
+        mock_ws.close.assert_called_once()

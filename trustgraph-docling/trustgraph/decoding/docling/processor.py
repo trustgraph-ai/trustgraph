@@ -234,19 +234,19 @@ class Processor(DocumentDecoderBase):
     async def _on_message_hybrid(self, msg, consumer, flow):
 
         v = msg.value()
+        doc_label = v.document_id or v.metadata.id
 
         logger.info(f"Decoding {v.metadata.id} (hybrid mode)...")
 
-        blob, mime_type, source_doc_id = await self.fetch_blob(v, flow)
-        doc_uri_str = document_uri(source_doc_id)
-
         try:
+            blob, mime_type, source_doc_id = await self.fetch_blob(v, flow)
+            doc_uri_str = document_uri(source_doc_id)
             doc = self.convert_document(
                 blob, mime_type, name_hint=source_doc_id,
             )
         except Exception as e:
             logger.error(
-                f"Failed to convert {source_doc_id}: "
+                f"Failed to convert {doc_label}: "
                 f"{type(e).__name__}: {e}",
                 exc_info=True,
             )
