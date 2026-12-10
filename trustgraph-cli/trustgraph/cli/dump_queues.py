@@ -67,6 +67,13 @@ def format_message(queue_name, msg):
     """Format a message with timestamp and queue name."""
     timestamp = datetime.now().isoformat()
 
+    properties = {}
+    try:
+        if hasattr(msg, 'properties'):
+            properties = msg.properties() or {}
+    except Exception:
+        pass
+
     try:
         value = msg.value() if hasattr(msg, 'value') else msg
         parsed = to_dict(value)
@@ -81,9 +88,13 @@ def format_message(queue_name, msg):
     except Exception as e:
         body = f"<Error formatting message: {e}>\n{str(msg)}"
 
-    # Format the output
     header = f"\n{'='*80}\n[{timestamp}] Queue: {queue_name}\n{'='*80}\n"
-    return header + body + "\n"
+
+    if properties:
+        props_str = json.dumps(properties, indent=2, default=str)
+        header += f"Properties: {props_str}\n"
+
+    return header + body + "\n", properties
 
 
 async def monitor_queue(consumer, queue_name, central_queue, shutdown_event):
@@ -115,8 +126,9 @@ async def monitor_queue(consumer, queue_name, central_queue, shutdown_event):
                     shutdown_task.cancel()
                     msg = receive_task.result()
                     timestamp = datetime.now()
-                    formatted = format_message(queue_name, msg)
-                    await central_queue.put((timestamp, queue_name, formatted))
+                    formatted, properties = format_message(queue_name, msg)
+                    msg_id = properties.get("id")
+                    await central_queue.put((timestamp, queue_name, formatted, msg_id))
                     await consumer.acknowledge(msg)
 
             except asyncio.CancelledError:
@@ -125,7 +137,7 @@ async def monitor_queue(consumer, queue_name, central_queue, shutdown_event):
     except Exception as e:
         if not shutdown_event.is_set():
             error_msg = f"\n{'='*80}\n[{datetime.now().isoformat()}] ERROR in monitor for {queue_name}\n{'='*80}\n{e}\n"
-            await central_queue.put((datetime.now(), queue_name, error_msg))
+            await central_queue.put((datetime.now(), queue_name, error_msg, None))
 
 
 async def log_writer(central_queue, file_handle, shutdown_event, console_output=True):
@@ -141,8 +153,7 @@ async def log_writer(central_queue, file_handle, shutdown_event, console_output=
     try:
         while not shutdown_event.is_set():
             try:
-                # Wait for messages with timeout to check shutdown flag
-                timestamp, queue_name, formatted_msg = await asyncio.wait_for(
+                timestamp, queue_name, formatted_msg, msg_id = await asyncio.wait_for(
                     central_queue.get(), timeout=0.5
                 )
 
@@ -153,16 +164,18 @@ async def log_writer(central_queue, file_handle, shutdown_event, console_output=
                 # Print abbreviated message to console
                 if console_output:
                     time_str = timestamp.strftime('%H:%M:%S')
-                    print(f"[{time_str}] {queue_name}: Message received")
+                    if msg_id:
+                        print(f"[{time_str}] {queue_name}: id={msg_id}")
+                    else:
+                        print(f"[{time_str}] {queue_name}: Message received")
             except asyncio.TimeoutError:
-                # No message, check shutdown flag again
                 continue
 
     finally:
         # Flush remaining messages after shutdown
         while not central_queue.empty():
             try:
-                timestamp, queue_name, formatted_msg = central_queue.get_nowait()
+                timestamp, queue_name, formatted_msg, msg_id = central_queue.get_nowait()
                 file_handle.write(formatted_msg)
                 file_handle.flush()
             except asyncio.QueueEmpty:
