@@ -16,11 +16,14 @@ class ActionSession:
 
     async def send_input(
         self, run_id, step_id, capability, port, artifact,
-        is_final, user_context=None,
+        is_final, user_context=None, artifact_type=None,
     ):
         params = ""
         if artifact is not None:
-            params = json.dumps({"artifact": artifact})
+            entry = {"artifact": artifact}
+            if artifact_type:
+                entry["artifact-type"] = artifact_type
+            params = json.dumps(entry)
 
         await self._client.producer.send(
             ActionRequest(

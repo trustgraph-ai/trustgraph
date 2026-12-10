@@ -58,6 +58,23 @@ def main():
     )
 
     parser.add_argument(
+        '--operation',
+        choices=['auto', 'execute-plan', 'execute-workflow'],
+        default='auto',
+        help='Operation mode (default: auto)',
+    )
+
+    parser.add_argument(
+        '--plan-file',
+        help='Path to a JSON plan file (for execute-plan operation)',
+    )
+
+    parser.add_argument(
+        '--workflow',
+        help='Workflow name (for execute-workflow operation)',
+    )
+
+    parser.add_argument(
         'goal',
         nargs='?',
         help='Goal for the orchestrator (or read from stdin if not provided)',
@@ -65,15 +82,35 @@ def main():
 
     args = parser.parse_args()
 
-    goal = args.goal
-    if goal is None:
-        if sys.stdin.isatty():
-            print("Enter goal (Ctrl-D to finish):", file=sys.stderr)
-        goal = sys.stdin.read().strip()
+    kwargs = {}
 
-    if not goal:
-        print("Error: no goal provided", file=sys.stderr)
-        sys.exit(1)
+    if args.operation != 'auto':
+        kwargs['operation'] = args.operation
+
+    if args.operation == 'execute-plan':
+        if not args.plan_file:
+            print("Error: --plan-file required for execute-plan",
+                  file=sys.stderr)
+            sys.exit(1)
+        with open(args.plan_file) as f:
+            kwargs['plan'] = f.read()
+
+    if args.operation == 'execute-workflow':
+        if not args.workflow:
+            print("Error: --workflow required for execute-workflow",
+                  file=sys.stderr)
+            sys.exit(1)
+        kwargs['workflow'] = args.workflow
+
+    goal = args.goal or ""
+    if args.operation == 'auto':
+        if goal is None or goal == "":
+            if sys.stdin.isatty():
+                print("Enter goal (Ctrl-D to finish):", file=sys.stderr)
+            goal = sys.stdin.read().strip()
+        if not goal:
+            print("Error: no goal provided", file=sys.stderr)
+            sys.exit(1)
 
     try:
 
@@ -85,9 +122,9 @@ def main():
 
         try:
             if args.json:
-                _run_json(flow, goal, args.run_id)
+                _run_json(flow, goal, args.run_id, **kwargs)
             else:
-                _run_streaming(flow, goal, args.run_id)
+                _run_streaming(flow, goal, args.run_id, **kwargs)
         finally:
             socket.close()
 
@@ -96,16 +133,16 @@ def main():
         sys.exit(1)
 
 
-def _run_json(flow, goal, run_id):
-    result = flow.orchestrator(goal, run_id=run_id)
+def _run_json(flow, goal, run_id, **kwargs):
+    result = flow.orchestrator(goal, run_id=run_id, **kwargs)
     print(json.dumps(result, indent=2))
 
 
-def _run_streaming(flow, goal, run_id):
+def _run_streaming(flow, goal, run_id, **kwargs):
     header_printed = False
     seen_ports = set()
 
-    for chunk in flow.orchestrator_stream(goal, run_id=run_id):
+    for chunk in flow.orchestrator_stream(goal, run_id=run_id, **kwargs):
         if not header_printed:
             print(f"Run:  {chunk.get('run-id', '?')}")
             print(f"Plan: {chunk.get('plan-id', '?')}")
