@@ -94,6 +94,33 @@ class DocumentDecoderBase(FlowProcessor):
             None, lambda: list(self.decode_pages(blob, mime_type))
         )
 
+    async def _fetch_from_librarian(self, document_id, flow):
+        """
+        Fetch document metadata and decoded bytes from librarian.
+        Returns (blob, mime_type).
+        """
+        logger.info(
+            f"Fetching document {document_id} from librarian..."
+        )
+
+        doc_meta = await flow.librarian.fetch_document_metadata(
+            document_id=document_id,
+        )
+        mime_type = doc_meta.kind if doc_meta else None
+
+        content = await flow.librarian.fetch_document_content(
+            document_id=document_id,
+        )
+
+        if isinstance(content, str):
+            content = content.encode('utf-8')
+        blob = base64.b64decode(content)
+
+        logger.info(
+            f"Fetched {len(blob)} bytes, mime: {mime_type}"
+        )
+        return blob, mime_type
+
     async def fetch_blob(self, msg_value, flow):
         """
         Fetch document content from librarian or inline data.
@@ -103,25 +130,8 @@ class DocumentDecoderBase(FlowProcessor):
         mime_type = None
 
         if v.document_id:
-            logger.info(
-                f"Fetching document {v.document_id} from librarian..."
-            )
-
-            doc_meta = await flow.librarian.fetch_document_metadata(
-                document_id=v.document_id,
-            )
-            mime_type = doc_meta.kind if doc_meta else None
-
-            content = await flow.librarian.fetch_document_content(
-                document_id=v.document_id,
-            )
-
-            if isinstance(content, str):
-                content = content.encode('utf-8')
-            blob = base64.b64decode(content)
-
-            logger.info(
-                f"Fetched {len(blob)} bytes, mime: {mime_type}"
+            blob, mime_type = await self._fetch_from_librarian(
+                v.document_id, flow,
             )
         else:
             blob = base64.b64decode(v.data)
@@ -133,17 +143,17 @@ class DocumentDecoderBase(FlowProcessor):
     async def on_message(self, msg, consumer, flow):
 
         v = msg.value()
+        doc_label = v.document_id or v.metadata.id
 
         logger.info(f"Decoding {v.metadata.id}...")
 
-        blob, mime_type, source_doc_id = await self.fetch_blob(v, flow)
-        doc_uri_str = document_uri(source_doc_id)
-
         try:
+            blob, mime_type, source_doc_id = await self.fetch_blob(v, flow)
+            doc_uri_str = document_uri(source_doc_id)
             pages = await self._decode_pages_async(blob, mime_type)
         except Exception as e:
             logger.error(
-                f"Failed to decode {source_doc_id}: "
+                f"Failed to decode {doc_label}: "
                 f"{type(e).__name__}: {e}",
                 exc_info=True,
             )
@@ -220,22 +230,8 @@ class DocumentDecoderBase(FlowProcessor):
                 f"Decode request {id}: document={document_id} mode={mode}"
             )
 
-            doc_meta = await flow.librarian.fetch_document_metadata(
-                document_id=document_id,
-            )
-            mime_type = doc_meta.kind if doc_meta else None
-
-            content = await flow.librarian.fetch_document_content(
-                document_id=document_id,
-            )
-
-            if isinstance(content, str):
-                content = content.encode('utf-8')
-            blob = base64.b64decode(content)
-
-            logger.info(
-                f"Decode request {id}: fetched {len(blob)} bytes, "
-                f"mime={mime_type}"
+            blob, mime_type = await self._fetch_from_librarian(
+                document_id, flow,
             )
 
             pages = await self._decode_pages_async(blob, mime_type)

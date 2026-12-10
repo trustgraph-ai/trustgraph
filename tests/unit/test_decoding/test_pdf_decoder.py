@@ -253,6 +253,52 @@ class TestPdfDecoderProcessor(IsolatedAsyncioTestCase):
         mock_launch.assert_called_once_with("document-decoder",
             "\nSimple decoder, accepts PDF documents on input, outputs pages from the\nPDF document as text as separate output objects.\n\nSupports both inline document data and fetching from librarian via Pulsar\nfor large documents.\n")
 
+    @patch('trustgraph.decoding.pdf.pdf_decoder.PdfReader')
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    async def test_on_message_handles_fetch_blob_error_gracefully(self, mock_pdf_reader_class):
+        """Test that librarian/base64 errors during fetch_blob are handled without raising"""
+        mock_metadata = Metadata(id="test-doc")
+        mock_document = Document(metadata=mock_metadata, document_id="doc-missing")
+        mock_msg = MagicMock()
+        mock_msg.value.return_value = mock_document
+
+        mock_output_flow = AsyncMock()
+        mock_triples_flow = AsyncMock()
+        mock_flow = MagicMock(side_effect=lambda name: {
+            "output": mock_output_flow,
+            "triples": mock_triples_flow,
+        }.get(name))
+        mock_flow.librarian.fetch_document_metadata = AsyncMock(
+            side_effect=RuntimeError("Document not found")
+        )
+
+        processor = Processor(id='test-pdf-decoder', taskgroup=AsyncMock())
+
+        await processor.on_message(mock_msg, None, mock_flow)
+
+        mock_pdf_reader_class.assert_not_called()
+        mock_output_flow.send.assert_not_called()
+        mock_triples_flow.send.assert_not_called()
+
+    @patch('trustgraph.decoding.pdf.pdf_decoder.PdfReader')
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    async def test_on_message_handles_invalid_base64_gracefully(self, mock_pdf_reader_class):
+        """Test that invalid inline base64 data does not escape on_message"""
+        mock_metadata = Metadata(id="test-doc")
+        mock_document = Document(metadata=mock_metadata, data="not!valid!base64!!!")
+        mock_msg = MagicMock()
+        mock_msg.value.return_value = mock_document
+
+        mock_output_flow = AsyncMock()
+        mock_flow = MagicMock(return_value=mock_output_flow)
+
+        processor = Processor(id='test-pdf-decoder', taskgroup=AsyncMock())
+
+        await processor.on_message(mock_msg, None, mock_flow)
+
+        mock_pdf_reader_class.assert_not_called()
+        mock_output_flow.send.assert_not_called()
+
 
 if __name__ == '__main__':
     pytest.main([__file__])
