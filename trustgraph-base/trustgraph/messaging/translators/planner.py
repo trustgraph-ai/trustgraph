@@ -55,6 +55,8 @@ class PlannerResponseTranslator(MessageTranslator):
             for s in obj.steps
         ]
 
+        result["inputs"] = obj.inputs
+
         return result
 
     def encode_with_completion(

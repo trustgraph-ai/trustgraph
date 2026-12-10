@@ -75,6 +75,11 @@ def main():
     )
 
     parser.add_argument(
+        '--bindings-file',
+        help='Path to a JSON bindings file (input values for parameterised plans)',
+    )
+
+    parser.add_argument(
         'goal',
         nargs='?',
         help='Goal for the orchestrator (or read from stdin if not provided)',
@@ -101,6 +106,10 @@ def main():
                   file=sys.stderr)
             sys.exit(1)
         kwargs['workflow'] = args.workflow
+
+    if args.bindings_file:
+        with open(args.bindings_file) as f:
+            kwargs['bindings'] = f.read()
 
     goal = args.goal or ""
     if args.operation == 'plan-execute':
