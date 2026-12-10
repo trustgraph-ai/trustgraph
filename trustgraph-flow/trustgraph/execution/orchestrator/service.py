@@ -215,7 +215,7 @@ class Processor(FlowProcessor):
             request = msg.value()
             response_id = msg.properties()["id"]
 
-            operation = request.operation or "auto"
+            operation = request.operation or "plan-execute"
 
             if operation == "execute-plan":
                 await self._on_execute_plan(

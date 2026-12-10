@@ -14,10 +14,10 @@ class OrchestratorRequest:
     run_id: str = ""
     goal: str = ""
     user_context: UserContext | None = None
-    # Operation mode: "auto" (plan + execute), "execute-plan" (skip
+    # Operation mode: "plan-execute" (plan + execute), "execute-plan" (skip
     # planner, use the plan field), "execute-workflow" (look up a
     # stored workflow by name from the workflow field).
-    operation: str = "auto"
+    operation: str = "plan-execute"
     # Inline plan — list of step dicts, used when operation is
     # "execute-plan".
     plan: str = ""
