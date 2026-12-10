@@ -83,18 +83,27 @@ class Processor(DocumentDecoderBase):
                 purpose="ocr",
             )
 
-            signed_url = self.mistral.files.get_signed_url(
-                file_id=uploaded_file.id, expiry=1
-            )
+            try:
+                signed_url = self.mistral.files.get_signed_url(
+                    file_id=uploaded_file.id, expiry=1
+                )
 
-            processed = self.mistral.ocr.process(
-                model="mistral-ocr-latest",
-                include_image_base64=True,
-                document={
-                    "type": "document_url",
-                    "document_url": signed_url.url,
-                }
-            )
+                processed = self.mistral.ocr.process(
+                    model="mistral-ocr-latest",
+                    include_image_base64=True,
+                    document={
+                        "type": "document_url",
+                        "document_url": signed_url.url,
+                    }
+                )
+            finally:
+                try:
+                    self.mistral.files.delete(file_id=uploaded_file.id)
+                except Exception as e:
+                    logger.warning(
+                        f"Failed to delete temporary Mistral file "
+                        f"{uploaded_file.id}: {e}"
+                    )
 
             for page in processed.pages:
                 global_page_num += 1

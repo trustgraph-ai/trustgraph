@@ -124,6 +124,37 @@ class TestMistralOcrProcessor(IsolatedAsyncioTestCase):
             file_id="file-123", expiry=1
         )
         mock_mistral.ocr.process.assert_called_once()
+        mock_mistral.files.delete.assert_called_once_with(file_id="file-123")
+
+    @patch('trustgraph.decoding.mistral_ocr.processor.Mistral')
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    async def test_ocr_deletes_uploaded_file_on_error(
+        self, mock_mistral_class
+    ):
+        """Uploaded temporary file should be deleted even if OCR processing fails"""
+        mock_mistral = MagicMock()
+        mock_mistral_class.return_value = mock_mistral
+        mock_mistral.files.upload.return_value = MagicMock(id="file-err")
+        mock_mistral.files.get_signed_url.return_value = MagicMock(
+            url="https://example.com/signed-url"
+        )
+        mock_mistral.ocr.process.side_effect = RuntimeError("OCR API error")
+
+        mock_pdf_reader = MagicMock()
+        mock_pdf_reader.pages = [MagicMock()]
+
+        processor = Processor(
+            id='test-mistral-ocr',
+            api_key='test-api-key',
+            taskgroup=AsyncMock(),
+        )
+
+        with patch('trustgraph.decoding.mistral_ocr.processor.PdfReader', return_value=mock_pdf_reader):
+            with patch('trustgraph.decoding.mistral_ocr.processor.PdfWriter'):
+                with pytest.raises(RuntimeError, match="OCR API error"):
+                    list(processor.decode_pages(b"fake pdf content"))
+
+        mock_mistral.files.delete.assert_called_once_with(file_id="file-err")
 
     @patch('trustgraph.decoding.mistral_ocr.processor.Mistral')
     @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
