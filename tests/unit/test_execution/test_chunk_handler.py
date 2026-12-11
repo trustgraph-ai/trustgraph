@@ -1,6 +1,7 @@
 """
 Tests for ChunkHandler — input buffering via on_input,
 streaming chunk output via on_inputs_complete.
+Outputs DocumentReferenceArtifact on 'document-id' port.
 """
 
 import json
@@ -25,12 +26,12 @@ def make_invocation(handler, sender=None, chunks=None):
 
     if chunks is None:
         chunks = [
-            FakeChunkRef("doc-1", 0, 0, 100),
-            FakeChunkRef("doc-1", 1, 80, 100),
-            FakeChunkRef("doc-1", 2, 160, 100),
+            FakeChunkRef("urn:chunk:1", 0, 0, 100),
+            FakeChunkRef("urn:chunk:2", 1, 80, 100),
+            FakeChunkRef("urn:chunk:3", 2, 160, 100),
         ]
 
-    async def fake_chunk_stream(document_id, chunk_size=0,
+    async def fake_chunk_stream(document_id="", text="", chunk_size=0,
                                 chunk_overlap=0, timeout=300,
                                 chunk_callback=None):
         for i, chunk in enumerate(chunks):
@@ -64,18 +65,20 @@ class TestChunkHandler:
     def test_has_expected_ports(self):
         h = ChunkHandler()
         assert "document-id" in h.inputs
+        assert "text" in h.inputs
         assert "chunk-size" in h.inputs
         assert "chunk-overlap" in h.inputs
-        assert "chunks" in h.outputs
+        assert "document-id" in h.outputs
 
     @pytest.mark.asyncio
-    async def test_streams_chunks(self):
+    async def test_streams_chunks_from_document_id(self):
         h = ChunkHandler()
         sender = AsyncMock()
         inv = make_invocation(h, sender=sender)
 
         await h.on_input(
-            inv, "document-id", {"text": "doc-1"}, True,
+            inv, "document-id",
+            {"document-id": "https://trustgraph.ai/doc/test"}, True,
         )
         await h.on_inputs_complete(inv)
 
@@ -84,22 +87,35 @@ class TestChunkHandler:
         non_final = [c for c in calls if not c[0][0].is_final]
         final = [c for c in calls if c[0][0].is_final]
 
-        assert len(non_final) == 2
+        assert len(non_final) == 3
         assert len(final) == 1
 
         first = json.loads(non_final[0][0][0].artifacts)
-        chunk = first["chunks"]["artifact"]["chunks"][0]
-        assert chunk["document_id"] == "doc-1"
-        assert chunk["index"] == 0
-        assert chunk["char_offset"] == 0
+        doc_id = first["document-id"]["artifact"]["document-id"]
+        assert doc_id == "urn:chunk:1"
 
         second = json.loads(non_final[1][0][0].artifacts)
-        chunk = second["chunks"]["artifact"]["chunks"][0]
-        assert chunk["index"] == 1
+        doc_id = second["document-id"]["artifact"]["document-id"]
+        assert doc_id == "urn:chunk:2"
 
-        last = json.loads(final[0][0][0].artifacts)
-        chunk = last["chunks"]["artifact"]["chunks"][0]
-        assert chunk["index"] == 2
+        third = json.loads(non_final[2][0][0].artifacts)
+        doc_id = third["document-id"]["artifact"]["document-id"]
+        assert doc_id == "urn:chunk:3"
+
+    @pytest.mark.asyncio
+    async def test_streams_chunks_from_text(self):
+        h = ChunkHandler()
+        sender = AsyncMock()
+        inv = make_invocation(h, sender=sender)
+
+        await h.on_input(
+            inv, "text", {"text": "some long text to chunk"}, True,
+        )
+        await h.on_inputs_complete(inv)
+
+        chunker = inv.flow("chunker-request")
+        call_kwargs = chunker.chunk_stream.call_args[1]
+        assert call_kwargs["text"] == "some long text to chunk"
 
     @pytest.mark.asyncio
     async def test_uses_chunk_stream(self):
@@ -107,7 +123,8 @@ class TestChunkHandler:
         inv = make_invocation(h)
 
         await h.on_input(
-            inv, "document-id", {"text": "doc-1"}, True,
+            inv, "document-id",
+            {"document-id": "https://trustgraph.ai/doc/test"}, True,
         )
         await h.on_inputs_complete(inv)
 
@@ -120,7 +137,8 @@ class TestChunkHandler:
         inv = make_invocation(h)
 
         await h.on_input(
-            inv, "document-id", {"text": "doc-1"}, True,
+            inv, "document-id",
+            {"document-id": "https://trustgraph.ai/doc/test"}, True,
         )
         await h.on_input(
             inv, "chunk-size", {"text": "500"}, True,
@@ -136,7 +154,7 @@ class TestChunkHandler:
         assert call_kwargs["chunk_overlap"] == 50
 
     @pytest.mark.asyncio
-    async def test_missing_document_id_raises(self):
+    async def test_missing_input_raises(self):
         h = ChunkHandler()
         inv = make_invocation(h)
 
@@ -149,7 +167,8 @@ class TestChunkHandler:
         inv = make_invocation(h, sender=AsyncMock())
 
         await h.on_input(
-            inv, "document-id", {"text": "doc-1"}, True,
+            inv, "document-id",
+            {"document-id": "https://trustgraph.ai/doc/test"}, True,
         )
 
         chunker = inv.flow("chunker-request")
@@ -161,7 +180,8 @@ class TestChunkHandler:
         inv = make_invocation(h)
 
         await h.on_input(
-            inv, "document-id", {"text": "doc-1"}, True,
+            inv, "document-id",
+            {"document-id": "https://trustgraph.ai/doc/test"}, True,
         )
         key = (inv.run_id, inv.step_id)
         assert key in h._buffers
@@ -175,7 +195,8 @@ class TestChunkHandler:
         inv = make_invocation(h, sender=AsyncMock())
 
         await h.on_input(
-            inv, "document-id", {"text": "doc-1"}, True,
+            inv, "document-id",
+            {"document-id": "https://trustgraph.ai/doc/test"}, True,
         )
         await h.on_inputs_complete(inv)
 

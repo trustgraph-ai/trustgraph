@@ -1,6 +1,6 @@
 """
-Tests for ExtractionHandler — buffers inputs via
-BufferingActionHandler, calls parameterized extraction service,
+Tests for ExtractionHandler — streaming ActionHandler that processes
+each input immediately, calls parameterized extraction service,
 returns graph (JSON-LD), entity_contexts, and provenance (JSON-LD).
 """
 
@@ -14,7 +14,7 @@ from trustgraph.execution.action_worker.common import HandlerError
 
 
 class FakeTerm:
-    """Schema Term compatible with schema_term_to_dict."""
+    """Schema Term compatible with term_to_dict."""
     def __init__(self, type, iri="", value="", language="", datatype=""):
         self.type = type
         self.iri = iri
@@ -105,6 +105,26 @@ def make_invocation(handler, sender=None, result=None):
     )
 
 
+def make_failing_invocation(handler, error):
+    extractor_client = MagicMock()
+    extractor_client.extract = AsyncMock(side_effect=error)
+
+    def flow_fn(name):
+        if name == handler.flow_name:
+            return extractor_client
+        raise ValueError(f"Unknown flow: {name}")
+
+    return Invocation(
+        run_id="run-1",
+        step_id="step-1",
+        user_context=None,
+        input_ports=handler.inputs,
+        output_ports=handler.outputs,
+        sender=AsyncMock(),
+        flow=flow_fn,
+    )
+
+
 class TestExtractionHandler:
 
     def test_has_expected_ports(self):
@@ -118,7 +138,7 @@ class TestExtractionHandler:
         assert h.flow_name == "extract-relationships-request"
 
     @pytest.mark.asyncio
-    async def test_basic_extraction(self):
+    async def test_basic_extraction_from_text(self):
         h = ExtractionHandler("extract-definitions-request")
         sender = AsyncMock()
         inv = make_invocation(h, sender=sender)
@@ -126,13 +146,12 @@ class TestExtractionHandler:
         await h.on_input(
             inv, "text", {"text": "some text to extract"}, True,
         )
-        await h.on_inputs_complete(inv)
 
         calls = sender.call_args_list
-        final = [c for c in calls if c[0][0].is_final]
-        assert len(final) == 1
+        non_final = [c for c in calls if not c[0][0].is_final]
+        assert len(non_final) == 1
 
-        arts = json.loads(final[0][0][0].artifacts)
+        arts = json.loads(non_final[0][0][0].artifacts)
         artifact = arts["extraction"]["artifact"]
 
         graph = artifact["graph"]
@@ -154,9 +173,8 @@ class TestExtractionHandler:
         inv = make_invocation(h)
 
         await h.on_input(
-            inv, "text", {"text": "some text"}, True,
+            inv, "text", {"text": "some text"}, False,
         )
-        await h.on_inputs_complete(inv)
 
         extractor = inv.flow(h.flow_name)
         call_kwargs = extractor.extract.call_args[1]
@@ -169,84 +187,57 @@ class TestExtractionHandler:
         inv = make_invocation(h)
 
         await h.on_input(
-            inv, "document-id", {"text": "doc-1"}, True,
+            inv, "document-id", {"document-id": "urn:doc:1"}, False,
         )
-        await h.on_inputs_complete(inv)
 
         extractor = inv.flow(h.flow_name)
         call_kwargs = extractor.extract.call_args[1]
         assert call_kwargs["text"] == ""
-        assert call_kwargs["document_id"] == "doc-1"
+        assert call_kwargs["document_id"] == "urn:doc:1"
 
     @pytest.mark.asyncio
-    async def test_neither_input_raises(self):
+    async def test_none_artifact_is_skipped(self):
         h = ExtractionHandler("extract-definitions-request")
         inv = make_invocation(h)
 
-        with pytest.raises(HandlerError, match="text.*document-id"):
-            await h.on_inputs_complete(inv)
+        await h.on_input(inv, "text", None, True)
+
+        extractor = inv.flow(h.flow_name)
+        extractor.extract.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_empty_text_is_skipped(self):
+        h = ExtractionHandler("extract-definitions-request")
+        inv = make_invocation(h)
+
+        await h.on_input(inv, "text", {"text": ""}, True)
+
+        extractor = inv.flow(h.flow_name)
+        extractor.extract.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_timeout_wraps_in_handler_error(self):
         h = ExtractionHandler("extract-definitions-request")
-
-        extractor_client = MagicMock()
-        extractor_client.extract = AsyncMock(
-            side_effect=TimeoutError("timed out"),
-        )
-
-        def flow_fn(name):
-            if name == h.flow_name:
-                return extractor_client
-            raise ValueError(f"Unknown flow: {name}")
-
-        inv = Invocation(
-            run_id="run-1",
-            step_id="step-1",
-            user_context=None,
-            input_ports=h.inputs,
-            output_ports=h.outputs,
-            sender=AsyncMock(),
-            flow=flow_fn,
-        )
-
-        await h.on_input(
-            inv, "text", {"text": "some text"}, True,
+        inv = make_failing_invocation(
+            h, TimeoutError("timed out"),
         )
 
         with pytest.raises(HandlerError, match="timed out"):
-            await h.on_inputs_complete(inv)
+            await h.on_input(
+                inv, "text", {"text": "some text"}, True,
+            )
 
     @pytest.mark.asyncio
     async def test_extraction_failure_wraps_in_handler_error(self):
         h = ExtractionHandler("extract-definitions-request")
-
-        extractor_client = MagicMock()
-        extractor_client.extract = AsyncMock(
-            side_effect=RuntimeError("service down"),
-        )
-
-        def flow_fn(name):
-            if name == h.flow_name:
-                return extractor_client
-            raise ValueError(f"Unknown flow: {name}")
-
-        inv = Invocation(
-            run_id="run-1",
-            step_id="step-1",
-            user_context=None,
-            input_ports=h.inputs,
-            output_ports=h.outputs,
-            sender=AsyncMock(),
-            flow=flow_fn,
-        )
-
-        await h.on_input(
-            inv, "text", {"text": "some text"}, True,
+        inv = make_failing_invocation(
+            h, RuntimeError("service down"),
         )
 
         with pytest.raises(HandlerError, match="Extraction failed"):
-            await h.on_inputs_complete(inv)
+            await h.on_input(
+                inv, "text", {"text": "some text"}, True,
+            )
 
     @pytest.mark.asyncio
     async def test_entity_context_without_chunk_id(self):
@@ -254,6 +245,13 @@ class TestExtractionHandler:
         sender = AsyncMock()
 
         result = FakeExtractionResult(
+            triples=[
+                FakeTriple(
+                    IriTerm("http://ex.org/a"),
+                    IriTerm("http://ex.org/rel"),
+                    LiteralTerm("hello"),
+                ),
+            ],
             entity_contexts=[
                 FakeEntityContext(
                     IriTerm("http://ex.org/a"),
@@ -267,11 +265,12 @@ class TestExtractionHandler:
         await h.on_input(
             inv, "text", {"text": "some text"}, True,
         )
-        await h.on_inputs_complete(inv)
 
-        arts = json.loads(
-            sender.call_args_list[-1][0][0].artifacts
-        )
+        non_final = [
+            c for c in sender.call_args_list
+            if not c[0][0].is_final
+        ]
+        arts = json.loads(non_final[0][0][0].artifacts)
         ec = arts["extraction"]["artifact"]["entity_contexts"][0]
         assert "chunk_id" not in ec
 
@@ -283,27 +282,18 @@ class TestExtractionHandler:
         await h.on_input(
             inv, "text", {"text": "some text"}, True,
         )
-        await h.on_inputs_complete(inv)
 
         extractor = inv.flow("extract-ontology-request")
         extractor.extract.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_timeout_cleans_buffer(self):
+    async def test_on_timeout_is_noop(self):
         h = ExtractionHandler("extract-definitions-request")
         inv = make_invocation(h)
-
-        await h.on_input(
-            inv, "text", {"text": "some text"}, True,
-        )
-        key = (inv.run_id, inv.step_id)
-        assert key in h._buffers
-
         await h.on_timeout(inv)
-        assert key not in h._buffers
 
     @pytest.mark.asyncio
-    async def test_all_outputs_closed(self):
+    async def test_on_inputs_complete_closes_port(self):
         h = ExtractionHandler("extract-definitions-request")
         inv = make_invocation(h, sender=AsyncMock())
 
@@ -313,3 +303,25 @@ class TestExtractionHandler:
         await h.on_inputs_complete(inv)
 
         assert inv.all_outputs_closed is True
+
+    @pytest.mark.asyncio
+    async def test_multiple_inputs_produce_multiple_outputs(self):
+        h = ExtractionHandler("extract-definitions-request")
+        sender = AsyncMock()
+        inv = make_invocation(h, sender=sender)
+
+        await h.on_input(
+            inv, "document-id", {"document-id": "urn:chunk:1"}, False,
+        )
+        await h.on_input(
+            inv, "document-id", {"document-id": "urn:chunk:2"}, False,
+        )
+
+        extractor = inv.flow(h.flow_name)
+        assert extractor.extract.call_count == 2
+
+        non_final = [
+            c for c in sender.call_args_list
+            if not c[0][0].is_final
+        ]
+        assert len(non_final) == 2
