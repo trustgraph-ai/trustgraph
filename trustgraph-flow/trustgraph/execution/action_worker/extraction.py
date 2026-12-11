@@ -2,19 +2,19 @@
 import logging
 
 from . common import (
-    BufferingActionHandler, HandlerError, schema_term_to_dict,
+    ActionHandler, HandlerError, schema_term_to_dict,
     schema_triples_to_jsonld,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class ExtractionHandler(BufferingActionHandler):
+class ExtractionHandler(ActionHandler):
 
     inputs = {
         "text": {"artifact-type": "TextBlobArtifact", "optional": True},
         "document-id": {
-            "artifact-type": "TextBlobArtifact", "optional": True,
+            "artifact-type": "DocumentReferenceArtifact", "optional": True,
         },
     }
     outputs = {
@@ -22,24 +22,32 @@ class ExtractionHandler(BufferingActionHandler):
     }
 
     def __init__(self, flow_name):
-        super().__init__()
         self.flow_name = flow_name
 
-    async def process(self, invocation, inputs):
+    async def on_input(self, invocation, port, artifact, is_final):
+        if artifact is None:
+            return
 
-        text = (
-            inputs["text"][0]["text"]
-            if "text" in inputs else ""
-        )
-        document_id = (
-            inputs["document-id"][0]["text"]
-            if "document-id" in inputs else ""
-        )
+        text = ""
+        document_id = ""
+
+        if port == "text":
+            text = artifact.get("text", "")
+        elif port == "document-id":
+            document_id = artifact.get("document-id", "")
 
         if not text and not document_id:
-            raise HandlerError(
-                "Either 'text' or 'document-id' must be provided"
-            )
+            return
+
+        await self._extract(invocation, text, document_id)
+
+    async def on_inputs_complete(self, invocation):
+        await invocation.close("extraction")
+
+    async def on_timeout(self, invocation):
+        pass
+
+    async def _extract(self, invocation, text, document_id):
 
         logger.info(
             f"Extraction via {self.flow_name}: "
@@ -73,15 +81,13 @@ class ExtractionHandler(BufferingActionHandler):
                 d["chunk_id"] = ec.chunk_id
             return d
 
-        return {
-            "extraction": {
-                "graph": schema_triples_to_jsonld(result.triples),
-                "entity_contexts": [
-                    encode_entity_context(ec)
-                    for ec in result.entity_contexts
-                ],
-                "provenance": schema_triples_to_jsonld(
-                    result.provenance_triples
-                ),
-            }
-        }
+        await invocation.send("extraction", {
+            "graph": schema_triples_to_jsonld(result.triples),
+            "entity_contexts": [
+                encode_entity_context(ec)
+                for ec in result.entity_contexts
+            ],
+            "provenance": schema_triples_to_jsonld(
+                result.provenance_triples
+            ),
+        })
