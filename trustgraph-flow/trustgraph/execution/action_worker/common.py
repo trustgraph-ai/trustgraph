@@ -4,6 +4,11 @@ import logging
 
 from rdflib import Dataset, URIRef, Literal as RdfLiteral, BNode
 
+from trustgraph.encoding.jsonld import (
+    triples_to_jsonld as schema_triples_to_jsonld,
+    term_to_dict as schema_term_to_dict,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -114,63 +119,6 @@ def parse_param_json(params, key, expected_type=None):
             f"got {type(parsed).__name__}"
         )
     return parsed
-
-
-def schema_term_to_dict(term):
-    if term is None:
-        return None
-    if term.type == 'i':
-        return {"type": "iri", "iri": term.iri}
-    elif term.type == 'l':
-        d = {"type": "literal", "value": term.value}
-        if term.language:
-            d["language"] = term.language
-        if term.datatype:
-            d["datatype"] = term.datatype
-        return d
-    elif term.type == 'b':
-        return {"type": "blank", "id": term.id}
-    elif term.type == 't' and term.triple:
-        return {
-            "type": "triple",
-            "triple": {
-                "s": schema_term_to_dict(term.triple.s),
-                "p": schema_term_to_dict(term.triple.p),
-                "o": schema_term_to_dict(term.triple.o),
-            }
-        }
-    return {"type": "unknown", "value": str(term)}
-
-
-def _schema_term_to_rdflib(term):
-    if term is None:
-        return None
-    if term.type == 'i':
-        return URIRef(term.iri)
-    elif term.type == 'l':
-        kwargs = {}
-        if term.language:
-            kwargs["lang"] = term.language
-        elif term.datatype:
-            kwargs["datatype"] = URIRef(term.datatype)
-        return RdfLiteral(term.value, **kwargs)
-    elif term.type == 'b':
-        return BNode(term.id)
-    return RdfLiteral(str(term))
-
-
-def schema_triples_to_jsonld(triples):
-    ds = Dataset()
-    for t in triples:
-        s = _schema_term_to_rdflib(t.s)
-        p = _schema_term_to_rdflib(t.p)
-        o = _schema_term_to_rdflib(t.o)
-        if s is not None and p is not None and o is not None:
-            if t.g:
-                ds.add((s, p, o, URIRef(t.g)))
-            else:
-                ds.add((s, p, o))
-    return json.loads(ds.serialize(format="json-ld"))
 
 
 def _knowledge_term_to_rdflib(val):

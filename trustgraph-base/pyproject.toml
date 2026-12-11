@@ -19,6 +19,7 @@ dependencies = [
     "aiokafka",
     "pyyaml",
     "websockets",
+    "rdflib",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
