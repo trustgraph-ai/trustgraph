@@ -174,35 +174,27 @@ class Processor(VerificationService):
 
     def validate_subgraph(self, artifact, violations):
 
-        triples = artifact.get("triples")
-        if triples is None:
+        graph = artifact.get("graph")
+        if graph is None:
             violations.append(Violation(
-                field="triples",
-                message="SubgraphArtifact missing 'triples'",
+                field="graph",
+                message="SubgraphArtifact missing 'graph'",
                 severity="error",
             ))
-        elif not isinstance(triples, list):
+        elif not isinstance(graph, list):
             violations.append(Violation(
-                field="triples",
-                message="'triples' must be a list",
+                field="graph",
+                message="'graph' must be a list",
                 severity="error",
             ))
         else:
-            for i, t in enumerate(triples):
-                if not isinstance(t, dict):
+            for i, node in enumerate(graph):
+                if not isinstance(node, dict):
                     violations.append(Violation(
-                        field=f"triples[{i}]",
-                        message="Triple must be an object",
+                        field=f"graph[{i}]",
+                        message="JSON-LD node must be an object",
                         severity="error",
                     ))
-                    continue
-                for field in ("s", "p", "o"):
-                    if field not in t:
-                        violations.append(Violation(
-                            field=f"triples[{i}].{field}",
-                            message=f"Triple missing '{field}'",
-                            severity="error",
-                        ))
 
     def validate_external_ref(self, artifact, violations):
 
