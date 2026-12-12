@@ -14,7 +14,7 @@ default_token = os.getenv("TRUSTGRAPH_TOKEN", None)
 default_workspace = os.getenv("TRUSTGRAPH_WORKSPACE", "default")
 
 def query(url, flow_id, text, top_k=10, similarity_threshold=0.3,
-          token=None, workspace="default", as_json=False):
+          ontology_ids=None, token=None, workspace="default", as_json=False):
 
     api = Api(url=url, token=token, workspace=workspace)
     socket = api.socket()
@@ -25,6 +25,7 @@ def query(url, flow_id, text, top_k=10, similarity_threshold=0.3,
             text=text,
             top_k=top_k,
             similarity_threshold=similarity_threshold,
+            ontology_ids=ontology_ids,
         )
 
         if as_json:
@@ -104,6 +105,13 @@ def main():
     )
 
     parser.add_argument(
+        '-o', '--ontology-ids',
+        nargs='+',
+        default=None,
+        help='Restrict to these ontology IDs (default: all)',
+    )
+
+    parser.add_argument(
         '-j', '--json',
         action='store_true',
         default=False,
@@ -125,6 +133,7 @@ def main():
             text=args.text,
             top_k=args.top_k,
             similarity_threshold=args.similarity_threshold,
+            ontology_ids=args.ontology_ids,
             token=args.token,
             workspace=args.workspace,
             as_json=args.json,

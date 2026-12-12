@@ -103,7 +103,7 @@ class ExtractionServiceBase(FlowProcessor):
         """Override for metrics or other post-processing."""
         pass
 
-    async def do_extract(self, text, chunk_doc_id, flow):
+    async def do_extract(self, text, chunk_doc_id, flow, **kwargs):
         """
         Subclass implements extraction logic.
 
@@ -112,6 +112,9 @@ class ExtractionServiceBase(FlowProcessor):
         - entity_contexts: entity contexts for embedding (may be empty)
         - extracted_triples: subset of content_triples that are the actual
           extracted facts (used for provenance generation)
+
+        Optional kwargs:
+        - ontology_ids: list of ontology IDs to restrict selection to
         """
         raise NotImplementedError
 
@@ -224,8 +227,13 @@ class ExtractionServiceBase(FlowProcessor):
                 f"{len(text)} chars, doc={document_id}"
             )
 
+            ontology_ids = v.ontology_ids if v.ontology_ids else []
+
             content_triples, entity_contexts, extracted_triples = \
-                await self.do_extract(text, document_id, flow)
+                await self.do_extract(
+                    text, document_id, flow,
+                    ontology_ids=ontology_ids,
+                )
 
             prov_triples = self._generate_provenance(
                 extracted_triples, document_id, flow,

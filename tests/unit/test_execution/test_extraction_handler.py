@@ -83,7 +83,9 @@ def make_invocation(handler, sender=None, result=None):
             ],
         )
 
-    async def fake_extract(text="", document_id="", timeout=300):
+    async def fake_extract(
+        text="", document_id="", ontology_ids=None, timeout=300,
+    ):
         return result
 
     extractor_client = MagicMock()
@@ -131,6 +133,7 @@ class TestExtractionHandler:
         h = ExtractionHandler("extract-definitions-request")
         assert "text" in h.inputs
         assert "document-id" in h.inputs
+        assert "ontology-ids" in h.inputs
         assert "graph" in h.outputs
         assert "entity-contexts" in h.outputs
         assert "provenance" in h.outputs
@@ -373,3 +376,47 @@ class TestExtractionHandler:
             arts = json.loads(c[0][0].artifacts)
             ports_sent.update(arts.keys())
         assert ports_sent == {"graph", "provenance"}
+
+    @pytest.mark.asyncio
+    async def test_ontology_ids_passed_through(self):
+        h = ExtractionHandler("extract-ontology-request")
+        inv = make_invocation(h)
+
+        await h.on_input(
+            inv, "ontology-ids",
+            {"ontology-ids": ["food", "geography"]}, True,
+        )
+
+        await h.on_input(
+            inv, "text", {"text": "some text"}, True,
+        )
+
+        extractor = inv.flow(h.flow_name)
+        call_kwargs = extractor.extract.call_args[1]
+        assert call_kwargs["ontology_ids"] == ["food", "geography"]
+
+    @pytest.mark.asyncio
+    async def test_no_ontology_ids_passes_none(self):
+        h = ExtractionHandler("extract-ontology-request")
+        inv = make_invocation(h)
+
+        await h.on_input(
+            inv, "text", {"text": "some text"}, True,
+        )
+
+        extractor = inv.flow(h.flow_name)
+        call_kwargs = extractor.extract.call_args[1]
+        assert call_kwargs["ontology_ids"] is None
+
+    @pytest.mark.asyncio
+    async def test_ontology_ids_input_does_not_trigger_extraction(self):
+        h = ExtractionHandler("extract-ontology-request")
+        inv = make_invocation(h)
+
+        await h.on_input(
+            inv, "ontology-ids",
+            {"ontology-ids": ["food"]}, True,
+        )
+
+        extractor = inv.flow(h.flow_name)
+        extractor.extract.assert_not_called()

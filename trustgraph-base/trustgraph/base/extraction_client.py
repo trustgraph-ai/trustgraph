@@ -12,7 +12,9 @@ class ExtractionResult:
 
 
 class ExtractionClient:
-    async def extract(self, text, document_id="", timeout=300):
+    async def extract(
+        self, text, document_id="", ontology_ids=None, timeout=300,
+    ):
 
         result = ExtractionResult()
 
@@ -33,6 +35,7 @@ class ExtractionClient:
             ExtractionRequest(
                 text=text,
                 document_id=document_id,
+                ontology_ids=ontology_ids or [],
             ),
             timeout=timeout,
             recipient=recipient,
