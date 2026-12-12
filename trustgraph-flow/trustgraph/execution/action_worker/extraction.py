@@ -9,6 +9,13 @@ from . common import (
 logger = logging.getLogger(__name__)
 
 
+ALL_OUTPUTS = {
+    "graph": {"artifact-type": "SubgraphArtifact"},
+    "entity-contexts": {"artifact-type": "EntityContextsArtifact"},
+    "provenance": {"artifact-type": "SubgraphArtifact"},
+}
+
+
 class ExtractionHandler(ActionHandler):
 
     inputs = {
@@ -17,12 +24,13 @@ class ExtractionHandler(ActionHandler):
             "artifact-type": "DocumentReferenceArtifact", "optional": True,
         },
     }
-    outputs = {
-        "extraction": {"artifact-type": "ExtractionArtifact"},
-    }
 
-    def __init__(self, flow_name):
+    def __init__(self, flow_name, output_ports=None):
         self.flow_name = flow_name
+        self.outputs = {
+            k: v for k, v in ALL_OUTPUTS.items()
+            if output_ports is None or k in output_ports
+        }
 
     async def on_input(self, invocation, port, artifact, is_final):
         if artifact is None:
@@ -42,7 +50,7 @@ class ExtractionHandler(ActionHandler):
         await self._extract(invocation, text, document_id)
 
     async def on_inputs_complete(self, invocation):
-        await invocation.close("extraction")
+        await invocation.close()
 
     async def on_timeout(self, invocation):
         pass
@@ -81,13 +89,20 @@ class ExtractionHandler(ActionHandler):
                 d["chunk_id"] = ec.chunk_id
             return d
 
-        await invocation.send("extraction", {
+        await invocation.send("graph", {
             "graph": schema_triples_to_jsonld(result.triples),
-            "entity_contexts": [
-                encode_entity_context(ec)
-                for ec in result.entity_contexts
-            ],
-            "provenance": schema_triples_to_jsonld(
+        })
+
+        if "entity-contexts" in self.outputs:
+            await invocation.send("entity-contexts", {
+                "entity-contexts": [
+                    encode_entity_context(ec)
+                    for ec in result.entity_contexts
+                ],
+            })
+
+        await invocation.send("provenance", {
+            "graph": schema_triples_to_jsonld(
                 result.provenance_triples
             ),
         })

@@ -1,7 +1,7 @@
 """
 Tests for ExtractionHandler — streaming ActionHandler that processes
 each input immediately, calls parameterized extraction service,
-returns graph (JSON-LD), entity_contexts, and provenance (JSON-LD).
+sends graph, entity-contexts, and provenance on separate output ports.
 """
 
 import json
@@ -127,11 +127,22 @@ def make_failing_invocation(handler, error):
 
 class TestExtractionHandler:
 
-    def test_has_expected_ports(self):
+    def test_has_all_ports_by_default(self):
         h = ExtractionHandler("extract-definitions-request")
         assert "text" in h.inputs
         assert "document-id" in h.inputs
-        assert "extraction" in h.outputs
+        assert "graph" in h.outputs
+        assert "entity-contexts" in h.outputs
+        assert "provenance" in h.outputs
+
+    def test_restricted_output_ports(self):
+        h = ExtractionHandler(
+            "extract-relationships-request",
+            output_ports={"graph", "provenance"},
+        )
+        assert "graph" in h.outputs
+        assert "provenance" in h.outputs
+        assert "entity-contexts" not in h.outputs
 
     def test_stores_flow_name(self):
         h = ExtractionHandler("extract-relationships-request")
@@ -149,23 +160,30 @@ class TestExtractionHandler:
 
         calls = sender.call_args_list
         non_final = [c for c in calls if not c[0][0].is_final]
-        assert len(non_final) == 1
+        assert len(non_final) == 3
 
-        arts = json.loads(non_final[0][0][0].artifacts)
-        artifact = arts["extraction"]["artifact"]
+        def find_port(port_name):
+            for c in non_final:
+                arts = json.loads(c[0][0].artifacts)
+                if port_name in arts:
+                    return arts[port_name]["artifact"]
+            raise AssertionError(f"No send for port {port_name}")
 
-        graph = artifact["graph"]
+        graph_art = find_port("graph")
+        graph = graph_art["graph"]
         assert len(graph) >= 1
         node = next(n for n in graph if n.get("@id") == "http://ex.org/a")
         vals = node["http://ex.org/rel"]
         assert any(v.get("@value") == "hello" for v in vals)
 
-        assert len(artifact["entity_contexts"]) == 1
-        assert artifact["entity_contexts"][0]["context"] == "some context"
-        assert artifact["entity_contexts"][0]["chunk_id"] == "chunk-1"
+        ec_art = find_port("entity-contexts")
+        ecs = ec_art["entity-contexts"]
+        assert len(ecs) == 1
+        assert ecs[0]["context"] == "some context"
+        assert ecs[0]["chunk_id"] == "chunk-1"
 
-        provenance = artifact["provenance"]
-        assert len(provenance) >= 1
+        prov_art = find_port("provenance")
+        assert len(prov_art["graph"]) >= 1
 
     @pytest.mark.asyncio
     async def test_text_only(self):
@@ -270,9 +288,14 @@ class TestExtractionHandler:
             c for c in sender.call_args_list
             if not c[0][0].is_final
         ]
-        arts = json.loads(non_final[0][0][0].artifacts)
-        ec = arts["extraction"]["artifact"]["entity_contexts"][0]
-        assert "chunk_id" not in ec
+        for c in non_final:
+            arts = json.loads(c[0][0].artifacts)
+            if "entity-contexts" in arts:
+                ec = arts["entity-contexts"]["artifact"]["entity-contexts"][0]
+                assert "chunk_id" not in ec
+                break
+        else:
+            raise AssertionError("No entity-contexts send found")
 
     @pytest.mark.asyncio
     async def test_uses_parameterized_flow_name(self):
@@ -324,4 +347,29 @@ class TestExtractionHandler:
             c for c in sender.call_args_list
             if not c[0][0].is_final
         ]
+        assert len(non_final) == 6
+
+    @pytest.mark.asyncio
+    async def test_restricted_ports_skip_entity_contexts(self):
+        h = ExtractionHandler(
+            "extract-relationships-request",
+            output_ports={"graph", "provenance"},
+        )
+        sender = AsyncMock()
+        inv = make_invocation(h, sender=sender)
+
+        await h.on_input(
+            inv, "text", {"text": "some text"}, True,
+        )
+
+        non_final = [
+            c for c in sender.call_args_list
+            if not c[0][0].is_final
+        ]
         assert len(non_final) == 2
+
+        ports_sent = set()
+        for c in non_final:
+            arts = json.loads(c[0][0].artifacts)
+            ports_sent.update(arts.keys())
+        assert ports_sent == {"graph", "provenance"}

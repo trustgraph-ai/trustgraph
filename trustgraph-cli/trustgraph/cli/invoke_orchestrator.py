@@ -149,7 +149,6 @@ def _run_json(flow, goal, run_id, **kwargs):
 
 def _run_streaming(flow, goal, run_id, **kwargs):
     header_printed = False
-    seen_ports = set()
 
     for chunk in flow.orchestrator_stream(goal, run_id=run_id, **kwargs):
         if not header_printed:
@@ -165,10 +164,7 @@ def _run_streaming(flow, goal, run_id, **kwargs):
             artifact_type = art.get("artifact-type", "?")
             artifact = art.get("artifact", {})
 
-            key = (step_id, port)
-            if key not in seen_ports:
-                seen_ports.add(key)
-                print(f"--- {step_id}/{port} ({artifact_type}) ---")
+            print(f"--- {step_id}/{port} ({artifact_type}) ---")
 
             if artifact_type in ("ReportArtifact", "TextBlobArtifact"):
                 text = artifact.get(
@@ -224,8 +220,27 @@ def _print_text_blob(artifact):
     print(text)
 
 
+def _jsonld_object_value(obj):
+    if isinstance(obj, dict):
+        if "@id" in obj:
+            return obj["@id"]
+        if "@value" in obj:
+            return obj["@value"]
+    return str(obj)
+
+
+def _flatten_jsonld_nodes(graph):
+    nodes = []
+    for item in graph:
+        if "@graph" in item:
+            nodes.extend(item["@graph"])
+        else:
+            nodes.append(item)
+    return nodes
+
+
 def _print_subgraph(artifact):
-    triples = artifact.get("triples", [])
+    graph = artifact.get("graph", [])
     summary = artifact.get("summary", "")
 
     if summary:
@@ -233,14 +248,23 @@ def _print_subgraph(artifact):
         print(summary)
         print()
 
-    print(f"Triples ({len(triples)}):")
-    for t in triples[:20]:
-        s = t.get("s", "?")
-        p = t.get("p", "?")
-        o = t.get("o", "?")
-        print(f"  {s}  {p}  {o}")
-    if len(triples) > 20:
-        print(f"  ... and {len(triples) - 20} more")
+    nodes = _flatten_jsonld_nodes(graph)
+
+    count = 0
+    for node in nodes:
+        s = node.get("@id", "?")
+        for pred, objs in node.items():
+            if pred.startswith("@"):
+                continue
+            if not isinstance(objs, list):
+                objs = [objs]
+            for obj in objs:
+                o = _jsonld_object_value(obj)
+                print(f"  {s}  {pred}  {o}")
+                count += 1
+                if count >= 20:
+                    print(f"  ... (truncated)")
+                    return
 
 
 def _print_report(artifact):
