@@ -1714,7 +1714,8 @@ class FlowInstance:
 
         return response
 
-    def ontology_subset(self, text, top_k=10, similarity_threshold=0.3):
+    def ontology_subset(self, text, top_k=10, similarity_threshold=0.3,
+                         ontology_ids=None):
         """
         Select relevant ontology subset for the given text.
 
@@ -1722,6 +1723,7 @@ class FlowInstance:
             text: Text to match against ontology elements
             top_k: Number of top elements to retrieve (default: 10)
             similarity_threshold: Minimum similarity (default: 0.3)
+            ontology_ids: Optional list of ontology IDs to restrict to
 
         Returns:
             dict with ontology-id, classes, object-properties,
@@ -1733,6 +1735,7 @@ class FlowInstance:
             "text": text,
             "top-k": top_k,
             "similarity-threshold": similarity_threshold,
+            "ontology-ids": ontology_ids or [],
         }
 
         response = self.request(

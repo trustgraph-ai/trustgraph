@@ -753,7 +753,8 @@ class AsyncSocketFlowInstance:
 
         return chunks
 
-    async def extract(self, kind: str, text: str, document_id: str = ""):
+    async def extract(self, kind: str, text: str, document_id: str = "",
+                       ontology_ids: list[str] | None = None):
         """Run extraction (definitions, relationships, or ontology).
 
         Returns a dict with triples, entity_contexts, and
@@ -762,6 +763,7 @@ class AsyncSocketFlowInstance:
         request = {
             "text": text,
             "document_id": document_id,
+            "ontology_ids": ontology_ids or [],
         }
 
         result = {

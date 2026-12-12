@@ -88,12 +88,14 @@ class ExtractionRequestTranslator(MessageTranslator):
         return ExtractionRequest(
             text=data.get("text", ""),
             document_id=data.get("document_id", ""),
+            ontology_ids=data.get("ontology_ids", []),
         )
 
     def encode(self, obj: ExtractionRequest) -> Dict[str, Any]:
         return {
             "text": obj.text,
             "document_id": obj.document_id,
+            "ontology_ids": obj.ontology_ids,
         }
 
 

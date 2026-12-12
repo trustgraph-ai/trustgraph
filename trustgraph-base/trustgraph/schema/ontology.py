@@ -26,6 +26,7 @@ class OntologyRequest:
     text: str = ""
     top_k: int = 10
     similarity_threshold: float = 0.3
+    ontology_ids: list[str] = field(default_factory=list)  # empty = all
 
 @dataclass
 class OntologyResponse:

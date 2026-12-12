@@ -23,6 +23,9 @@ class ExtractionHandler(ActionHandler):
         "document-id": {
             "artifact-type": "DocumentReferenceArtifact", "optional": True,
         },
+        "ontology-ids": {
+            "artifact-type": "OntologySelectionArtifact", "optional": True,
+        },
     }
 
     def __init__(self, flow_name, output_ports=None):
@@ -38,16 +41,24 @@ class ExtractionHandler(ActionHandler):
 
         text = ""
         document_id = ""
+        ontology_ids = None
 
         if port == "text":
             text = artifact.get("text", "")
         elif port == "document-id":
             document_id = artifact.get("document-id", "")
+        elif port == "ontology-ids":
+            invocation.state["ontology_ids"] = artifact.get(
+                "ontology-ids", []
+            )
+            return
 
         if not text and not document_id:
             return
 
-        await self._extract(invocation, text, document_id)
+        ontology_ids = invocation.state.get("ontology_ids")
+
+        await self._extract(invocation, text, document_id, ontology_ids)
 
     async def on_inputs_complete(self, invocation):
         await invocation.close()
@@ -55,7 +66,7 @@ class ExtractionHandler(ActionHandler):
     async def on_timeout(self, invocation):
         pass
 
-    async def _extract(self, invocation, text, document_id):
+    async def _extract(self, invocation, text, document_id, ontology_ids=None):
 
         logger.info(
             f"Extraction via {self.flow_name}: "
@@ -68,6 +79,7 @@ class ExtractionHandler(ActionHandler):
             result = await extractor.extract(
                 text=text,
                 document_id=document_id,
+                ontology_ids=ontology_ids,
                 timeout=300,
             )
         except TimeoutError:

@@ -1328,6 +1328,7 @@ class SocketFlowInstance:
 
     def ontology_subset(self, text: str, top_k: int = 10,
                         similarity_threshold: float = 0.3,
+                        ontology_ids: list[str] | None = None,
                         **kwargs: Any) -> Dict[str, Any]:
         """Select relevant ontology subset for the given text."""
         request = {
@@ -1335,6 +1336,7 @@ class SocketFlowInstance:
             "text": text,
             "top-k": top_k,
             "similarity-threshold": similarity_threshold,
+            "ontology-ids": ontology_ids or [],
         }
         request.update(kwargs)
 
@@ -1440,7 +1442,8 @@ class SocketFlowInstance:
 
         return chunks
 
-    def extract(self, kind: str, text: str, document_id: str = ""):
+    def extract(self, kind: str, text: str, document_id: str = "",
+                 ontology_ids: list[str] | None = None):
         """Run extraction (definitions, relationships, or ontology).
 
         Streams extraction responses. Returns a dict with triples,
@@ -1449,6 +1452,7 @@ class SocketFlowInstance:
         request = {
             "text": text,
             "document_id": document_id,
+            "ontology_ids": ontology_ids or [],
         }
 
         result = {
