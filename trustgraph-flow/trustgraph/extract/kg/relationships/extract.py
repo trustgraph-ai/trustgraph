@@ -35,7 +35,7 @@ class Processor(ExtractionServiceBase):
             }
         )
 
-    async def do_extract(self, text, chunk_doc_id, flow):
+    async def do_extract(self, text, chunk_doc_id, flow, **kwargs):
 
         logger.debug(
             f"Processing chunk: {text[:100]}..."

@@ -93,7 +93,7 @@ class Processor(ExtractionServiceBase):
         self.top_k = params.get("top_k", 10)
         self.similarity_threshold = params.get("similarity_threshold", 0.3)
 
-    async def _select_ontology_subset(self, flow, chunk):
+    async def _select_ontology_subset(self, flow, chunk, ontology_ids=None):
         """Split chunk into segments, query ontology service per segment,
         and merge results into a single OntologySubset."""
 
@@ -114,6 +114,7 @@ class Processor(ExtractionServiceBase):
                     text=segment.text,
                     top_k=self.top_k,
                     similarity_threshold=self.similarity_threshold,
+                    ontology_ids=ontology_ids or [],
                 )
             )
 
@@ -148,12 +149,16 @@ class Processor(ExtractionServiceBase):
             relevance_score=1.0,
         )
 
-    async def do_extract(self, text, chunk_doc_id, flow):
+    async def do_extract(self, text, chunk_doc_id, flow, **kwargs):
+
+        ontology_ids = kwargs.get("ontology_ids", [])
 
         logger.debug(f"Processing chunk: {text[:200]}...")
 
         t_sel = time.monotonic()
-        ontology_subset = await self._select_ontology_subset(flow, text)
+        ontology_subset = await self._select_ontology_subset(
+            flow, text, ontology_ids=ontology_ids,
+        )
         __class__.ontology_selection_duration_metric.labels(
             processor=self.id,
         ).observe(time.monotonic() - t_sel)

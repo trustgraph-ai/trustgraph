@@ -560,6 +560,12 @@ class Processor(FlowProcessor):
             k: v for k, v in states.items() if v.state == "ready"
         }
 
+        if request.ontology_ids:
+            ready = {
+                k: v for k, v in ready.items()
+                if k in request.ontology_ids
+            }
+
         if not ready:
             return OntologyResponse(
                 operation="subset",
@@ -620,6 +626,10 @@ class Processor(FlowProcessor):
         for result in results:
             meta = result.metadata
             ont_id = meta["ontology"]
+
+            if request.ontology_ids and ont_id not in request.ontology_ids:
+                continue
+
             elem_type = meta["type"]
             elem_id = meta["element"]
             definition = meta["definition"]

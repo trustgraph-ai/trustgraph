@@ -30,7 +30,7 @@ def format_term(t):
     return str(t)
 
 
-def run(url, flow_id, kind, text, document_id,
+def run(url, flow_id, kind, text, document_id, ontology_ids=None,
         token=None, workspace="default"):
 
     api = Api(url=url, token=token, workspace=workspace)
@@ -42,6 +42,7 @@ def run(url, flow_id, kind, text, document_id,
             kind=kind,
             text=text,
             document_id=document_id,
+            ontology_ids=ontology_ids,
         )
 
         triples = result["triples"]
@@ -113,6 +114,13 @@ def main():
     )
 
     parser.add_argument(
+        '-o', '--ontology-ids',
+        nargs='+',
+        default=None,
+        help='Restrict to these ontology IDs (default: all)',
+    )
+
+    parser.add_argument(
         'text',
         nargs='?',
         default=None,
@@ -136,6 +144,7 @@ def main():
             kind=args.kind,
             text=text,
             document_id=args.document_id,
+            ontology_ids=args.ontology_ids,
             token=args.token,
             workspace=args.workspace,
         )
