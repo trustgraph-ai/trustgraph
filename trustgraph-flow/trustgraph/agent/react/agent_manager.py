@@ -116,13 +116,17 @@ class AgentManager:
                     #     final_answer = json_text
                     final_answer = json_text
                 else:
-                    # Regular text answer
+                    # Regular text answer: keep its line breaks and
+                    # indentation (lists, tables, code), as the streaming
+                    # parser does
+                    answer_lines = [final_answer]
                     while i < len(lines):
                         next_line = lines[i].strip()
                         if next_line.startswith(("Thought:", "Action:")):
                             break
-                        final_answer += " " + next_line
+                        answer_lines.append(lines[i].rstrip())
                         i += 1
+                    final_answer = "\n".join(answer_lines).strip()
 
                 # If we have a final answer, return Final object
                 return Final(
