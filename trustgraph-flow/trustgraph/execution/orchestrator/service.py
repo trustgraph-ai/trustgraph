@@ -30,6 +30,15 @@ from ... base import (
     VerificationClientSpec,
 )
 
+from . explain import (
+    build_run_triples,
+    build_plan_triples,
+    build_step_started_triples,
+    build_step_progress_triples,
+    build_step_completed_triples,
+    build_step_failed_triples,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -432,7 +441,7 @@ class Processor(FlowProcessor):
 
         await self._execute_plan(
             run_id, plan_id, response_id, steps, flow,
-            request.user_context,
+            request.user_context, goal=request.goal,
         )
 
         duration = time.monotonic() - t0
@@ -442,7 +451,7 @@ class Processor(FlowProcessor):
 
     async def _execute_plan(
         self, run_id, plan_id, response_id, steps, flow,
-        user_context, bindings=None,
+        user_context, bindings=None, goal="",
     ):
 
         step_map = {s["step-id"]: s for s in steps}
@@ -515,6 +524,11 @@ class Processor(FlowProcessor):
         policy = flow("policy-request")
         action = flow("action-request")
 
+        step_dispatched = defaultdict(int)
+        step_processed = defaultdict(int)
+        step_total_final = {}
+        step_exec_uris = {}
+
         async def send_orch_response(step_id, artifacts, is_final):
             await flow("response").send(
                 OrchestratorResponse(
@@ -527,6 +541,17 @@ class Processor(FlowProcessor):
                 properties={"id": response_id},
             )
 
+        async def send_explain(triples, events=None):
+            await flow("response").send(
+                OrchestratorResponse(
+                    run_id=run_id,
+                    plan_id=plan_id,
+                    explain_events=events or [],
+                    explain=triples,
+                ),
+                properties={"id": response_id},
+            )
+
         async def deliver_to_port(
             target_sid, target_port, artifact_data, is_final,
             artifact_type=None,
@@ -534,6 +559,8 @@ class Processor(FlowProcessor):
             """Send artifact to a port, buffering virtual ports for
             input transforms and delivering the assembled artifact
             when all fields are ready."""
+            step_dispatched[target_sid] += 1
+
             vp = virtual_ports.get((target_sid, target_port))
             if vp is None:
                 target_session = sessions.get(target_sid)
@@ -598,6 +625,12 @@ class Processor(FlowProcessor):
                         f"{ingress.message}"
                     )
 
+            exec_uri, started_triples = build_step_started_triples(
+                plan_uri, step_id, capability,
+            )
+            step_exec_uris[step_id] = exec_uri
+            await send_explain(started_triples, events=[exec_uri])
+
             session = await action.open_session()
             sessions[step_id] = session
 
@@ -617,6 +650,7 @@ class Processor(FlowProcessor):
                     )
 
                 if not step_ref_sources[step_id]:
+                    step_total_final[step_id] = True
                     await session.send_inputs_complete(
                         run_id=run_id,
                         step_id=step_id,
@@ -631,6 +665,34 @@ class Processor(FlowProcessor):
                         json.loads(resp.artifacts)
                         if resp.artifacts else {}
                     )
+
+                    explain_detail_triples = []
+                    explain_entry = artifacts.pop("explain", None)
+
+                    if explain_entry is not None:
+                        detail = explain_entry.get(
+                            "artifact", explain_entry,
+                        )
+                        if isinstance(detail, dict):
+                            graph = detail.get("graph", [])
+                            if graph:
+                                explain_detail_triples.extend(graph)
+                        step_processed[step_id] += 1
+
+                        total = step_dispatched.get(step_id)
+                        is_total_final = step_total_final.get(
+                            step_id, False,
+                        )
+                        progress_triples = (
+                            build_step_progress_triples(
+                                exec_uri, step_id,
+                                step_processed[step_id],
+                                total, is_total_final,
+                            )
+                        )
+                        await send_explain(
+                            progress_triples, events=[exec_uri],
+                        )
 
                     for output_name, entry in artifacts.items():
 
@@ -660,13 +722,35 @@ class Processor(FlowProcessor):
                                 ),
                             )
 
+                    if explain_detail_triples:
+                        await flow("response").send(
+                            OrchestratorResponse(
+                                run_id=run_id,
+                                plan_id=plan_id,
+                                step_id=step_id,
+                                explain_detail=explain_detail_triples,
+                            ),
+                            properties={"id": response_id},
+                        )
+
                     if step_id in terminal:
                         if resp.is_final:
                             terminal_done.add(step_id)
-                        is_plan_final = (terminal_done == terminal)
-                        await send_orch_response(
-                            step_id, artifacts, is_plan_final,
-                        )
+                            duration = time.monotonic() - t0
+                            completed = build_step_completed_triples(
+                                exec_uri, step_id,
+                                duration * 1000,
+                            )
+                            await send_explain(
+                                completed, events=[exec_uri],
+                            )
+                        if artifacts or resp.is_final:
+                            is_plan_final = (
+                                terminal_done == terminal
+                            )
+                            await send_orch_response(
+                                step_id, artifacts, is_plan_final,
+                            )
 
                     if resp.is_final:
                         outputs_to_finalize = (
@@ -690,6 +774,9 @@ class Processor(FlowProcessor):
                                     ].items()
                                 )
                                 if all_done:
+                                    step_total_final[
+                                        target_sid
+                                    ] = True
                                     await sessions[
                                         target_sid
                                     ].send_inputs_complete(
@@ -708,6 +795,14 @@ class Processor(FlowProcessor):
                     processor=self.id, status="completed",
                 ).inc()
 
+                if step_id not in terminal:
+                    completed_triples = build_step_completed_triples(
+                        exec_uri, step_id, duration * 1000,
+                    )
+                    await send_explain(
+                        completed_triples, events=[exec_uri],
+                    )
+
                 logger.info(
                     f"Step {step_id} ({capability}) completed "
                     f"in {duration:.1f}s"
@@ -717,6 +812,14 @@ class Processor(FlowProcessor):
                 __class__.step_count_metric.labels(
                     processor=self.id, status="failed",
                 ).inc()
+
+                failed_triples = build_step_failed_triples(
+                    exec_uri, step_id, str(e),
+                )
+                await send_explain(
+                    failed_triples, events=[exec_uri],
+                )
+
                 logger.error(
                     f"Step {step_id} ({capability}) failed: {e}"
                 )
@@ -730,6 +833,15 @@ class Processor(FlowProcessor):
         logger.info(
             f"Executing plan {plan_id}: {len(steps)} steps, "
             f"{len(terminal)} terminal"
+        )
+
+        run_uri, run_triples = build_run_triples(run_id, goal)
+        plan_uri, planned_step_uris, plan_triples = (
+            build_plan_triples(run_uri, plan_id, steps)
+        )
+        await send_explain(
+            run_triples + plan_triples,
+            events=[plan_uri],
         )
 
         try:

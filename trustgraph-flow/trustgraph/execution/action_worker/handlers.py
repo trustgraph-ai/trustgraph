@@ -62,15 +62,15 @@ BUILTIN_HANDLERS = {
     "chunk": ChunkHandler(),
     "extract-definitions": ExtractionHandler(
         "extract-definitions-request",
-        output_ports={"graph", "entity-contexts", "provenance"},
+        output_ports={"graph", "entity-contexts", "provenance", "explain"},
     ),
     "extract-relationships": ExtractionHandler(
         "extract-relationships-request",
-        output_ports={"graph", "provenance"},
+        output_ports={"graph", "provenance", "explain"},
     ),
     "extract-ontology": ExtractionHandler(
         "extract-ontology-request",
-        output_ports={"graph", "entity-contexts", "provenance"},
+        output_ports={"graph", "entity-contexts", "provenance", "explain"},
     ),
     "mcp-tool": McpToolHandler(),
     "query-formulation": QueryFormulationHandler(),

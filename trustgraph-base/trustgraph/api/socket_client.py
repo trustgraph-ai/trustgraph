@@ -1531,6 +1531,9 @@ class SocketFlowInstance:
             "run-id": "",
             "plan-id": "",
             "artifacts": {},
+            "explain-events": [],
+            "explain": [],
+            "explain-detail": [],
         }
 
         for chunk in self.orchestrator_stream(
@@ -1545,5 +1548,17 @@ class SocketFlowInstance:
                 if step_id not in result["artifacts"]:
                     result["artifacts"][step_id] = {}
                 result["artifacts"][step_id].update(artifacts)
+
+            explain_events = chunk.get("explain-events", [])
+            if explain_events:
+                result["explain-events"].extend(explain_events)
+
+            explain = chunk.get("explain", [])
+            if explain:
+                result["explain"].extend(explain)
+
+            explain_detail = chunk.get("explain-detail", [])
+            if explain_detail:
+                result["explain-detail"].extend(explain_detail)
 
         return result

@@ -13,6 +13,7 @@ ALL_OUTPUTS = {
     "graph": {"artifact-type": "SubgraphArtifact"},
     "entity-contexts": {"artifact-type": "EntityContextsArtifact"},
     "provenance": {"artifact-type": "SubgraphArtifact"},
+    "explain": {"artifact-type": "SubgraphArtifact"},
 }
 
 
@@ -118,3 +119,6 @@ class ExtractionHandler(ActionHandler):
                 result.provenance_triples
             ),
         })
+
+        if "explain" in self.outputs:
+            await invocation.send("explain", {"graph": []})
