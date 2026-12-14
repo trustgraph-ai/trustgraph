@@ -296,11 +296,19 @@ class Processor(ActionService):
             f"for workspace {workspace}"
         )
 
+    EXPLAIN_PORT = {"artifact-type": "SubgraphArtifact"}
+
+    def _handler_outputs(self, handler):
+        outputs = dict(handler.outputs)
+        if "explain" not in outputs:
+            outputs["explain"] = self.EXPLAIN_PORT
+        return outputs
+
     def _describe_handler(self, name, handler):
         return {
             "action": name,
             "inputs": dict(handler.inputs),
-            "outputs": dict(handler.outputs),
+            "outputs": self._handler_outputs(handler),
         }
 
     async def _handle_meta_operation(self, request, flow, msg_id):
@@ -386,7 +394,7 @@ class Processor(ActionService):
                     step_id=request.step_id,
                     user_context=request.user_context,
                     input_ports=handler.inputs,
-                    output_ports=handler.outputs,
+                    output_ports=self._handler_outputs(handler),
                     sender=sender,
                     flow=flow,
                 )
@@ -449,6 +457,7 @@ class Processor(ActionService):
             await handler.on_input(
                 invocation, request.port, artifact, request.is_final,
             )
+            await self._emit_explain(invocation)
 
         else:
             params = (
@@ -465,8 +474,13 @@ class Processor(ActionService):
                 await handler.on_input(
                     invocation, port_name, artifact, True,
                 )
+                await self._emit_explain(invocation)
 
             request.inputs_complete = True
+
+    async def _emit_explain(self, invocation):
+        if not invocation._output_closed.get("explain"):
+            await invocation.send("explain", {"graph": []})
 
     def _reset_timer(self, key, handler):
         old = self._timers.pop(key, None)
