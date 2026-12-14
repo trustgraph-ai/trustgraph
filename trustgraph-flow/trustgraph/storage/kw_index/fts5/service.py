@@ -9,7 +9,6 @@ collection deletion scoped correctly.
 
 import asyncio
 import logging
-import re
 import sqlite3
 from pathlib import Path
 
@@ -22,14 +21,15 @@ logger = logging.getLogger(__name__)
 default_ident = "kw-index"
 default_index_path = "/data/kw-index.db"
 
-# FTS5 table names embed workspace/collection; quoting handles the rest, but
-# strip anything outside the character set other stores allow in names so a
-# hostile name can't smuggle quote characters.
-_NAME_SAFE = re.compile(r"[^A-Za-z0-9_-]")
-
+# FTS5 table names embed workspace/collection. Each part is hex-encoded so
+# the mapping is injective: replacing unsafe characters with "_" and joining
+# with "_" let ("acme", "x_y") and ("acme_x", "y") -- or "a.b" and "a_b", or
+# names differing only in case, since SQLite identifiers are
+# case-insensitive -- share one index. Hex output also cannot carry quote
+# characters from a hostile name.
 def _table(workspace, collection):
-    ws = _NAME_SAFE.sub("_", workspace)
-    coll = _NAME_SAFE.sub("_", collection)
+    ws = workspace.encode("utf-8").hex()
+    coll = collection.encode("utf-8").hex()
     return f"kw_{ws}_{coll}"
 
 def to_match_query(text):
