@@ -337,6 +337,17 @@ def _read_input_data(input_file, format_info):
         raise
 
 
+def _csv_has_header(options):
+    """Whether CSV input has a header row.
+
+    ``has_header`` is the documented descriptor key; ``header`` is accepted
+    as a fallback.  An explicit ``False`` in either must be honoured.
+    """
+    if 'has_header' in options:
+        return options['has_header']
+    return options.get('header', True)
+
+
 def _parse_data_by_format(raw_data, format_info, sample_size=None):
     """Parse raw data into records based on format (CSV/JSON/XML)"""
     format_type = format_info.get('type', 'csv').lower()
@@ -350,15 +361,15 @@ def _parse_data_by_format(raw_data, format_info, sample_size=None):
         
         options = format_info.get('options', {})
         delimiter = options.get('delimiter', ',')
-        has_header = options.get('has_header', True) or options.get('header', True)
+        has_header = _csv_has_header(options)
         
         logger.info(f"CSV options - delimiter: '{delimiter}', has_header: {has_header}")
         
         try:
             reader = csv.DictReader(StringIO(raw_data), delimiter=delimiter)
             if not has_header:
-                # If no header, create field names from first row or use generic names
-                first_row = next(reader)
+                # No header row: size generic field names from the first row
+                first_row = next(csv.reader(StringIO(raw_data), delimiter=delimiter), [])
                 fieldnames = [f"field_{i+1}" for i in range(len(first_row))]
                 reader = csv.DictReader(StringIO(raw_data), fieldnames=fieldnames, delimiter=delimiter)
             
@@ -774,11 +785,11 @@ def _auto_parse_preview(input_file, descriptor, max_records, logger):
             
             options = format_info.get('options', {})
             delimiter = options.get('delimiter', ',')
-            has_header = options.get('has_header', True) or options.get('header', True)
+            has_header = _csv_has_header(options)
             
             reader = csv.DictReader(StringIO(raw_data), delimiter=delimiter)
             if not has_header:
-                first_row = next(reader)
+                first_row = next(csv.reader(StringIO(raw_data), delimiter=delimiter), [])
                 fieldnames = [f"field_{i+1}" for i in range(len(first_row))]
                 reader = csv.DictReader(StringIO(raw_data), fieldnames=fieldnames, delimiter=delimiter)
             
