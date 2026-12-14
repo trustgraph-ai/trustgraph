@@ -421,3 +421,142 @@ add the return-triples flag incrementally:
 Actions whose services do not yet support the flag simply have no
 tier 3 detail.  The explain port exists but emits nothing beyond
 the progress signals.
+
+
+## Implementation Details
+
+### Response wire format
+
+The `OrchestratorResponse` message carries three explain-related fields:
+
+- **`explain_events`** — an array of URIs identifying the entry-point
+  nodes in the `explain` graph.  Consumers navigate the graph by looking
+  up these URIs in the `explain` array, then following links from there.
+  This avoids heuristics: the consumer does not need to scan the graph
+  for a node of the right type — the entry points say exactly where to
+  start.  A single response may carry multiple events (e.g. a plan and
+  a step started in the same message), or one, or none.
+
+- **`explain`** — an array of JSON-LD nodes forming the explain graph
+  for this message.  Contains the triples built by the orchestrator
+  (plan structure, step progress) or forwarded from action handlers.
+
+- **`explain_detail`** — reserved for tier 3 action-level detail.
+  Currently unused.  Will carry richer per-handler explain graphs
+  (e.g. GraphRAG traces, extraction decisions) once services return
+  triples instead of writing them directly to the graph store.
+
+On the Pulsar wire, field names use underscores (`explain_events`,
+`explain_detail`).  The gateway translator converts to hyphenated form
+(`explain-events`, `explain-detail`) for WebSocket clients.  Empty
+arrays are omitted from the wire encoding to avoid payload bloat on
+data-only messages.
+
+### Entry-point URIs
+
+Each explain message carries `explain_events` listing the URIs the
+consumer should start from.  The design avoids requiring consumers to
+parse an unordered JSON-LD graph by type — JSON-LD arrays have no
+guaranteed order, so heuristics would be fragile.
+
+For example, a plan message carries:
+
+```json
+{
+  "explain_events": ["urn:tg:plan:81247a42-..."],
+  "explain": [
+    {"@id": "urn:tg:plan:81247a42-...", "@type": ["...ExecutionPlan"], ...},
+    {"@id": "urn:tg:step:81247a42-...:1", "@type": ["...PlannedStep"], ...},
+    {"@id": "urn:tg:step:81247a42-...:2", "@type": ["...PlannedStep"], ...}
+  ]
+}
+```
+
+The consumer looks up `urn:tg:plan:81247a42-...` in the graph, finds
+an `ExecutionPlan`, and navigates to its `PlannedStep` nodes via
+`planStep` links.  No scanning required.
+
+A step progress message:
+
+```json
+{
+  "explain_events": ["urn:tg:exec:a1b2c3d4-..."],
+  "explain": [
+    {"@id": "urn:tg:exec:a1b2c3d4-...", "@type": ["...StepExecution"],
+     "...status": [{"@value": "running"}],
+     "...processed": [{"@value": "17"}],
+     "...total": [{"@value": "30"}]}
+  ]
+}
+```
+
+### URI scheme
+
+Explain entities use `urn:tg:` URIs with structured paths:
+
+- `urn:tg:run:{run_id}` — the execution run
+- `urn:tg:plan:{plan_id}` — the execution plan
+- `urn:tg:step:{plan_id}:{step_id}` — a planned step within a plan
+- `urn:tg:exec:{uuid}` — a step execution instance (minted fresh each
+  time a step starts, so reruns produce distinct URIs)
+
+### Framework-level explain port injection
+
+The action worker service injects an `explain` output port into every
+capability handler at framework level.  Handlers do not need to declare
+the port themselves — the service adds it automatically via
+`_handler_outputs()` when the handler's `outputs` dict does not already
+contain an `explain` key.  If a handler declares its own `explain` port
+(e.g. for richer tier 3 output), the handler's declaration takes
+precedence.
+
+After each input delivery in `_deliver_inputs`, the service calls
+`_emit_explain()`, which sends `{"graph": []}` on the explain port.
+This empty-graph signal serves as a lightweight "processed one input"
+heartbeat.  The orchestrator receives it, increments the step's
+processed counter, and emits an assembled `StepExecution(running)`
+triple with the current progress fraction.
+
+This design means:
+
+- **Handlers emit zero explain code** — progress tracking is automatic
+  for all current and future handlers.
+- **Progress signals fire per input** — including during buffering
+  phases, when the caller is most in the dark about what is happening.
+- **Handlers that want richer explain** can still declare their own
+  explain port and emit meaningful triples instead of empty graphs.
+  The framework detects the existing port and does not override it.
+
+### CLI rendering
+
+The `tg-invoke-orchestrator` CLI renders explain events inline as the
+response streams:
+
+```
+Run:  f08013d6-...
+Plan: 8d532a2a-...
+
+[plan] Plan: 3 steps
+[plan]   step 1: 1 (extract-definitions)
+[plan]   step 2: 2 (graph-rag-query)
+[plan]   step 3: 3 (llm-synthesis)
+[step] 1 (extract-definitions): started
+[step] 1: 1/40
+[step] 1: 2/40
+  ...
+[step] 1: 40/40
+[step] 1: complete (12340ms)
+[step] 2 (graph-rag-query): started
+[step] 2: complete (2100ms)
+[step] 3 (llm-synthesis): started
+[step] 3: 1/2
+[step] 3: 2/2
+--- 3/report (ReportArtifact) ---
+  ...report content streams here...
+[step] 3: complete (4192ms)
+```
+
+The CLI indexes the explain graph by `@id`, looks up the entry-point
+URIs from `explain_events`, and dispatches rendering by `@type`.  Plan
+nodes navigate to steps via `planStep` links.  Step execution nodes
+render status transitions with timing.
