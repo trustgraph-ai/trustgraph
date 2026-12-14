@@ -137,7 +137,6 @@ class TestExtractionHandler:
         assert "graph" in h.outputs
         assert "entity-contexts" in h.outputs
         assert "provenance" in h.outputs
-        assert "explain" in h.outputs
 
     def test_restricted_output_ports(self):
         h = ExtractionHandler(
@@ -164,7 +163,7 @@ class TestExtractionHandler:
 
         calls = sender.call_args_list
         non_final = [c for c in calls if not c[0][0].is_final]
-        assert len(non_final) == 4
+        assert len(non_final) == 3
 
         def find_port(port_name):
             for c in non_final:
@@ -351,7 +350,7 @@ class TestExtractionHandler:
             c for c in sender.call_args_list
             if not c[0][0].is_final
         ]
-        assert len(non_final) == 8
+        assert len(non_final) == 6
 
     @pytest.mark.asyncio
     async def test_restricted_ports_skip_entity_contexts(self):
