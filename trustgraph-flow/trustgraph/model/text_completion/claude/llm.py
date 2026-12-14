@@ -163,6 +163,22 @@ class Processor(LlmService):
         logger.debug(f"Using temperature: {effective_temperature}")
 
         try:
+            kwargs = {}
+            use_tool_extract = False
+
+            if response_format == "json" and schema is not None:
+                kwargs["tools"] = [{
+                    "name": "structured_response",
+                    "description": "Return the structured response",
+                    "input_schema": schema,
+                }]
+                kwargs["tool_choice"] = {
+                    "type": "tool",
+                    "name": "structured_response",
+                }
+                use_tool_extract = True
+                logger.debug("Structured output enabled (tool-use, streaming)")
+
             with self.claude.messages.create(
                 model=model_name,
                 max_tokens=self.max_output,
@@ -179,6 +195,7 @@ class Processor(LlmService):
                     }
                 ],
                 stream=True,
+                **kwargs,
             ) as stream:
                 input_tokens = 0
                 output_tokens = 0
@@ -186,7 +203,19 @@ class Processor(LlmService):
                     if event.type == "message_start":
                         input_tokens = event.message.usage.input_tokens
                     elif event.type == "content_block_delta":
-                        if event.delta.type == "text_delta":
+                        if use_tool_extract:
+                            if (
+                                event.delta.type == "input_json_delta"
+                                and event.delta.partial_json
+                            ):
+                                yield LlmChunk(
+                                    text=event.delta.partial_json,
+                                    in_token=None,
+                                    out_token=None,
+                                    model=model_name,
+                                    is_final=False,
+                                )
+                        elif event.delta.type == "text_delta":
                             yield LlmChunk(
                                 text=event.delta.text,
                                 in_token=None,

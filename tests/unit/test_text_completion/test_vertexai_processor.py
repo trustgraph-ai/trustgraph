@@ -704,5 +704,146 @@ class TestVertexAIGeminiStreamingStructuredOutput(IsolatedAsyncioTestCase):
         assert config.response_schema is None
 
 
+class TestVertexAIClaudeStreamingStructuredOutput(IsolatedAsyncioTestCase):
+    """Streaming requests to Claude on VertexAI apply response_format/schema."""
+
+    SCHEMA = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+    }
+
+    def _make_processor(self, mock_service_account, mock_genai):
+        mock_service_account.Credentials.from_service_account_file.return_value = MagicMock()
+        mock_genai.Client.return_value = MagicMock()
+
+        processor = Processor(
+            region='us-central1',
+            model='claude-3-5-sonnet-v2@20241022',
+            temperature=0.0,
+            max_output=8192,
+            private_key='private.json',
+            concurrency=1,
+            taskgroup=AsyncMock(),
+            id='test-processor',
+        )
+        return processor
+
+    @patch('trustgraph.model.text_completion.vertexai.llm.genai')
+    @patch('trustgraph.model.text_completion.vertexai.llm.service_account')
+    @patch('trustgraph.base.async_processor.AsyncProcessor.__init__', return_value=None)
+    @patch('trustgraph.base.llm_service.LlmService.__init__', return_value=None)
+    async def test_claude_stream_applies_schema_and_yields_input_json_deltas(
+        self, mock_llm_init, mock_async_init, mock_service_account, mock_genai,
+    ):
+        processor = self._make_processor(mock_service_account, mock_genai)
+
+        raw_empty = MagicMock()
+        raw_empty.type = "content_block_delta"
+        raw_empty.delta.type = "input_json_delta"
+        raw_empty.delta.partial_json = ""
+
+        raw_part1 = MagicMock()
+        raw_part1.type = "content_block_delta"
+        raw_part1.delta.type = "input_json_delta"
+        raw_part1.delta.partial_json = '{"answer": '
+
+        # Anthropic MessageStream also fires synthetic "input_json" events
+        # alongside raw content_block_delta events; ensure no double emission.
+        synthetic_part1 = MagicMock()
+        synthetic_part1.type = "input_json"
+        synthetic_part1.partial_json = '{"answer": '
+
+        raw_part2 = MagicMock()
+        raw_part2.type = "content_block_delta"
+        raw_part2.delta.type = "input_json_delta"
+        raw_part2.delta.partial_json = '"ok"}'
+
+        final_msg = MagicMock()
+        final_msg.usage.input_tokens = 15
+        final_msg.usage.output_tokens = 6
+
+        mock_stream = MagicMock()
+        mock_stream.__iter__.return_value = iter([
+            raw_empty, raw_part1, synthetic_part1, raw_part2,
+        ])
+        mock_stream.get_final_message.return_value = final_msg
+
+        mock_stream_cm = MagicMock()
+        mock_stream_cm.__enter__.return_value = mock_stream
+        mock_stream_cm.__exit__.return_value = False
+
+        mock_anthropic_client = MagicMock()
+        mock_anthropic_client.messages.stream.return_value = mock_stream_cm
+
+        with patch.object(
+            processor, '_get_anthropic_client', return_value=mock_anthropic_client,
+        ):
+            chunks = [
+                c async for c in processor.generate_content_stream(
+                    "System", "Prompt",
+                    response_format="json", schema=self.SCHEMA,
+                )
+            ]
+
+        call_kwargs = mock_anthropic_client.messages.stream.call_args.kwargs
+        assert call_kwargs["tools"] == [{
+            "name": "structured_response",
+            "description": "Return the structured response",
+            "input_schema": self.SCHEMA,
+        }]
+        assert call_kwargs["tool_choice"] == {
+            "type": "tool",
+            "name": "structured_response",
+        }
+
+        content_chunks = [c for c in chunks if not c.is_final]
+        assert "".join(c.text for c in content_chunks) == '{"answer": "ok"}'
+        assert chunks[-1].is_final is True
+        assert chunks[-1].in_token == 15
+        assert chunks[-1].out_token == 6
+
+    @patch('trustgraph.model.text_completion.vertexai.llm.genai')
+    @patch('trustgraph.model.text_completion.vertexai.llm.service_account')
+    @patch('trustgraph.base.async_processor.AsyncProcessor.__init__', return_value=None)
+    @patch('trustgraph.base.llm_service.LlmService.__init__', return_value=None)
+    async def test_claude_stream_text_has_no_tools(
+        self, mock_llm_init, mock_async_init, mock_service_account, mock_genai,
+    ):
+        processor = self._make_processor(mock_service_account, mock_genai)
+
+        final_msg = MagicMock()
+        final_msg.usage.input_tokens = 9
+        final_msg.usage.output_tokens = 3
+
+        mock_stream = MagicMock()
+        mock_stream.text_stream = iter(["hello", " world"])
+        mock_stream.get_final_message.return_value = final_msg
+
+        mock_stream_cm = MagicMock()
+        mock_stream_cm.__enter__.return_value = mock_stream
+        mock_stream_cm.__exit__.return_value = False
+
+        mock_anthropic_client = MagicMock()
+        mock_anthropic_client.messages.stream.return_value = mock_stream_cm
+
+        with patch.object(
+            processor, '_get_anthropic_client', return_value=mock_anthropic_client,
+        ):
+            chunks = [
+                c async for c in processor.generate_content_stream(
+                    "System", "Prompt",
+                )
+            ]
+
+        call_kwargs = mock_anthropic_client.messages.stream.call_args.kwargs
+        assert "tools" not in call_kwargs
+        assert "tool_choice" not in call_kwargs
+        assert [c.text for c in chunks if not c.is_final] == ["hello", " world"]
+        assert chunks[-1].is_final is True
+        assert chunks[-1].in_token == 9
+        assert chunks[-1].out_token == 3
+
+
 if __name__ == '__main__':
     pytest.main([__file__])
