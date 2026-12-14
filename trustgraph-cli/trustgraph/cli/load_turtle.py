@@ -4,13 +4,16 @@ Loads triples into the knowledge graph from Turtle files.
 
 import argparse
 import os
-import time
+import sys
 import rdflib
 from typing import Iterator
 
 from trustgraph.api import Api, Triple
 from trustgraph.api.types import Uri, Literal
 from trustgraph.cli.turtle_stream import iter_turtle_triples
+from trustgraph.cli.load_retry import (
+    run_with_retries, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_DELAY,
+)
 from trustgraph.log_level import LogLevel
 
 default_url = os.getenv("TRUSTGRAPH_URL", 'http://localhost:8888/')
@@ -36,6 +39,9 @@ class Loader:
         self.document_id = document_id
         self.url = url
         self.token = token
+        # Number of files fully sent; run() starts after them, so a retry
+        # does not send them again.
+        self.completed = 0
 
     def load_triples_from_file(self, file) -> Iterator[Triple]:
         """Generator that yields Triple objects from a Turtle file.
@@ -61,32 +67,34 @@ class Loader:
             yield Triple(s=s_value, p=p_value, o=o_value)
 
     def run(self):
-        """Load triples using Python API"""
+        """Load triples using Python API.
 
-        try:
-            api = Api(url=self.url, token=self.token, workspace=self.workspace)
-            bulk = api.bulk()
+        Files already sent by an earlier call are skipped.
+        """
 
-            print("Loading triples...")
-            for file in self.files:
-                print(f"  Processing {file}...")
-                triples = self.load_triples_from_file(file)
+        api = Api(url=self.url, token=self.token, workspace=self.workspace)
+        bulk = api.bulk()
 
-                bulk.import_triples(
-                    flow=self.flow,
-                    triples=triples,
-                    metadata={
-                        "id": self.document_id,
-                        "metadata": [],
-                        "collection": self.collection
-                    }
-                )
+        print("Loading triples...")
+        if self.completed:
+            print(f"  Skipping {self.completed} file(s) already loaded")
 
-            print("Triples loaded.")
+        for file in self.files[self.completed:]:
+            print(f"  Processing {file}...")
+            triples = self.load_triples_from_file(file)
 
-        except Exception as e:
-            print(f"Error: {e}", flush=True)
-            raise
+            bulk.import_triples(
+                flow=self.flow,
+                triples=triples,
+                metadata={
+                    "id": self.document_id,
+                    "metadata": [],
+                    "collection": self.collection
+                }
+            )
+            self.completed += 1
+
+        print("Triples loaded.")
 
 def main():
 
@@ -132,36 +140,50 @@ def main():
     )
 
     parser.add_argument(
+        '--max-retries',
+        type=int,
+        default=DEFAULT_MAX_RETRIES,
+        help='Retries after a connection failure or timeout, counted '
+             'since the last file that finished; other errors are not '
+             f'retried (default: {DEFAULT_MAX_RETRIES})'
+    )
+
+    parser.add_argument(
+        '--retry-delay',
+        type=int,
+        default=DEFAULT_RETRY_DELAY,
+        help=f'Delay between retries in seconds '
+             f'(default: {DEFAULT_RETRY_DELAY})'
+    )
+
+    parser.add_argument(
         'files', nargs='+',
         help=f'Turtle files to load'
     )
 
     args = parser.parse_args()
 
-    while True:
+    loader = Loader(
+        document_id=args.document_id,
+        url=args.api_url,
+        token=args.token,
+        flow=args.flow_id,
+        files=args.files,
+        collection=args.collection,
+        workspace=args.workspace,
+    )
 
-        try:
-            loader = Loader(
-                document_id=args.document_id,
-                url=args.api_url,
-                token=args.token,
-                flow=args.flow_id,
-                files=args.files,
-                collection=args.collection,
-                workspace=args.workspace,
-            )
+    try:
+        run_with_retries(
+            loader,
+            max_retries=args.max_retries,
+            retry_delay=args.retry_delay,
+        )
+    except Exception as e:
+        print(f"Error: {e}", flush=True)
+        sys.exit(1)
 
-            loader.run()
-
-            print("File loaded.")
-            break
-
-        except Exception as e:
-
-            print("Exception:", e, flush=True)
-            print("Will retry...", flush=True)
-
-        time.sleep(10)
+    print("File loaded.")
 
 if __name__ == "__main__":
     main()

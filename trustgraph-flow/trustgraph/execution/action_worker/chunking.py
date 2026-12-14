@@ -9,14 +9,17 @@ logger = logging.getLogger(__name__)
 class ChunkHandler(ActionHandler):
 
     inputs = {
-        "document-id": {"artifact-type": "TextBlobArtifact"},
+        "text": {"artifact-type": "TextBlobArtifact", "optional": True},
+        "document-id": {
+            "artifact-type": "DocumentReferenceArtifact", "optional": True,
+        },
         "chunk-size": {"artifact-type": "TextBlobArtifact", "optional": True},
         "chunk-overlap": {
             "artifact-type": "TextBlobArtifact", "optional": True,
         },
     }
     outputs = {
-        "chunks": {"artifact-type": "ChunksArtifact"},
+        "document-id": {"artifact-type": "DocumentReferenceArtifact"},
     }
 
     def __init__(self):
@@ -43,10 +46,11 @@ class ChunkHandler(ActionHandler):
 
     async def _chunk(self, invocation, inputs):
 
-        if "document-id" not in inputs:
-            raise HandlerError("Chunk requires a 'document-id' input")
+        if "document-id" not in inputs and "text" not in inputs:
+            raise HandlerError(
+                "Chunk requires a 'document-id' or 'text' input"
+            )
 
-        document_id = inputs["document-id"][0]["text"]
         chunk_size = (
             int(inputs["chunk-size"][0].get("text", "0"))
             if "chunk-size" in inputs else 0
@@ -56,47 +60,55 @@ class ChunkHandler(ActionHandler):
             if "chunk-overlap" in inputs else 0
         )
 
-        logger.info(
-            f"Chunk: {document_id} "
-            f"(size={chunk_size}, overlap={chunk_overlap})"
-        )
-
         chunker = invocation.flow("chunker-request")
-
         total = 0
 
         async def on_chunk(chunk, is_final):
             nonlocal total
-
-            artifact = None
             if chunk is not None:
                 total += 1
-                artifact = {
-                    "document_id": chunk.document_id,
-                    "chunks": [
-                        {
-                            "document_id": chunk.document_id,
-                            "index": chunk.index,
-                            "char_offset": chunk.char_offset,
-                            "char_length": chunk.char_length,
-                        },
-                    ],
-                }
+                await invocation.send("document-id", {
+                    "document-id": chunk.document_id,
+                })
 
-            if artifact or is_final:
-                await invocation.send(
-                    "chunks", artifact, is_final=is_final,
-                )
+        for doc in inputs.get("document-id", []):
+            document_id = doc["document-id"]
 
-        await chunker.chunk_stream(
-            document_id=document_id,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            timeout=300,
-            chunk_callback=on_chunk,
-        )
+            logger.info(
+                f"Chunk: {document_id} "
+                f"(size={chunk_size}, overlap={chunk_overlap})"
+            )
 
-        logger.info(f"Chunk: {total} chunks streamed for {document_id}")
+            await chunker.chunk_stream(
+                document_id=document_id,
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
+                timeout=300,
+                chunk_callback=on_chunk,
+            )
 
-        if not invocation.all_outputs_closed:
-            await invocation.close("chunks")
+            logger.info(
+                f"Chunk: {total} chunks streamed for {document_id}"
+            )
+
+        for text_item in inputs.get("text", []):
+            text = text_item.get("text", "")
+
+            logger.info(
+                f"Chunk: inline text ({len(text)} chars) "
+                f"(size={chunk_size}, overlap={chunk_overlap})"
+            )
+
+            await chunker.chunk_stream(
+                text=text,
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
+                timeout=300,
+                chunk_callback=on_chunk,
+            )
+
+            logger.info(
+                f"Chunk: {total} chunks streamed for inline text"
+            )
+
+        await invocation.close("document-id")

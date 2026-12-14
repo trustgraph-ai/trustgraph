@@ -25,6 +25,7 @@ class Invocation:
         self._input_finals = {}
         self._output_closed = {}
         self._inputs_complete = False
+        self.state = {}
 
     def _mark_input(self, port, is_final):
         if is_final:

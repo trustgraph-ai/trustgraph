@@ -390,6 +390,17 @@ class Processor(LlmService):
                 generation_config = self._get_or_create_config(model_name, effective_temperature)
                 generation_config.system_instruction = system
 
+                # The config object is cached and shared with
+                # generate_content, so the output format must be set on
+                # every request
+                if response_format == "json" and schema is not None:
+                    generation_config.response_mime_type = "application/json"
+                    generation_config.response_schema = schema
+                    logger.debug("Structured output enabled (Gemini, streaming)")
+                else:
+                    generation_config.response_mime_type = "text/plain"
+                    generation_config.response_schema = None
+
                 response = self.client.models.generate_content_stream(
                     model=model_name,
                     config=generation_config,

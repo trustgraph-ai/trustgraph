@@ -2,44 +2,71 @@
 import logging
 
 from . common import (
-    BufferingActionHandler, HandlerError, schema_term_to_dict,
+    ActionHandler, HandlerError, schema_term_to_dict,
     schema_triples_to_jsonld,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class ExtractionHandler(BufferingActionHandler):
+ALL_OUTPUTS = {
+    "graph": {"artifact-type": "SubgraphArtifact"},
+    "entity-contexts": {"artifact-type": "EntityContextsArtifact"},
+    "provenance": {"artifact-type": "SubgraphArtifact"},
+}
+
+
+class ExtractionHandler(ActionHandler):
 
     inputs = {
         "text": {"artifact-type": "TextBlobArtifact", "optional": True},
         "document-id": {
-            "artifact-type": "TextBlobArtifact", "optional": True,
+            "artifact-type": "DocumentReferenceArtifact", "optional": True,
+        },
+        "ontology-ids": {
+            "artifact-type": "OntologySelectionArtifact", "optional": True,
         },
     }
-    outputs = {
-        "extraction": {"artifact-type": "ExtractionArtifact"},
-    }
 
-    def __init__(self, flow_name):
-        super().__init__()
+    def __init__(self, flow_name, output_ports=None):
         self.flow_name = flow_name
+        self.outputs = {
+            k: v for k, v in ALL_OUTPUTS.items()
+            if output_ports is None or k in output_ports
+        }
 
-    async def process(self, invocation, inputs):
+    async def on_input(self, invocation, port, artifact, is_final):
+        if artifact is None:
+            return
 
-        text = (
-            inputs["text"][0]["text"]
-            if "text" in inputs else ""
-        )
-        document_id = (
-            inputs["document-id"][0]["text"]
-            if "document-id" in inputs else ""
-        )
+        text = ""
+        document_id = ""
+        ontology_ids = None
+
+        if port == "text":
+            text = artifact.get("text", "")
+        elif port == "document-id":
+            document_id = artifact.get("document-id", "")
+        elif port == "ontology-ids":
+            invocation.state["ontology_ids"] = artifact.get(
+                "ontology-ids", []
+            )
+            return
 
         if not text and not document_id:
-            raise HandlerError(
-                "Either 'text' or 'document-id' must be provided"
-            )
+            return
+
+        ontology_ids = invocation.state.get("ontology_ids")
+
+        await self._extract(invocation, text, document_id, ontology_ids)
+
+    async def on_inputs_complete(self, invocation):
+        await invocation.close()
+
+    async def on_timeout(self, invocation):
+        pass
+
+    async def _extract(self, invocation, text, document_id, ontology_ids=None):
 
         logger.info(
             f"Extraction via {self.flow_name}: "
@@ -52,6 +79,7 @@ class ExtractionHandler(BufferingActionHandler):
             result = await extractor.extract(
                 text=text,
                 document_id=document_id,
+                ontology_ids=ontology_ids,
                 timeout=300,
             )
         except TimeoutError:
@@ -73,15 +101,20 @@ class ExtractionHandler(BufferingActionHandler):
                 d["chunk_id"] = ec.chunk_id
             return d
 
-        return {
-            "extraction": {
-                "graph": schema_triples_to_jsonld(result.triples),
-                "entity_contexts": [
+        await invocation.send("graph", {
+            "graph": schema_triples_to_jsonld(result.triples),
+        })
+
+        if "entity-contexts" in self.outputs:
+            await invocation.send("entity-contexts", {
+                "entity-contexts": [
                     encode_entity_context(ec)
                     for ec in result.entity_contexts
                 ],
-                "provenance": schema_triples_to_jsonld(
-                    result.provenance_triples
-                ),
-            }
-        }
+            })
+
+        await invocation.send("provenance", {
+            "graph": schema_triples_to_jsonld(
+                result.provenance_triples
+            ),
+        })

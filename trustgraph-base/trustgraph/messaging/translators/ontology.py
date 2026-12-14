@@ -13,6 +13,7 @@ class OntologyRequestTranslator(MessageTranslator):
             similarity_threshold=float(
                 data.get("similarity-threshold", 0.3)
             ),
+            ontology_ids=data.get("ontology-ids", []),
         )
 
     def encode(self, obj: OntologyRequest) -> Dict[str, Any]:
@@ -21,6 +22,7 @@ class OntologyRequestTranslator(MessageTranslator):
             "text": obj.text,
             "top-k": obj.top_k,
             "similarity-threshold": obj.similarity_threshold,
+            "ontology-ids": obj.ontology_ids,
         }
 
 

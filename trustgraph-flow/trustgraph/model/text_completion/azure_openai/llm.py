@@ -174,6 +174,19 @@ class Processor(LlmService):
         prompt = system + "\n\n" + prompt
 
         try:
+
+            kwargs = {}
+            if response_format == "json" and schema is not None:
+                kwargs["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "response",
+                        "schema": schema,
+                        "strict": True,
+                    },
+                }
+                logger.debug("Structured output enabled (streaming)")
+
             response = self.openai.chat.completions.create(
                 model=model_name,
                 messages=[
@@ -191,7 +204,8 @@ class Processor(LlmService):
                 max_completion_tokens=self.max_output,
                 top_p=1,
                 stream=True,
-                stream_options={"include_usage": True}
+                stream_options={"include_usage": True},
+                **kwargs,
             )
 
             total_input_tokens = 0

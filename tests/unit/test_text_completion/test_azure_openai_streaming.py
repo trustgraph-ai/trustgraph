@@ -175,6 +175,44 @@ class TestAzureOpenAIStreaming(IsolatedAsyncioTestCase):
         assert call_kwargs["stream_options"] == {"include_usage": True}
 
     @patch('trustgraph.model.text_completion.azure_openai.llm.AzureOpenAI')
+    async def test_streaming_applies_json_schema(self, mock_azure_class):
+        mock_client = MagicMock()
+        mock_azure_class.return_value = mock_client
+        proc = _make_processor(mock_azure_class)
+
+        mock_client.chat.completions.create.return_value = iter([])
+        schema = {"type": "object", "properties": {"a": {"type": "string"}}}
+
+        async for _ in proc.generate_content_stream(
+            "sys", "user", response_format="json", schema=schema,
+        ):
+            pass
+
+        call_kwargs = mock_client.chat.completions.create.call_args[1]
+        assert call_kwargs["response_format"] == {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "response",
+                "schema": schema,
+                "strict": True,
+            },
+        }
+
+    @patch('trustgraph.model.text_completion.azure_openai.llm.AzureOpenAI')
+    async def test_streaming_text_has_no_response_format(self, mock_azure_class):
+        mock_client = MagicMock()
+        mock_azure_class.return_value = mock_client
+        proc = _make_processor(mock_azure_class)
+
+        mock_client.chat.completions.create.return_value = iter([])
+
+        async for _ in proc.generate_content_stream("sys", "user"):
+            pass
+
+        call_kwargs = mock_client.chat.completions.create.call_args[1]
+        assert "response_format" not in call_kwargs
+
+    @patch('trustgraph.model.text_completion.azure_openai.llm.AzureOpenAI')
     async def test_supports_streaming(self, mock_azure_class):
         mock_client = MagicMock()
         mock_azure_class.return_value = mock_client

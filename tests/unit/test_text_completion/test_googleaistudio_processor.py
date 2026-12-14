@@ -628,5 +628,85 @@ class TestGoogleAIStudioProcessorSimple(IsolatedAsyncioTestCase):
         assert config_obj.temperature == 0.9
 
 
+class TestGoogleAIStudioStreamingStructuredOutput(IsolatedAsyncioTestCase):
+    """Streaming must apply response_format/schema the same way as
+    non-streaming, and must not inherit them from the cached config"""
+
+    SCHEMA = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+    }
+
+    def _make_processor(self, mock_genai_class):
+        mock_client = MagicMock()
+
+        mock_response = MagicMock()
+        mock_response.text = '{"answer": "x"}'
+        mock_response.usage_metadata.prompt_token_count = 10
+        mock_response.usage_metadata.candidates_token_count = 5
+        mock_client.models.generate_content.return_value = mock_response
+
+        chunk = MagicMock()
+        chunk.text = "hello"
+        chunk.usage_metadata.prompt_token_count = 10
+        chunk.usage_metadata.candidates_token_count = 5
+        mock_client.models.generate_content_stream.return_value = [chunk]
+
+        mock_genai_class.return_value = mock_client
+
+        processor = Processor(
+            model='gemini-2.0-flash-001',
+            api_key='test-api-key',
+            temperature=0.0,
+            max_output=8192,
+            concurrency=1,
+            taskgroup=AsyncMock(),
+            id='test-processor',
+        )
+        return processor, mock_client
+
+    @patch('trustgraph.model.text_completion.googleaistudio.llm.genai.Client')
+    @patch('trustgraph.base.async_processor.AsyncProcessor.__init__', return_value=None)
+    @patch('trustgraph.base.llm_service.LlmService.__init__', return_value=None)
+    async def test_stream_applies_schema(self, mock_llm_init, mock_async_init, mock_genai_class):
+        processor, mock_client = self._make_processor(mock_genai_class)
+
+        chunks = [
+            c async for c in processor.generate_content_stream(
+                "System", "Prompt",
+                response_format="json", schema=self.SCHEMA,
+            )
+        ]
+
+        assert chunks[-1].is_final
+        config = mock_client.models.generate_content_stream.call_args.kwargs['config']
+        assert config.response_mime_type == "application/json"
+        assert config.response_schema == self.SCHEMA
+
+    @patch('trustgraph.model.text_completion.googleaistudio.llm.genai.Client')
+    @patch('trustgraph.base.async_processor.AsyncProcessor.__init__', return_value=None)
+    @patch('trustgraph.base.llm_service.LlmService.__init__', return_value=None)
+    async def test_stream_does_not_inherit_schema_from_previous_request(self, mock_llm_init, mock_async_init, mock_genai_class):
+        processor, mock_client = self._make_processor(mock_genai_class)
+
+        # A structured (JSON) request populates the cached config...
+        await processor.generate_content(
+            "System", "Prompt", response_format="json", schema=self.SCHEMA,
+        )
+
+        # ...a later plain-text streaming request must not reuse it
+        chunks = [
+            c async for c in processor.generate_content_stream(
+                "System", "Prompt",
+            )
+        ]
+
+        assert chunks[0].text == "hello"
+        config = mock_client.models.generate_content_stream.call_args.kwargs['config']
+        assert config.response_mime_type == "text/plain"
+        assert config.response_schema is None
+
+
 if __name__ == '__main__':
     pytest.main([__file__])

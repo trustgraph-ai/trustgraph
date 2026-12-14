@@ -14,6 +14,7 @@ from .triples import EntityContext
 class ExtractionRequest:
     text: str = ""               # Text to extract from
     document_id: str = ""        # Source chunk document ID (for provenance)
+    ontology_ids: list[str] = field(default_factory=list)  # empty = all
 
 @dataclass
 class ExtractionResponse:

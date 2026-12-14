@@ -4,6 +4,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from ... schema import IRI, LITERAL
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TRIPLE_LIMIT = 200
@@ -15,9 +17,9 @@ def term_to_str(t):
     """Convert a schema Term to a display string."""
     if t is None:
         return ""
-    if t.type == "IRI":
+    if t.type == IRI:
         return t.iri
-    if t.type == "LITERAL":
+    if t.type == LITERAL:
         s = t.value
         if t.language:
             s += f"@{t.language}"

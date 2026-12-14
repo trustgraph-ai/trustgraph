@@ -186,6 +186,16 @@ class Processor(LlmService):
             "stream_options": {"include_usage": True},
         }
 
+        if response_format == "json" and schema is not None:
+            request["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "response",
+                    "schema": schema,
+                },
+            }
+            logger.debug("Structured output enabled (streaming)")
+
         try:
             url = f"{self.base_url.rstrip('/')}/chat/completions"
 
