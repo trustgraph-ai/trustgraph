@@ -70,29 +70,41 @@ class TriplesClient:
 
             return resp.is_final
 
+        async def run_request():
+            # Forward request failures (error responses, timeouts) to the
+            # consumer; otherwise it would wait on the queue forever.
+            try:
+                await self.request(
+                    TriplesQueryRequest(
+                        s=from_value(s),
+                        p=from_value(p),
+                        o=from_value(o),
+                        limit=limit,
+                        collection=collection,
+                        streaming=True,
+                        batch_size=batch_size,
+                        g=g,
+                        version=version or "",
+                        user_context=user_context,
+                    ),
+                    timeout=timeout,
+                    recipient=recipient,
+                )
+            except Exception as e:
+                queue.put_nowait(e)
+            finally:
+                queue.put_nowait(None)
+
         # Launch the streaming request as a background task
-        task = asyncio.ensure_future(self.request(
-            TriplesQueryRequest(
-                s=from_value(s),
-                p=from_value(p),
-                o=from_value(o),
-                limit=limit,
-                collection=collection,
-                streaming=True,
-                batch_size=batch_size,
-                g=g,
-                version=version or "",
-                user_context=user_context,
-            ),
-            timeout=timeout,
-            recipient=recipient,
-        ))
+        task = asyncio.ensure_future(run_request())
 
         try:
             while True:
                 batch = await queue.get()
                 if batch is None:
                     break
+                if isinstance(batch, Exception):
+                    raise batch
                 for triple in batch:
                     yield triple
         finally:
