@@ -100,7 +100,7 @@ class TestHuggingFaceDynamicModelLoading(IsolatedAsyncioTestCase):
         mock_hf_class.reset_mock()
 
         # Act
-        result = await processor.on_embeddings("test text")
+        result = await processor.on_embeddings(["test text"])
 
         # Assert
         mock_hf_instance.encode.assert_called_once_with(["test text"])
@@ -123,7 +123,7 @@ class TestHuggingFaceDynamicModelLoading(IsolatedAsyncioTestCase):
         mock_hf_class.reset_mock()
 
         # Act
-        result = await processor.on_embeddings("test text", model="custom-model")
+        result = await processor.on_embeddings(["test text"], model="custom-model")
 
         # Assert
         mock_hf_class.assert_called_once_with("custom-model")
@@ -146,16 +146,16 @@ class TestHuggingFaceDynamicModelLoading(IsolatedAsyncioTestCase):
         initial_call_count = mock_hf_class.call_count
 
         # Act - switch between models
-        await processor.on_embeddings("text1", model="model-a")
+        await processor.on_embeddings(["text1"], model="model-a")
         call_count_after_a = mock_hf_class.call_count
 
-        await processor.on_embeddings("text2", model="model-a")  # Same, no reload
+        await processor.on_embeddings(["text2"], model="model-a")  # Same, no reload
         call_count_after_a_repeat = mock_hf_class.call_count
 
-        await processor.on_embeddings("text3", model="model-b")  # Different, reload
+        await processor.on_embeddings(["text3"], model="model-b")  # Different, reload
         call_count_after_b = mock_hf_class.call_count
 
-        await processor.on_embeddings("text4", model="model-a")  # Back to A, reload
+        await processor.on_embeddings(["text4"], model="model-a")  # Back to A, reload
         call_count_after_a_again = mock_hf_class.call_count
 
         # Assert
@@ -180,7 +180,7 @@ class TestHuggingFaceDynamicModelLoading(IsolatedAsyncioTestCase):
         initial_count = mock_hf_class.call_count
 
         # Act
-        result = await processor.on_embeddings("test text", model=None)
+        result = await processor.on_embeddings(["test text"], model=None)
 
         # Assert
         # No reload, using cached default
@@ -208,6 +208,54 @@ class TestHuggingFaceDynamicModelLoading(IsolatedAsyncioTestCase):
         assert processor.default_model == expected_default
         assert processor.cached_model_name == expected_default
 
+    @patch('sentence_transformers.SentenceTransformer')
+    @patch('trustgraph.base.async_processor.AsyncProcessor.__init__')
+    @patch('trustgraph.base.embeddings_service.EmbeddingsService.__init__')
+    async def test_batch_is_encoded_as_flat_list(self, mock_embeddings_init, mock_async_init, mock_hf_class):
+        """A batch of texts is encoded in one call, one vector per text.
+
+        EmbeddingsService passes request.texts, a list.  Wrapping it again
+        gives encode() a list of lists, which sentence-transformers rejects
+        ("Unsupported input type: list").
+        """
+        # Arrange
+        vectors = [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]
+        mock_hf_instance = Mock()
+        mock_hf_instance.encode.return_value.tolist.return_value = vectors
+        mock_hf_class.return_value = mock_hf_instance
+        mock_async_init.return_value = None
+        mock_embeddings_init.return_value = None
+
+        processor = Processor(id="test", concurrency=1, model="test-model", taskgroup=AsyncMock())
+
+        # Act
+        result = await processor.on_embeddings(["alpha", "beta", "gamma"])
+
+        # Assert
+        mock_hf_instance.encode.assert_called_once_with(["alpha", "beta", "gamma"])
+        (texts,), _ = mock_hf_instance.encode.call_args
+        assert all(isinstance(t, str) for t in texts)
+        assert result == vectors
+
+    @patch('sentence_transformers.SentenceTransformer')
+    @patch('trustgraph.base.async_processor.AsyncProcessor.__init__')
+    @patch('trustgraph.base.embeddings_service.EmbeddingsService.__init__')
+    async def test_empty_batch_returns_no_vectors(self, mock_embeddings_init, mock_async_init, mock_hf_class):
+        """An empty batch returns [] without calling the model"""
+        # Arrange
+        mock_hf_instance = Mock()
+        mock_hf_class.return_value = mock_hf_instance
+        mock_async_init.return_value = None
+        mock_embeddings_init.return_value = None
+
+        processor = Processor(id="test", concurrency=1, model="test-model", taskgroup=AsyncMock())
+
+        # Act
+        result = await processor.on_embeddings([])
+
+        # Assert
+        assert result == []
+        mock_hf_instance.encode.assert_not_called()
 
 if __name__ == '__main__':
     pytest.main([__file__])
