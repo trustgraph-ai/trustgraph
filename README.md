@@ -8,122 +8,118 @@
 
 [**Website**](https://trustgraph.ai) | [**YouTube**](https://www.youtube.com/@TrustGraphAI?sub_confirmation=1) | [**Playground**](https://docs.google.com/forms/d/e/1FAIpQLSeTnF22ZjUP20FWV--VvS5606x-5cOvnKty6AqcPdtlnPuqbQ/viewform) | [**Self-Host**](https://config-ui.demo.trustgraph.ai/) | [**Docs**](https://docs.trustgraph.ai) | [**Discord**](https://discord.gg/sQMwkRz5GX)
 
-### The open source ontology hypergraph toolkit for AI agents
-
 <a href="https://trendshift.io/repositories/17291" target="_blank"><img src="https://trendshift.io/api/badge/repositories/17291" alt="trustgraph-ai%2Ftrustgraph | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-
-**Your ontology. Your hypergraph. Your agents. Your rules.**
-
-Take AI to the **4th** dimension.
 
 </div>
 
 ---
 
-Every platform now sells you an ontology. [TrustGraph](https://trustgraph.ai) is the one you own.
+**LLMs are probabilistic. Your AI infrastructure shouldn't be.**
 
-Ontologies aren't a magic bullet that will transform hallucinating LLMs into deterministic workflows. They can help, but they're another tool in the toolbox. Building high-performance, high-assurance, high-value enterprise AI solutions requires connecting ontologies with knowledge extraction, hybrid retrieval, agent orchestration, policy enforcement, and real-time decisioning. **TrustGraph is that full toolkit**, with every component already wired together for common enterprise workflows and patterns, radically accelerating your time to value without locking you into a vendor stack.
+Shipping reliable AI workflows takes more than an ontology and an agent framework. Even if you do have an ontology, you have to stitch together ten disconnected tools for ingestion, vectors, prompts, agents, and UI which multiplies the drift blast radius from ground truth on every single agent turn.
 
-At its core, TrustGraph is an open-source hypergraph platform with AI native tooling to unify your knowledge, ontologies, business logic, complex process flows, prompts, configurations, policies, and audit trails in a single store with governance for what every agent and user can access or retrieve.
+**[TrustGraph](https://trustgraph.ai) replaces that entire fragmented stack with a single, comprehensive AI infrastructure platform built to put your ontology into action using open W3C standards.** Your ontology defines the concepts, rules, and relationships of your business, and TrustGraph wires it directly into every layer of your AI stack. From raw document ingestion and live remote data connections, to hybrid retrieval, agent orchestration, security policies, APIs, and React UI components, TrustGraph deploys every service you need. No building required.
 
-Flat property graphs and vector databases cannot solve enterprise AI alone. They collapse context, scatter prompts, business logic, and configurations across disconnected systems, and bolt on versioning and access control as afterthoughts. **Only a hypergraph can solve these problems natively.**
+Deploy it on any cloud, on-prem, or locally with any LLM.
 
-Built on W3C standards (RDF, RDF-star, OWL, SHACL, PROV-O), TrustGraph gives you total ownership and portability across any cloud, model, or deployment.
-
-## Why Only a Hypergraph Can Solve Enterprise AI
-
-Enterprise AI is not a flat collection of facts. Every answer an agent produces depends on intersecting dimensions: *which* document or remote source a claim came from, *which* ontology version guided extraction, *which* business logic, process flow, prompt, and model configuration ran, and *which* policy governed the query.
-
-A standard graph only connects nodes with binary edges. A **hypergraph** lets you group statements into higher-order structures and make statements *about* those statements. In TrustGraph, W3C **named graphs** and **RDF-star** turn your knowledge store into a multi-dimensional hypergraph:
-
-* **Everything in one store:** Domain knowledge, OWL ontologies, business logic, complex process flows, agent prompts, pipeline configurations, SHACL policies, policy-governed remote data retrieval definitions, and PROV-O audit trails all live in the same hypergraph—queried and governed with the same engine.
-* **Native versioning via named graphs:** Named graphs act as isolated, composable dimensions. Version your ontologies, business logic, process flows, prompts, configurations, and knowledge snapshots without duplicating infrastructure or breaking running agents.
-* **Relationships spanning named graph dimensions:** Edges and quoted triples cross named graph boundaries directly. You can trace a single answer from a retrieval graph (`urn:graph:retrieval`), across the extracted knowledge graph and remote data retrievals, to the exact process flow, business logic, prompt version, ontology class, policy evaluation (`urn:graph:policy`), and source document chunk (`urn:graph:source`) that produced it.
-
-## How It Works
+## The Full Stack, From Data to App
 
 ```text
-   Ontologies · Logic · Flows · Prompts · Configs    Your Documents & Remote Data
-         (versioned named graph dimensions)                       │
-                         │                                        │
-                         └───────────────────┬────────────────────┘
-                                             ▼
-                                  ┌──────────────────────┐
-                       1. EXTRACT │     OntologyRAG      │  Triples match classes and properties,
-                                  │                      │  checked against ontology constraints
-                                  └──────────┬───────────┘
-                                             ▼
-                                  ┌──────────────────────┐
-                       2. GROUND  │   Hypergraph Store   │  RDF & RDF-star across named graphs,
-                                  │                      │  with cross-dimensional PROV-O lineage
-                                  └──────────┬───────────┘
-                                             ▼
-                                  ┌──────────────────────┐
-                       3. GOVERN  │  SHACL-AF Policies   │  Every query & remote retrieval evaluated:
-                                  │                      │  Allowed · Filtered · Violation
-                                  └──────────┬───────────┘
-                                             ▼
-                              GraphRAG · SPARQL · Agents · MCP
-                    + a queryable hypergraph trace of every decision
+    ┌─────────────────────────────────────────────────────────────────────────┐
+    │  4. APP & UI LAYER                                                      │
+    │     React UI Kit (@trustgraph/trustkit) · Portal · REST · WebSocket     │
+    │     Python & TS SDKs · MCP Server · SPARQL · CLI · IAM & Multi-Tenant   │
+    └───────────────────────────────────▲─────────────────────────────────────┘
+                                        │
+    ┌───────────────────────────────────┴─────────────────────────────────────┐
+    │  3. INTELLIGENCE & GOVERNANCE LAYER                                     │
+    │     Agent Orchestrator (ReAct · Plan-Execute · Supervisor)              │
+    │     Fine-Grained Policy Engine (Allowed · Filtered · Violation)         │
+    │     Fast Local Decisioning (Laya ~35ms · Cloze Classification)          │
+    │     End-to-End Audit Trails & Answer Explainability                     │
+    └───────────────────────────────────▲─────────────────────────────────────┘
+                                        │
+    ┌───────────────────────────────────┴─────────────────────────────────────┐
+    │  2. ONTOLOGY, KNOWLEDGE & CONTEXT LAYER                                 │
+    │     Owned Ontologies (Versioned Domain Rules, Entities & Constraints)   │
+    │     OntologyRAG · Schema-Free GraphRAG · Hybrid BM25+Vector DocumentRAG │
+    │     Versioned Logic, Flows, Prompts & Configs · Portable Context Cores  │
+    └───────────────────────────────────▲─────────────────────────────────────┘
+                                        │
+    ┌───────────────────────────────────┴─────────────────────────────────────┐
+    │  1. DATA & INGESTION LAYER                                              │
+    │     Docling (PDF, DOCX, XLSX, PPTX, HTML, MD, CSV) · Images             │
+    │     Structured Data · Policy-Governed Remote Data · Pulsar / RabbitMQ   │
+    └─────────────────────────────────────────────────────────────────────────┘
 ```
 
 [Additional Technical Diagrams](/diagrams)
 
-## What Makes It Different
+## Why TrustGraph Beats a Patchwork AI Stack
 
-| | TrustGraph | Platform Ontologies & Flat Graphs |
+Most AI agent stacks fail in production for two reasons:
+
+1. **They lack a shared understanding of your business - ontology.**
+2. **Context is scattered everywhere.**
+
+Your documents live in a vector database, your prompts live in code, your business rules live in a workflow tool, and your permissions live in an API gateway. When an AI gives a wrong answer or leaks sensitive data, you have no easy way to prevent it or trace why.
+
+TrustGraph solves this by putting **your ontology and your entire AI system in one unified, versioned platform**:
+
+* **An ontology you actually own:** Define your domain's entities, relationships, and rules in open standards, not a vendor's proprietary format. TrustGraph uses your ontology to guide data extraction, reject facts that break your rules, and keep agents grounded in how your business actually works.
+* **One source of truth for your entire AI stack:** Your ontologies, extracted facts, business logic, workflows, prompts, configurations, security policies, and audit trails all live in the same engine. No more syncing five different databases.
+* **Built-in versioning without breaking live apps:** Safely version your ontologies, prompts, workflows, and data snapshots side by side, so you can test and roll out changes without duplicating infrastructure.
+* **Complete, instant explainability:** Every answer your app produces is automatically linked back to the exact source document, page, ontology rule, prompt version, workflow, and security policy that generated it.
+* **Security enforced on every piece of data:** Instead of coarse, all-or-nothing permissions, TrustGraph evaluates access policies on every individual fact and remote data lookup before it ever reaches an LLM or user.
+
+| Layer / Requirement | TrustGraph | Typical Fragmented AI Stack |
 | :--- | :--- | :--- |
-| **Data model** | **Hypergraph** (W3C RDF, RDF-star, Named Graphs, OWL, JSON-LD) | Flat vendor object model or binary property graph |
-| **System state** | Knowledge, ontologies, business logic, process flows, prompts, configs, policies, and remote data retrieval in **one store** | Scattered across databases, workflow engines, config files, and prompt registries |
-| **Versioning** | **Named graph dimensions** with cross-graph relationships | Manual snapshots or external version control |
-| **Where it runs** | Docker, Podman, Kubernetes, any cloud, on-prem, or self-hosted models | Inside one vendor's data estate |
-| **Knowledge source** | Documents (PDF, DOCX, XLSX, PPTX, HTML, Markdown, CSV), images, structured data, and policy-governed remote data | Mostly warehouse tables and metadata |
-| **Access control** | SHACL-AF policies evaluated per node on every query and remote retrieval | Coarse platform permissions |
-| **Audit trail** | Cross-dimensional PROV-O lineage in queryable named graphs | Static platform logs |
-| **Models** | All major LLM APIs, hosted or self-hosted open-weight models | Platform's choice |
-| **License** | Apache 2.0 | Commercial |
+| **Architecture** | **Single end-to-end infrastructure** from ingestion to React UI | 6–10 disconnected tools glued together with custom code |
+| **Ontologies & Domain Rules** | **Open, portable ontologies you own** that guide extraction and validate facts | Proprietary vendor ontologies or no domain validation at all |
+| **How AI Understands Data** | **Connected knowledge + vector search** so AI reasons over relationships, not just isolated text chunks | Vector-only search that misses connections and context |
+| **System State** | Ontologies, knowledge, business logic, workflows, prompts, configs, and policies in **one store** | Scattered across databases, workflow engines, config files, and prompt registries |
+| **Versioning** | **Built-in isolated versions** across ontologies, data, prompts, and logic with full traceability | Manual snapshots and fragile external version control |
+| **Access Control** | **Data-level policies** evaluated on every query and remote lookup | Coarse permissions bolted on at the API gateway |
+| **Audit & Explainability** | **Queryable lineage** tracing every answer to source chunks, ontologies, prompts, flows, and policies | Static text logs disconnected from data and logic |
+| **App & UI Delivery** | Built-in **REST, WebSocket, MCP, SPARQL, SDKs, and React UI libraries** | Custom backend wrappers and bespoke frontend state management |
+| **Models & Deployment** | Any LLM API or self-hosted open-weight model; Docker, Podman, Kubernetes, any cloud or on-prem | Vendor lock-in to one cloud or model estate |
+| **License** | **Apache 2.0** | Commercial / proprietary |
 
-## Core Capabilities
+---
 
-### 1. Unify & version everything: multi-dimensional hypergraph
-* Store knowledge as RDF with language tags, XSD datatypes, and **RDF-star** quoted triples for statements about statements.
-* Use **named graphs** to capture and version ontologies, business logic, complex process flows, prompts, configurations, policies, policy-governed remote data retrieval, and data layers in a single store—while maintaining queryable relationships across graph boundaries.
-* Load knowledge as Turtle, TriG, or N-Quads (named graphs preserved); export the graph as Turtle.
-* Package knowledge into **Context Cores** that carry triples, embeddings, provenance, and source documents between deployments.
-* Move whole workspaces between deployments with portable `.tgx` bundles (`tg-export-workspace` / `tg-import-workspace`).
+## Capabilities Across the Stack
 
-### 2. Use it: ontology to knowledge
-* **OntologyRAG** uses your versioned ontology graphs to guide extraction. A similarity-based selector picks the relevant part of the ontology for each chunk, with a bypass mode for small ontologies.
-* Extracted triples are validated against ontology domain and range constraints, including the subclass hierarchy. Triples that break the rules are rejected.
-* `rdf:type` attributes are stored with graph embeddings, so you can filter vector searches by entity type.
-* Schema-free GraphRAG and hybrid (BM25 + vector) DocumentRAG are also available, both with cross-encoder reranking.
+### 1. Data & Ingestion Layer
+* **Universal Document Decoding:** Ingest PDF, DOCX, XLSX, PPTX, HTML, Markdown, CSV, images, and structured data out of the box via Docling.
+* **Policy-Governed Remote Data:** Connect external data sources and query them under the same ontology, security, and audit rules as local documents.
+* **Event-Driven Backbone:** Built on Apache Pulsar or RabbitMQ (Kafka experimental) with S3-compatible object storage for scalable, asynchronous pipelines.
 
-### 3. Govern it: policy-based query & remote retrieval filtering
-* Write access policies as SHACL-AF shapes, stored in the `urn:graph:policy` named graph.
-* Every graph query and policy-governed remote data retrieval is evaluated node by node with a tri-state result: **Allowed**, **Filtered**, or **Violation**.
-* Policies apply across the REST API, SPARQL, GraphRAG, and remote data connectors, using a per-request user context.
-* Each evaluation publishes a structured `policy.evaluation` audit event.
-* With no policies loaded, the system runs in open mode.
+### 2. Ontology, Knowledge & Context Layer
+* **Accuracy-First Retrieval (3 Modes Built In):**
+  * **OntologyRAG:** Use your versioned ontologies to guide extraction—automatically selecting the relevant ontology rules for each document chunk and rejecting any extracted facts that violate your domain constraints.
+  * **Zero-Setup GraphRAG:** Automatically extract entities and relationships without defining an ontology upfront.
+  * **Hybrid DocumentRAG:** Combine keyword (BM25) and vector search with cross-encoder reranking—and filter vector results by entity type.
+* **Steerable Retrieval:** Control exactly what context the AI pulls by filtering on entity types, relationships, languages, or specific data and ontology versions.
+* **Portable Knowledge & Workspaces:** Package extracted knowledge, ontologies, embeddings, provenance, and source documents into **Context Cores**, or move entire workspaces between environments with `.tgx` bundles (`tg-export-workspace` / `tg-import-workspace`).
 
-### 4. Steer it: guided hypergraph traversal
-* Supply grounding seeds or graph seeds to skip LLM concept extraction.
-* Restrict each hop by type, relationship, or named graph dimension, and filter edges by language tag.
+### 3. Intelligence, Governance & Observability Layer
+* **Agent Orchestration:** Built-in orchestrator supporting **ReAct**, **Plan-then-Execute**, and **Supervisor** patterns across any LLM.
+* **Fine-Grained Policy Enforcement:** Define access policies that evaluate every query and remote data lookup with a clear tri-state result—**Allowed**, **Filtered**, or **Violation**—across REST, SPARQL, GraphRAG, and remote connectors, publishing structured `policy.evaluation` audit events.
+* **Fast Local Decisioning:** Run low-latency **Decision Scoring** (Laya on ONNX Runtime, ~35 ms/call) and auto-trained **Cloze Classification** (DistilBERT) for fast routing and classification without waiting on an LLM.
+* **Full Auditability & Explainability:** Inspect exact extraction lineage and query-time reasoning traces via `tg-show-explain-trace`, `tg-show-extraction-provenance`, or direct queries.
 
-### 5. Prove it: cross-dimensional explainability
-* Extraction emits PROV-O lineage linking documents, pages, chunks, and edges (`urn:graph:source`) directly to the ontology, business logic, and configuration graphs used.
-* GraphRAG, DocumentRAG, remote retrievals, and agent queries record full reasoning traces (`urn:graph:retrieval`).
-* Inspect traces with `tg-show-explain-trace` and `tg-show-extraction-provenance`, or query across every dimension with SPARQL.
+### 4. App & UI Layer
+* **Production APIs & Protocols:** Native **MCP server** (with bearer-token auth for agents), **SPARQL 1.1** (30+ built-in functions, streaming results), **REST**, **WebSocket**, **Python SDK**, and full `tg-*` CLI.
+* **Enterprise Security:** Built-in IAM with JWT and API keys, workspace multi-tenancy, and fine-grained capabilities.
+* **Ready-to-Ship TypeScript & React UI Stack:** Build production AI interfaces without writing boilerplate state or WebSocket plumbing:
 
-### 6. Decide fast
-* **Decision Scoring** (Laya, ONNX Runtime, ~35 ms per call): pick an option, score on an ordered scale, or get a yes/no confidence.
-* **Cloze Classification:** auto-train a DistilBERT classifier from labeled examples and serve it with confidence scores.
-
-## Agents and APIs
-
-* **Agent orchestrator** with ReAct, Plan-then-Execute, and Supervisor patterns.
-* **MCP server** with tools for graph queries, SPARQL, GraphQL over structured data, and embeddings, with bearer-token authentication.
-* **SPARQL 1.1 query service** with 30+ built-in functions, cross-named-graph queries, and streaming results.
-* **REST, WebSocket, Python SDK, TypeScript libraries**, and a full `tg-*` CLI.
+| Package | Description |
+| :--- | :--- |
+| `@trustgraph/trustkit` | Shared UI component library and design system |
+| `@trustgraph/client` | TypeScript client for TrustGraph APIs |
+| `@trustgraph/react-provider` | React provider for TrustGraph WebSocket connections |
+| `@trustgraph/react-state` | React state management hooks |
+| `@trustgraph/portal` | Full portal application showcasing all workflows |
 
 ## Quickstart
 
@@ -138,7 +134,7 @@ The config process generates an app config that can be run locally with Docker, 
 * `deploy.zip` with either a `docker-compose.yaml` file for Docker/Podman or `resources.yaml` for Kubernetes
 * Deployment instructions as `INSTALLATION.md`
 
-For a browser-based configuration, try the Configuration Terminal.
+For a browser-based configuration, try the [Configuration Terminal](https://config-ui.demo.trustgraph.ai/).
 
 ## Standards Support
 
@@ -151,8 +147,6 @@ For a browser-based configuration, try the Configuration Terminal.
 | **SPARQL 1.1** | Querying knowledge, business logic, configurations, provenance, and policies across named graphs |
 | **Turtle / TriG / N-Quads** | Import and export with named graph preservation |
 | **MCP** | Agent integration |
-
-*Note on scope: TrustGraph uses OWL ontologies to guide extraction and to check domain, range, and subclass constraints. It is not a full OWL reasoner. See the Ontologies docs for details.*
 
 ## Integrations
 
@@ -169,18 +163,6 @@ For a browser-based configuration, try the Configuration Terminal.
 - [**Build an App**](https://docs.trustgraph.ai/build-an-app/)
 - [**Developer APIs and CLI**](https://docs.trustgraph.ai/reference)
 - [**Deployment Guides**](https://docs.trustgraph.ai/deployment)
-
-## TypeScript Library for UIs
-
-There are TS libraries for quick UI integration of TrustGraph services:
-
-| Package | Description |
-| :--- | :--- |
-| `@trustgraph/trustkit` | Shared component library and design system |
-| `@trustgraph/client` | TypeScript client for TrustGraph APIs |
-| `@trustgraph/react-provider` | React provider for TrustGraph WebSocket connections |
-| `@trustgraph/react-state` | React state management hooks |
-| `@trustgraph/portal` | Portal application showcasing all workflows |
 
 ## Contributing
 
