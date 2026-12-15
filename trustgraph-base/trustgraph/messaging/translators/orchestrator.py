@@ -60,6 +60,15 @@ class OrchestratorResponseTranslator(MessageTranslator):
                 "message": obj.error.message,
             }
 
+        if obj.explain_events:
+            result["explain-events"] = obj.explain_events
+
+        if obj.explain:
+            result["explain"] = obj.explain
+
+        if obj.explain_detail:
+            result["explain-detail"] = obj.explain_detail
+
         return result
 
     def encode_with_completion(

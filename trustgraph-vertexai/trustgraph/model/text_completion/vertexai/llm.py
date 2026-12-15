@@ -344,6 +344,22 @@ class Processor(LlmService):
                 logger.debug(f"Streaming request to Anthropic model '{model_name}'...")
                 client = self._get_anthropic_client()
 
+                kwargs = {}
+                use_tool_extract = False
+
+                if response_format == "json" and schema is not None:
+                    kwargs["tools"] = [{
+                        "name": "structured_response",
+                        "description": "Return the structured response",
+                        "input_schema": schema,
+                    }]
+                    kwargs["tool_choice"] = {
+                        "type": "tool",
+                        "name": "structured_response",
+                    }
+                    use_tool_extract = True
+                    logger.debug("Structured output enabled (tool-use, streaming)")
+
                 total_in_tokens = 0
                 total_out_tokens = 0
 
@@ -355,16 +371,32 @@ class Processor(LlmService):
                     temperature=effective_temperature,
                     top_p=self.api_params['top_p'],
                     top_k=self.api_params['top_k'],
+                    **kwargs,
                 ) as stream:
-                    # Stream text chunks
-                    for text in stream.text_stream:
-                        yield LlmChunk(
-                            text=text,
-                            in_token=None,
-                            out_token=None,
-                            model=model_name,
-                            is_final=False
-                        )
+                    if use_tool_extract:
+                        for event in stream:
+                            if (
+                                event.type == "content_block_delta"
+                                and event.delta.type == "input_json_delta"
+                                and event.delta.partial_json
+                            ):
+                                yield LlmChunk(
+                                    text=event.delta.partial_json,
+                                    in_token=None,
+                                    out_token=None,
+                                    model=model_name,
+                                    is_final=False
+                                )
+                    else:
+                        # Stream text chunks
+                        for text in stream.text_stream:
+                            yield LlmChunk(
+                                text=text,
+                                in_token=None,
+                                out_token=None,
+                                model=model_name,
+                                is_final=False
+                            )
 
                     # Get final message with token counts
                     final_message = stream.get_final_message()

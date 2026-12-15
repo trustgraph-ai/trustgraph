@@ -5,8 +5,14 @@ Tests for Gateway Dispatch Serialization
 import pytest
 from unittest.mock import MagicMock
 
-from trustgraph.gateway.dispatch.serialize import to_value, to_subgraph, serialize_value
-from trustgraph.schema import Term, Triple, IRI, LITERAL
+from trustgraph.gateway.dispatch.serialize import (
+    to_value, to_subgraph, serialize_value,
+    serialize_graph_embeddings, serialize_entity_contexts,
+)
+from trustgraph.schema import (
+    Term, Triple, IRI, LITERAL, Metadata,
+    GraphEmbeddings, EntityEmbeddings, EntityContexts, EntityContext,
+)
 
 
 class TestDispatchSerialize:
@@ -87,3 +93,48 @@ class TestDispatchSerialize:
         result = serialize_value(term)
 
         assert result == {"t": "l", "v": "test literal"}
+
+class TestEmbeddingsExportProvenance:
+    """Export must carry provenance the import side and stores rely on."""
+
+    def test_graph_embeddings_export_keeps_chunk_id(self):
+        message = GraphEmbeddings(
+            metadata=Metadata(id="c1", root="doc1", collection="col"),
+            entities=[
+                EntityEmbeddings(
+                    entity=Term(type=IRI, iri="http://example.org/alice"),
+                    vector=[0.1, 0.2],
+                    chunk_id="chunk-7",
+                ),
+                EntityEmbeddings(
+                    entity=Term(type=IRI, iri="http://example.org/bob"),
+                    vector=[0.3, 0.4],
+                ),
+            ],
+        )
+
+        result = serialize_graph_embeddings(message)
+
+        assert result["metadata"]["root"] == "doc1"
+        assert result["entities"][0]["chunk_id"] == "chunk-7"
+        # Empty provenance is omitted rather than sent as ""
+        assert "chunk_id" not in result["entities"][1]
+
+    def test_entity_contexts_export_keeps_chunk_id_and_rdf_type(self):
+        message = EntityContexts(
+            metadata=Metadata(id="c1", root="doc1", collection="col"),
+            entities=[
+                EntityContext(
+                    entity=Term(type=IRI, iri="http://example.org/alice"),
+                    context="Alice is a person.",
+                    chunk_id="chunk-7",
+                    rdf_type=["http://example.org/Person"],
+                ),
+            ],
+        )
+
+        result = serialize_entity_contexts(message)
+
+        entity = result["entities"][0]
+        assert entity["chunk_id"] == "chunk-7"
+        assert entity["rdf_type"] == ["http://example.org/Person"]

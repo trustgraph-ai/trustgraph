@@ -234,3 +234,45 @@ class TestEntityContextsImportMessageProcessing:
 
         with pytest.raises(RuntimeError, match="publish failed"):
             await dispatcher.receive(mock_msg)
+
+
+class TestEntityContextsImportProvenance:
+    """chunk_id and metadata.root must survive import (export -> import)."""
+
+    @pytest.mark.asyncio
+    async def test_receive_keeps_chunk_id_and_root(
+        self, mock_backend, mock_websocket, mock_running, mock_producer,
+    ):
+        mock_backend.create_producer = AsyncMock(return_value=mock_producer)
+
+        dispatcher = EntityContextsImport(
+            ws=mock_websocket, running=mock_running,
+            backend=mock_backend, queue="q",
+        )
+        await dispatcher.start()
+
+        mock_msg = Mock()
+        mock_msg.json.return_value = {
+            "metadata": {
+                "id": "chunk-7", "root": "doc-1", "collection": "c",
+            },
+            "entities": [
+                {
+                    "entity": {"t": "i", "i": "http://example.org/alice"},
+                    "context": "Alice is a person.",
+                    "chunk_id": "chunk-7",
+                },
+                {
+                    "entity": {"t": "i", "i": "http://example.org/bob"},
+                    "context": "Alice is a person.",
+                },
+            ],
+        }
+
+        await dispatcher.receive(mock_msg)
+
+        sent = mock_producer.send.call_args[0][0]
+        assert sent.metadata.root == "doc-1"
+        assert sent.entities[0].chunk_id == "chunk-7"
+        # Messages without provenance still import, with the schema default
+        assert sent.entities[1].chunk_id == ""

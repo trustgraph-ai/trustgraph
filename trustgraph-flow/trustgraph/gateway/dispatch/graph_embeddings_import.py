@@ -37,12 +37,14 @@ class GraphEmbeddingsImport:
         elt = GraphEmbeddings(
             metadata=Metadata(
                 id=data["metadata"]["id"],
+                root=data["metadata"].get("root", ""),
                 collection=data["metadata"]["collection"],
             ),
             entities=[
                 EntityEmbeddings(
                     entity=to_value(ent["entity"]),
                     vector=ent["vector"],
+                    chunk_id=ent.get("chunk_id", ""),
                 )
                 for ent in data["entities"]
             ]

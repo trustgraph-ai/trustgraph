@@ -55,6 +55,7 @@ def serialize_graph_embeddings(message):
             {
                 "vector": entity.vector,
                 "entity": serialize_value(entity.entity),
+                **({"chunk_id": entity.chunk_id} if entity.chunk_id else {}),
             }
             for entity in message.entities
         ],
@@ -72,6 +73,8 @@ def serialize_entity_contexts(message):
             {
                 "context": entity.context,
                 "entity": serialize_value(entity.entity),
+                **({"chunk_id": entity.chunk_id} if entity.chunk_id else {}),
+                **({"rdf_type": entity.rdf_type} if entity.rdf_type else {}),
             }
             for entity in message.entities
         ],

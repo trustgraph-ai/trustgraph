@@ -157,6 +157,17 @@ def _run_streaming(flow, goal, run_id, **kwargs):
             print()
             header_printed = True
 
+        explain_events = chunk.get("explain-events", [])
+        explain = chunk.get("explain", [])
+        if explain:
+            _print_explain(explain, explain_events)
+
+        explain_detail = chunk.get("explain-detail", [])
+        if explain_detail:
+            step_id = chunk.get("step-id", "?")
+            print(f"  [{step_id}] detail: "
+                  f"{len(explain_detail)} triples", flush=True)
+
         step_id = chunk.get("step-id", "?")
         artifacts = chunk.get("artifacts", {})
 
@@ -183,6 +194,111 @@ def _run_streaming(flow, goal, run_id, **kwargs):
 
         if chunk.get("is-final"):
             print()
+
+
+TG = "https://trustgraph.ai/ns/"
+TG_EXECUTION_RUN = TG + "ExecutionRun"
+TG_EXECUTION_PLAN = TG + "ExecutionPlan"
+TG_PLANNED_STEP = TG + "PlannedStep"
+TG_STEP_EXECUTION = TG + "StepExecution"
+
+
+def _print_explain(triples, event_ids=None):
+    by_id = {node["@id"]: node for node in triples if "@id" in node}
+
+    events = event_ids or []
+    if not events:
+        events = list(by_id.keys())
+
+    for event_id in events:
+        node = by_id.get(event_id)
+        if not node:
+            continue
+        types = node.get("@type", [])
+
+        if TG_EXECUTION_PLAN in types:
+            _print_plan(node, by_id)
+        elif TG_STEP_EXECUTION in types:
+            _print_step_execution(node)
+
+
+def _print_plan(plan_node, by_id):
+    run_ref = plan_node.get(
+        "http://www.w3.org/ns/prov#wasDerivedFrom", [],
+    )
+    if run_ref:
+        run_id = run_ref[0].get("@id", "")
+        run_node = by_id.get(run_id)
+        if run_node:
+            goal = _explain_val(run_node, TG + "goal")
+            if goal:
+                print(f"[plan] Goal: {goal}")
+
+    step_refs = plan_node.get(TG + "planStep", [])
+    print(f"[plan] Plan: {len(step_refs)} steps")
+
+    step_nodes = []
+    for ref in step_refs:
+        step_node = by_id.get(ref.get("@id", ""))
+        if step_node:
+            step_nodes.append(step_node)
+
+    step_nodes.sort(
+        key=lambda n: _explain_val(n, TG + "stepOrder"),
+    )
+    for step_node in step_nodes:
+        sid = _explain_val(step_node, TG + "stepId")
+        action = _explain_val(step_node, TG + "action")
+        order = _explain_val(step_node, TG + "stepOrder")
+        print(f"[plan]   step {order}: {sid} ({action})")
+
+
+def _print_step_execution(node):
+    sid = _explain_val(node, TG + "stepId")
+    status = _explain_val(node, TG + "status")
+
+    if status == "started":
+        action = _explain_val(node, TG + "action")
+        print(f"[step] {sid} ({action}): started", flush=True)
+    elif status == "running":
+        processed = _explain_val(node, TG + "processed")
+        total = _explain_val(node, TG + "total")
+        total_final = _explain_val(node, TG + "totalFinal")
+        if total and total_final == "true":
+            print(
+                f"[step] {sid}: {processed}/{total}",
+                flush=True,
+            )
+        else:
+            print(
+                f"[step] {sid}: {processed} processed",
+                flush=True,
+            )
+    elif status == "complete":
+        duration = _explain_val(node, TG + "durationMs")
+        if duration:
+            print(
+                f"[step] {sid}: complete ({int(duration)}ms)",
+                flush=True,
+            )
+        else:
+            print(f"[step] {sid}: complete", flush=True)
+    elif status == "failed":
+        error = _explain_val(node, TG + "error")
+        print(
+            f"[step] {sid}: FAILED — {error}",
+            flush=True,
+        )
+
+
+def _explain_val(node, predicate):
+    vals = node.get(predicate, [])
+    if not vals:
+        return ""
+    v = vals[0]
+    if isinstance(v, dict):
+        return v.get("@value", v.get("@id", ""))
+    return str(v)
 
 
 def _print_tabular(artifact):

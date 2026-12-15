@@ -118,3 +118,4 @@ class ExtractionHandler(ActionHandler):
                 result.provenance_triples
             ),
         })
+
