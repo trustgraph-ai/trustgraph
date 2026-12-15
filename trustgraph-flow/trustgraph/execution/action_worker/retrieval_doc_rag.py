@@ -1,6 +1,8 @@
 
 import logging
 
+from trustgraph.encoding.jsonld import triples_to_jsonld
+
 from . common import ActionHandler, HandlerError
 
 logger = logging.getLogger(__name__)
@@ -74,14 +76,18 @@ class DocumentRagQueryHandler(ActionHandler):
 
         doc_rag = invocation.flow("document-rag-request")
 
-        # DocumentRagClient.rag() accumulates text internally;
-        # it doesn't expose chunk_callback yet.  Send the
-        # complete response as a single artifact for now.
+        async def on_explain(explain_id, explain_graph, explain_triples):
+            if explain_triples:
+                jsonld = triples_to_jsonld(explain_triples)
+                await invocation.send("explain", {"graph": jsonld})
+
         response = await doc_rag.rag(
             query=query,
             collection=collection,
             doc_limit=doc_limit,
             fetch_limit=fetch_limit,
+            explain_callback=on_explain,
+            parent_uri=invocation.parent_uri,
             timeout=300,
         )
 

@@ -21,6 +21,7 @@ Example remote-action config:
 """
 
 import logging
+import time
 
 from ... base import RemoteActionService
 
@@ -87,6 +88,8 @@ class Processor(RemoteActionService):
             f"ERP finance query (mock): {query[:80]}..."
         )
 
+        t0 = time.monotonic()
+
         rows = list(MOCK_ROWS)
 
         for i in range(0, len(rows), BATCH_SIZE):
@@ -98,6 +101,46 @@ class Processor(RemoteActionService):
                 {"columns": MOCK_COLUMNS, "rows": batch},
                 is_final=is_final,
             )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        cap = invocation.explain_text_limit
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}"
+               f":{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/erp-finance-query",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/ErpFinanceQuery",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "ERP Finance Query"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/query": [
+                {"@value": query[:cap] if query else "(none)"},
+            ],
+            "https://trustgraph.ai/ns/resultCount": [
+                {"@value": str(len(rows))},
+            ],
+            "https://trustgraph.ai/ns/columnCount": [
+                {"@value": str(len(MOCK_COLUMNS))},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send_explain({"graph": [node]})
 
         if not invocation.all_outputs_closed:
             await invocation.close()

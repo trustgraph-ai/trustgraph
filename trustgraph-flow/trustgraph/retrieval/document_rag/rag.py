@@ -63,6 +63,9 @@ class Processor(FlowProcessor):
         self.retrieval_mode = retrieval_mode
         self.vector_weight = vector_weight
         self.keyword_weight = keyword_weight
+        self.store_explainability = params.get(
+            "store_explainability", False,
+        )
 
         self.register_specification(
             ConsumerSpec(
@@ -178,13 +181,14 @@ class Processor(FlowProcessor):
                 fetch_limit = self.fetch_limit
 
             async def send_explainability(triples, explain_id):
-                await flow("explainability").send(Triples(
-                    metadata=Metadata(
-                        id=explain_id,
-                        collection=v.collection,
-                    ),
-                    triples=triples,
-                ))
+                if self.store_explainability:
+                    await flow("explainability").send(Triples(
+                        metadata=Metadata(
+                            id=explain_id,
+                            collection=v.collection,
+                        ),
+                        triples=triples,
+                    ))
 
                 await flow("response").send(
                     DocumentRagResponse(
@@ -232,6 +236,7 @@ class Processor(FlowProcessor):
                     chunk_callback=send_chunk,
                     explain_callback=send_explainability,
                     save_answer_callback=save_answer,
+                    parent_uri=v.parent_uri,
                 )
 
                 # Send end_of_session to signal entire session is complete
@@ -256,6 +261,7 @@ class Processor(FlowProcessor):
                     fetch_limit=fetch_limit,
                     explain_callback=send_explainability,
                     save_answer_callback=save_answer,
+                    parent_uri=v.parent_uri,
                 )
 
                 await flow("response").send(

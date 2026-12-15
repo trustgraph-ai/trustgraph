@@ -17,6 +17,7 @@ class ActionSession:
     async def send_input(
         self, run_id, step_id, capability, port, artifact,
         is_final, user_context=None, artifact_type=None,
+        parent_uri="",
     ):
         params = ""
         if artifact is not None:
@@ -34,6 +35,7 @@ class ActionSession:
                 params=params,
                 is_final=is_final,
                 user_context=user_context,
+                parent_uri=parent_uri,
             ),
             properties={"id": self._session_id},
         )

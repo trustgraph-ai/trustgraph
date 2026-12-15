@@ -122,6 +122,7 @@ class RemoteActionService(AsyncProcessor):
                     input_ports=self.inputs,
                     output_ports=self.outputs,
                     sender=sender,
+                    parent_uri=request.parent_uri or "",
                 )
 
                 self._invocations[key] = invocation

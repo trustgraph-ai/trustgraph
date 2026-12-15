@@ -1,5 +1,6 @@
 
 import logging
+import time
 
 from . common import (
     ActionHandler, HandlerError, term_to_str, knowledge_triples_to_jsonld,
@@ -113,6 +114,7 @@ class EntityTriplesQueryHandler(ActionHandler):
         triples_client = invocation.flow("triples-request")
         seen = set()
         total = 0
+        t0 = time.monotonic()
 
         queries = []
         for entity_uri in entity_uris:
@@ -158,9 +160,52 @@ class EntityTriplesQueryHandler(ActionHandler):
                 batch_callback=on_batch,
             )
 
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
         logger.info(
             f"Entity triples query: {total} unique triples streamed"
         )
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/entity-triples-query",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/EntityTriplesQuery",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Entity Triples Query"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/entityCount": [
+                {"@value": str(len(entity_uris))},
+            ],
+            "https://trustgraph.ai/ns/direction": [
+                {"@value": direction},
+            ],
+            "https://trustgraph.ai/ns/collection": [
+                {"@value": collection},
+            ],
+            "https://trustgraph.ai/ns/queryLimit": [
+                {"@value": str(limit)},
+            ],
+            "https://trustgraph.ai/ns/resultCount": [
+                {"@value": str(total)},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         if not invocation.all_outputs_closed:
             await invocation.close("subgraph")
@@ -247,6 +292,7 @@ class TriplesQueryHandler(ActionHandler):
         triples_client = invocation.flow("triples-request")
 
         total = 0
+        t0 = time.monotonic()
 
         async def on_batch(batch, is_final):
 
@@ -283,11 +329,61 @@ class TriplesQueryHandler(ActionHandler):
             batch_callback=on_batch,
         )
 
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
         logger.info(
             f"Triples query: {total} triples streamed"
             + (f" (filtered by languages: {languages})"
                if languages else "")
         )
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/triples-query",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/TriplesQuery",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Triples Query"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/collection": [
+                {"@value": collection},
+            ],
+            "https://trustgraph.ai/ns/queryLimit": [
+                {"@value": str(limit)},
+            ],
+            "https://trustgraph.ai/ns/resultCount": [
+                {"@value": str(total)},
+            ],
+        }
+
+        if s:
+            node["https://trustgraph.ai/ns/querySubject"] = [
+                {"@value": s},
+            ]
+        if p:
+            node["https://trustgraph.ai/ns/queryPredicate"] = [
+                {"@value": p},
+            ]
+        if o:
+            node["https://trustgraph.ai/ns/queryObject"] = [
+                {"@value": o},
+            ]
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         if not invocation.all_outputs_closed:
             await invocation.close("subgraph")

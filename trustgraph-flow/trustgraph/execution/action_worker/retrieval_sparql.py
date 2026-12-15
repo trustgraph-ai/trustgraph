@@ -1,6 +1,7 @@
 
 import json
 import logging
+import time
 
 from . common import (
     ActionHandler, HandlerError, term_to_str, schema_triples_to_jsonld,
@@ -120,6 +121,7 @@ class SparqlQueryHandler(ActionHandler):
         sparql = invocation.flow("sparql-request")
 
         total = 0
+        t0 = time.monotonic()
 
         async def on_response(resp, is_final):
             nonlocal total
@@ -181,9 +183,62 @@ class SparqlQueryHandler(ActionHandler):
             batch_callback=on_response,
         )
 
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
         logger.info(
             f"SPARQL query: {total} rows streamed"
         )
 
+        await self._emit_explain_detail(
+            invocation, query, collection, limit, total, duration_ms,
+        )
+
         if not invocation.all_outputs_closed:
             await invocation.close("result")
+
+    async def _emit_explain_detail(
+        self, invocation, query, collection, limit, total, duration_ms,
+    ):
+        cap = invocation.explain_text_limit
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        query_text = query
+        if len(query_text) > cap:
+            query_text = query_text[:cap] + f"... [{len(query)} chars]"
+
+        node = {
+            "@id": base_uri + "/sparql-query",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/SparqlQuery",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "SPARQL Query"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/query": [
+                {"@value": query_text},
+            ],
+            "https://trustgraph.ai/ns/collection": [
+                {"@value": collection},
+            ],
+            "https://trustgraph.ai/ns/queryLimit": [
+                {"@value": str(limit)},
+            ],
+            "https://trustgraph.ai/ns/resultCount": [
+                {"@value": str(total)},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})

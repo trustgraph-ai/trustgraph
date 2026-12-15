@@ -57,6 +57,9 @@ class Processor(FlowProcessor):
         self.default_max_path_length = max_path_length
         self.default_edge_limit = edge_limit
         self.default_max_reranker_input = max_reranker_input
+        self.store_explainability = params.get(
+            "store_explainability", False,
+        )
 
         self.register_specification(
             ConsumerSpec(
@@ -128,13 +131,14 @@ class Processor(FlowProcessor):
             explainability_refs_emitted = []
 
             async def send_explainability(triples, explain_id):
-                await flow("explainability").send(Triples(
-                    metadata=Metadata(
-                        id=explain_id,
-                        collection=v.collection,
-                    ),
-                    triples=triples,
-                ))
+                if self.store_explainability:
+                    await flow("explainability").send(Triples(
+                        metadata=Metadata(
+                            id=explain_id,
+                            collection=v.collection,
+                        ),
+                        triples=triples,
+                    ))
 
                 await flow("response").send(
                     GraphRagResponse(

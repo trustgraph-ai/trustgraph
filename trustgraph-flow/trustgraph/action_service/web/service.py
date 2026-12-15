@@ -29,6 +29,7 @@ Example remote-action config (two capabilities, same queue):
 
 import re
 import logging
+import time
 import urllib.parse
 from datetime import datetime, timedelta
 
@@ -102,15 +103,69 @@ class Processor(RemoteActionService):
 
         operation = inputs["operation"][0].get("text", "")
 
+        t0 = time.monotonic()
+
         if operation == "search":
-            return await self._search(inputs)
+            result = await self._search(inputs)
         elif operation == "fetch":
-            return await self._fetch(inputs)
+            result = await self._fetch(inputs)
         else:
             raise ValueError(
                 f"Unknown operation: '{operation}'. "
                 f"Expected 'search' or 'fetch'."
             )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        cap = invocation.explain_text_limit
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}"
+               f":{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/web-action",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/WebAction",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": f"Web {operation.title()}"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/operation": [
+                {"@value": operation},
+            ],
+        }
+
+        if operation == "search" and "query" in inputs:
+            query = inputs["query"][0].get("text", "")
+            node["https://trustgraph.ai/ns/query"] = [
+                {"@value": query[:cap] if query else ""},
+            ]
+        elif operation == "fetch" and "url" in inputs:
+            url = inputs["url"][0].get("text", "")
+            node["https://trustgraph.ai/ns/url"] = [
+                {"@value": url[:cap] if url else ""},
+            ]
+
+        output_text = result.get("output", {}).get("text", "")
+        node["https://trustgraph.ai/ns/outputLength"] = [
+            {"@value": str(len(output_text))},
+        ]
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send_explain({"graph": [node]})
+
+        return result
 
     async def _search(self, inputs):
 

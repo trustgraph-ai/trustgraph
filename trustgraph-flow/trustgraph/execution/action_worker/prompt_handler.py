@@ -1,6 +1,7 @@
 
 import json
 import logging
+import time
 
 from . common import ActionHandler, HandlerError
 
@@ -87,6 +88,8 @@ class PromptHandler(ActionHandler):
                     "text": text,
                 }, is_final=False)
 
+        t0 = time.monotonic()
+
         result = await prompt_client.prompt(
             id=prompt_id,
             variables=variables,
@@ -94,6 +97,8 @@ class PromptHandler(ActionHandler):
             chunk_callback=on_chunk,
             timeout=600,
         )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
 
         if result.response_type == "json":
             await invocation.send("response", {
@@ -103,5 +108,37 @@ class PromptHandler(ActionHandler):
             await invocation.send("response", {
                 "text": json.dumps(result.objects),
             }, is_final=False)
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/prompt",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/Prompt",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Prompt"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/promptId": [
+                {"@value": prompt_id},
+            ],
+            "https://trustgraph.ai/ns/variableKeys": [
+                {"@value": ",".join(sorted(variables.keys()))},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         await invocation.close("response")

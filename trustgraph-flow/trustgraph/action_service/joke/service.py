@@ -23,6 +23,7 @@ Example remote-action config:
 
 import random
 import logging
+import time
 
 from ... base import RemoteActionService
 
@@ -105,6 +106,8 @@ class Processor(RemoteActionService):
 
     async def process(self, invocation, inputs):
 
+        t0 = time.monotonic()
+
         topic = ""
         if "topic" in inputs:
             topic = inputs["topic"][0].get("text", "")
@@ -124,9 +127,47 @@ class Processor(RemoteActionService):
 
         joke = random.choice(jokes)
 
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
         logger.info(
             f"Generated joke: style={style}, topic={topic}"
         )
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}"
+               f":{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/joke",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/Joke",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Joke Generation"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/topic": [
+                {"@value": topic or "(none)"},
+            ],
+            "https://trustgraph.ai/ns/style": [
+                {"@value": style},
+            ],
+            "https://trustgraph.ai/ns/category": [
+                {"@value": category},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send_explain({"graph": [node]})
 
         return {"output": {"text": joke}}
 
