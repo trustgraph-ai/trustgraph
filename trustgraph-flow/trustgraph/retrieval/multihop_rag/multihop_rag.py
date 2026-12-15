@@ -4,7 +4,7 @@ import asyncio
 import logging
 import math
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -25,6 +25,11 @@ from trustgraph.provenance import (
 
 from ..document_rag.document_rag import OVERFETCH_FACTOR, Query, rrf_fuse
 from ..document_rag.rerank import RerankCandidate, mmr_select
+from .reflection import (
+    REFLECTION_PROMPT_ID,
+    ReflectionDecision,
+    parse_reflection_response,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +255,7 @@ class MultiHopRag:
         retrieval_mode: str = "vector",
         vector_weight: float = 1.0,
         keyword_weight: float = 1.0,
+        reflection_prompt_id: str = REFLECTION_PROMPT_ID,
     ) -> None:
         if prompt_client is None:
             raise ValueError("prompt_client is required")
@@ -259,6 +265,13 @@ class MultiHopRag:
             raise ValueError("doc_embeddings_client is required")
         if fetch_chunk is None or not callable(fetch_chunk):
             raise ValueError("fetch_chunk must be a callable")
+        if (
+            not isinstance(reflection_prompt_id, str)
+            or not reflection_prompt_id.strip()
+        ):
+            raise ValueError(
+                "reflection_prompt_id must be a non-empty string"
+            )
 
         validate_retrieval_config(
             max_hops=max_hops,
@@ -292,6 +305,7 @@ class MultiHopRag:
         self.retrieval_mode = retrieval_mode
         self.vector_weight = float(vector_weight)
         self.keyword_weight = float(keyword_weight)
+        self.reflection_prompt_id = reflection_prompt_id.strip()
 
         if self.verbose:
             logger.debug("MultiHopRag initialized")
@@ -546,6 +560,62 @@ class MultiHopRag:
                     await explain_callback(foc_triples, foc_uri)
 
         return docs, chunk_ids, reranked
+
+    async def _reflect(
+        self,
+        query: str,
+        documents: Sequence[str],
+        previous_queries: Sequence[str] | None = None,
+        track_usage: Callable[[Any], None] | None = None,
+    ) -> ReflectionDecision:
+        """
+        Invoke the configured reflection prompt to decide whether the
+        accumulated documents are sufficient or require follow-up queries.
+        """
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query must be a non-empty string")
+        if isinstance(documents, (str, bytes)) or not isinstance(
+            documents, Sequence
+        ):
+            raise ValueError("documents must be a sequence of strings")
+
+        doc_list = list(documents)
+        for idx, doc in enumerate(doc_list):
+            if not isinstance(doc, str):
+                raise ValueError(
+                    f"documents[{idx}] must be a string, "
+                    f"got {type(doc).__name__}"
+                )
+
+        if previous_queries is None:
+            prev_query_list: list[str] = []
+        else:
+            if isinstance(previous_queries, (str, bytes)) or not isinstance(
+                previous_queries, Sequence
+            ):
+                raise ValueError(
+                    "previous_queries must be a sequence of strings"
+                )
+            prev_query_list = list(previous_queries)
+            for idx, prev_q in enumerate(prev_query_list):
+                if not isinstance(prev_q, str):
+                    raise ValueError(
+                        f"previous_queries[{idx}] must be a string, "
+                        f"got {type(prev_q).__name__}"
+                    )
+
+        result = await self.prompt_client.prompt(
+            id=self.reflection_prompt_id,
+            variables={
+                "query": query,
+                "documents": doc_list,
+                "previous_queries": prev_query_list,
+            },
+        )
+        if track_usage is not None and result is not None:
+            track_usage(result)
+
+        return parse_reflection_response(result)
 
     async def _synthesize(
         self,

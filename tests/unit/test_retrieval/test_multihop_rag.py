@@ -3,7 +3,10 @@ Unit tests for MultiHopRag core class (Part 1: functional single-hop RAG).
 """
 
 import asyncio
+import dataclasses
+import json
 import pytest
+from jsonschema import ValidationError, validate as jsonschema_validate
 from unittest.mock import MagicMock, AsyncMock
 
 from trustgraph.retrieval.document_rag.document_rag import Query
@@ -15,7 +18,17 @@ from trustgraph.retrieval.multihop_rag.multihop_rag import (
     _gather_strict,
     validate_collection,
 )
-from trustgraph.base import PromptResult
+from trustgraph.retrieval.multihop_rag import reflection as reflection_module
+from trustgraph.retrieval.multihop_rag.reflection import (
+    REFLECTION_PROMPT_ID,
+    REFLECTION_RESPONSE_SCHEMA,
+    ReflectionDecision,
+    get_reflection_response_schema,
+    parse_reflection_response,
+)
+from trustgraph.base import PromptResult, is_strict_mode_compatible
+from trustgraph.base.schema_compatibility import UNSUPPORTED_KEYWORDS
+from trustgraph.template.prompt_manager import PromptManager
 from trustgraph.api.explainability import (
     ExplainEntity,
     Question,
@@ -1177,3 +1190,689 @@ class TestFetchLimitWithoutReranker:
         mock_clients["doc_embeddings_client"].query.reset_mock()
         await rag.query("Reranker default overfetch", doc_limit=5, fetch_limit=0)
         assert mock_clients["doc_embeddings_client"].query.call_args.kwargs["limit"] == 15
+
+
+class TestReflectionSchema:
+
+    def test_reflection_schema_is_strict_mode_compatible(self):
+        assert is_strict_mode_compatible(REFLECTION_RESPONSE_SCHEMA) is True
+
+    def test_reflection_schema_has_required_fields_and_no_unsupported_keywords(self):
+        assert REFLECTION_RESPONSE_SCHEMA["type"] == "object"
+        assert REFLECTION_RESPONSE_SCHEMA["additionalProperties"] is False
+        assert set(REFLECTION_RESPONSE_SCHEMA["required"]) == {
+            "status",
+            "follow_up_queries",
+        }
+        assert set(REFLECTION_RESPONSE_SCHEMA["properties"].keys()) == {
+            "status",
+            "follow_up_queries",
+        }
+
+        def walk_keys(node):
+            if isinstance(node, dict):
+                assert not (UNSUPPORTED_KEYWORDS & node.keys())
+                for val in node.values():
+                    walk_keys(val)
+            elif isinstance(node, list):
+                for item in node:
+                    walk_keys(item)
+
+        walk_keys(REFLECTION_RESPONSE_SCHEMA)
+
+    def test_reflection_schema_validates_expected_payloads(self):
+        jsonschema_validate(
+            instance={"status": "sufficient", "follow_up_queries": []},
+            schema=REFLECTION_RESPONSE_SCHEMA,
+        )
+        jsonschema_validate(
+            instance={"status": "follow_up", "follow_up_queries": ["q1", "q2"]},
+            schema=REFLECTION_RESPONSE_SCHEMA,
+        )
+
+        with pytest.raises(ValidationError):
+            jsonschema_validate(
+                instance={"status": "unknown", "follow_up_queries": []},
+                schema=REFLECTION_RESPONSE_SCHEMA,
+            )
+
+        with pytest.raises(ValidationError):
+            jsonschema_validate(
+                instance={
+                    "status": "sufficient",
+                    "follow_up_queries": [],
+                    "extra": True,
+                },
+                schema=REFLECTION_RESPONSE_SCHEMA,
+            )
+
+    @pytest.mark.asyncio
+    async def test_prompt_manager_uses_structured_output_for_reflection_prompt(self):
+        template_str = (
+            "Assess whether the retrieved documents are sufficient to answer "
+            "the question.\n\n"
+            "Question:\n{{ query }}\n\n"
+            "{% if previous_queries %}Previous queries:\n"
+            "{% for pq in previous_queries %}- {{ pq }}\n{% endfor %}\n{% endif %}"
+            "Documents:\n"
+            "{% for doc in documents %}- {{ doc }}\n{% endfor %}"
+        )
+        pm = PromptManager()
+        pm.load_config({
+            "system": json.dumps("Return valid JSON only."),
+            f"template.{REFLECTION_PROMPT_ID}": json.dumps({
+                "id": REFLECTION_PROMPT_ID,
+                "prompt": template_str,
+                "response-type": "json",
+                "schema": REFLECTION_RESPONSE_SCHEMA,
+            }),
+        })
+
+        mock_llm = AsyncMock(
+            return_value='{"status": "follow_up", "follow_up_queries": ["GDPR article 17"]}'
+        )
+        obj = await pm.invoke(
+            REFLECTION_PROMPT_ID,
+            {
+                "query": "How do retention and GDPR interact?",
+                "documents": ["Retention is 7 years."],
+                "previous_queries": ["retention policy"],
+            },
+            mock_llm,
+        )
+
+        assert obj == {
+            "status": "follow_up",
+            "follow_up_queries": ["GDPR article 17"],
+        }
+        llm_kwargs = mock_llm.call_args.kwargs
+        assert llm_kwargs["response_format"] == "json"
+        assert llm_kwargs["schema"] == REFLECTION_RESPONSE_SCHEMA
+        assert "How do retention and GDPR interact?" in llm_kwargs["prompt"]
+        assert "Retention is 7 years." in llm_kwargs["prompt"]
+        assert "retention policy" in llm_kwargs["prompt"]
+
+    def test_schema_defensive_copy_prevents_canonical_mutation(self):
+        schema_copy = get_reflection_response_schema()
+
+        assert is_strict_mode_compatible(schema_copy) is True
+        assert json.loads(json.dumps(schema_copy)) == schema_copy
+        jsonschema_validate(
+            instance={"status": "sufficient", "follow_up_queries": []},
+            schema=schema_copy,
+        )
+
+        # Mutate top-level and nested fields on the returned copy
+        schema_copy["additionalProperties"] = True
+        schema_copy["required"].append("extra")
+        schema_copy["properties"]["status"]["enum"].append("invalid")
+        schema_copy["properties"]["extra"] = {"type": "string"}
+
+        # Mutate a module-attribute copy as well
+        attr_copy = reflection_module.REFLECTION_RESPONSE_SCHEMA
+        attr_copy["type"] = "array"
+        attr_copy["properties"].clear()
+
+        # Canonical schema must remain untouched for both access patterns
+        fresh_helper = get_reflection_response_schema()
+        fresh_attr = reflection_module.REFLECTION_RESPONSE_SCHEMA
+
+        assert fresh_helper == fresh_attr
+        assert fresh_helper["type"] == "object"
+        assert fresh_helper["additionalProperties"] is False
+        assert fresh_helper["required"] == ["status", "follow_up_queries"]
+        assert set(fresh_helper["properties"].keys()) == {
+            "status",
+            "follow_up_queries",
+        }
+        assert fresh_helper["properties"]["status"]["enum"] == [
+            "sufficient",
+            "follow_up",
+        ]
+        assert is_strict_mode_compatible(fresh_helper) is True
+
+
+class TestReflectionResponseValidation:
+
+    def test_valid_sufficient_json_response(self):
+        result = PromptResult(
+            response_type="json",
+            object={"status": "sufficient", "follow_up_queries": []},
+            in_token=100,
+            out_token=20,
+            model="reflect-model",
+        )
+        decision = parse_reflection_response(result)
+
+        assert decision == ReflectionDecision(
+            status="sufficient",
+            follow_up_queries=(),
+        )
+
+    def test_valid_follow_up_single_query_json_response(self):
+        result = PromptResult(
+            response_type="json",
+            object={
+                "status": "follow_up",
+                "follow_up_queries": ["GDPR erasure timeline"],
+            },
+        )
+        decision = parse_reflection_response(result)
+
+        assert decision == ReflectionDecision(
+            status="follow_up",
+            follow_up_queries=("GDPR erasure timeline",),
+        )
+
+    def test_valid_follow_up_multiple_queries_json_response(self):
+        result = PromptResult(
+            response_type="json",
+            object={
+                "status": "follow_up",
+                "follow_up_queries": [
+                    "GDPR erasure timeline",
+                    "backup retention exceptions",
+                ],
+            },
+        )
+        decision = parse_reflection_response(result)
+
+        assert decision == ReflectionDecision(
+            status="follow_up",
+            follow_up_queries=(
+                "GDPR erasure timeline",
+                "backup retention exceptions",
+            ),
+        )
+
+    def test_valid_text_response_fallback(self):
+        sufficient_result = PromptResult(
+            response_type="text",
+            text='  {"status": "sufficient", "follow_up_queries": []}  ',
+        )
+        assert parse_reflection_response(sufficient_result) == ReflectionDecision(
+            status="sufficient",
+            follow_up_queries=(),
+        )
+
+        follow_up_result = PromptResult(
+            response_type="text",
+            text='{"status": "follow_up", "follow_up_queries": ["missing detail"]}',
+        )
+        assert parse_reflection_response(follow_up_result) == ReflectionDecision(
+            status="follow_up",
+            follow_up_queries=("missing detail",),
+        )
+
+    @pytest.mark.parametrize("fenced_text,expected", [
+        (
+            '```json\n{"status": "sufficient", "follow_up_queries": []}\n```',
+            ReflectionDecision(status="sufficient", follow_up_queries=()),
+        ),
+        (
+            '  ```\n{"status": "follow_up", "follow_up_queries": ["GDPR article 17"]}\n```  ',
+            ReflectionDecision(
+                status="follow_up",
+                follow_up_queries=("GDPR article 17",),
+            ),
+        ),
+        (
+            '```json{"status": "sufficient", "follow_up_queries": []}```',
+            ReflectionDecision(status="sufficient", follow_up_queries=()),
+        ),
+    ])
+    def test_valid_markdown_fenced_json_text_response(
+        self, fenced_text, expected,
+    ):
+        result = PromptResult(response_type="text", text=fenced_text)
+        assert parse_reflection_response(result) == expected
+
+    @pytest.mark.parametrize("bad_fenced_text", [
+        '```json\n{not valid json}\n```',
+        '```json\n{"status": "sufficient"\n```',
+        '```json\n   \n```',
+        '```\n\n```',
+        '```json\n{"status": "sufficient", "follow_up_queries": []}\n',
+        '```json\n{"status": "sufficient", "follow_up_queries": []}\n```\nHere is why it is sufficient.',
+        'Here is the JSON:\n```json\n{"status": "sufficient", "follow_up_queries": []}\n```',
+        '{"status": "sufficient", "follow_up_queries": []} Note: all details covered.',
+        '```json\n{"status": "sufficient", "follow_up_queries": []}\n```\n```json\n{"status": "sufficient", "follow_up_queries": []}\n```',
+        '```yaml\n{"status": "sufficient", "follow_up_queries": []}\n```',
+    ])
+    def test_malformed_fenced_json_and_prose_raise_value_error(
+        self, bad_fenced_text,
+    ):
+        result = PromptResult(response_type="text", text=bad_fenced_text)
+        with pytest.raises(ValueError):
+            parse_reflection_response(result)
+
+    def test_trims_whitespace_and_deduplicates_preserving_order(self):
+        raw_list = [
+            "  first query  ",
+            "\tsecond query\n",
+            "first query",
+            "  second query ",
+            "third query",
+            "first query  ",
+        ]
+        payload = {"status": "follow_up", "follow_up_queries": raw_list}
+        result = PromptResult(response_type="json", object=payload)
+
+        decision = parse_reflection_response(result)
+
+        assert decision.status == "follow_up"
+        assert decision.follow_up_queries == (
+            "first query",
+            "second query",
+            "third query",
+        )
+
+        # Mutating source payload after validation must not affect decision
+        raw_list.append("mutated query")
+        payload["status"] = "sufficient"
+        assert decision == ReflectionDecision(
+            status="follow_up",
+            follow_up_queries=("first query", "second query", "third query"),
+        )
+
+    def test_reflection_decision_is_immutable(self):
+        decision = ReflectionDecision(
+            status="follow_up",
+            follow_up_queries=("q1",),
+        )
+        assert isinstance(decision.follow_up_queries, tuple)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            decision.status = "sufficient"
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            decision.follow_up_queries = ()
+
+    @pytest.mark.parametrize("bad_text", [
+        "{not valid json",
+        '{"status": "sufficient"',
+        "",
+        "   \n\t  ",
+        None,
+        "sufficient",
+    ])
+    def test_malformed_json_text_raises_value_error(self, bad_text):
+        result = PromptResult(response_type="text", text=bad_text)
+        with pytest.raises(ValueError):
+            parse_reflection_response(result)
+
+    @pytest.mark.parametrize("bad_result", [
+        PromptResult(response_type="json", object=None),
+        PromptResult(response_type="json", object="sufficient"),
+        PromptResult(response_type="json", object=123),
+        PromptResult(response_type="json", object=True),
+        PromptResult(response_type="json", object=["sufficient"]),
+        PromptResult(response_type="jsonl", objects=[]),
+        PromptResult(
+            response_type="jsonl",
+            objects=[{"status": "sufficient", "follow_up_queries": []}],
+        ),
+        PromptResult(response_type="text", text="[]"),
+        PromptResult(response_type="text", text='"sufficient"'),
+        PromptResult(response_type="text", text="42"),
+        PromptResult(response_type="text", text="true"),
+        PromptResult(response_type="text", text="null"),
+        PromptResult(response_type="unknown", text="{}"),
+        None,
+    ])
+    def test_non_dict_json_root_and_invalid_transport_raise_value_error(
+        self, bad_result,
+    ):
+        with pytest.raises(ValueError):
+            parse_reflection_response(bad_result)
+
+    def test_missing_status_raises_value_error(self):
+        result = PromptResult(
+            response_type="json",
+            object={"follow_up_queries": []},
+        )
+        with pytest.raises(ValueError, match="status"):
+            parse_reflection_response(result)
+
+    @pytest.mark.parametrize("bad_status", [
+        "done",
+        "SUFFICIENT",
+        "FOLLOW_UP",
+        " sufficient ",
+        "",
+        None,
+        1,
+        True,
+    ])
+    def test_unsupported_status_raises_value_error(self, bad_status):
+        result = PromptResult(
+            response_type="json",
+            object={"status": bad_status, "follow_up_queries": []},
+        )
+        with pytest.raises(ValueError, match="status"):
+            parse_reflection_response(result)
+
+    @pytest.mark.parametrize("status", ["sufficient", "follow_up"])
+    def test_missing_follow_up_queries_raises_value_error(self, status):
+        result = PromptResult(
+            response_type="json",
+            object={"status": status},
+        )
+        with pytest.raises(ValueError, match="follow_up_queries"):
+            parse_reflection_response(result)
+
+    @pytest.mark.parametrize("bad_queries", [
+        "single query string",
+        None,
+        123,
+        True,
+        {"query": "x"},
+    ])
+    def test_wrong_follow_up_queries_type_raises_value_error(self, bad_queries):
+        result = PromptResult(
+            response_type="json",
+            object={"status": "follow_up", "follow_up_queries": bad_queries},
+        )
+        with pytest.raises(ValueError, match="follow_up_queries"):
+            parse_reflection_response(result)
+
+    def test_empty_follow_up_queries_when_follow_up_raises_value_error(self):
+        result = PromptResult(
+            response_type="json",
+            object={"status": "follow_up", "follow_up_queries": []},
+        )
+        with pytest.raises(ValueError, match="follow_up"):
+            parse_reflection_response(result)
+
+    @pytest.mark.parametrize("queries", [
+        ["unneeded query"],
+        ["q1", "q2"],
+        ["   "],
+    ])
+    def test_non_empty_follow_up_queries_when_sufficient_raises_value_error(
+        self, queries,
+    ):
+        result = PromptResult(
+            response_type="json",
+            object={"status": "sufficient", "follow_up_queries": queries},
+        )
+        with pytest.raises(ValueError):
+            parse_reflection_response(result)
+
+    @pytest.mark.parametrize("bad_items", [
+        [123],
+        [None],
+        [True],
+        [{"query": "x"}],
+        [["nested"]],
+        ["valid query", 42],
+    ])
+    def test_non_string_follow_up_query_values_raise_value_error(self, bad_items):
+        result = PromptResult(
+            response_type="json",
+            object={"status": "follow_up", "follow_up_queries": bad_items},
+        )
+        with pytest.raises(ValueError, match="must be a string"):
+            parse_reflection_response(result)
+
+    @pytest.mark.parametrize("blank_items", [
+        [""],
+        ["   "],
+        ["\t\n "],
+        ["valid query", "   "],
+    ])
+    def test_blank_or_whitespace_follow_up_queries_raise_value_error(
+        self, blank_items,
+    ):
+        result = PromptResult(
+            response_type="json",
+            object={"status": "follow_up", "follow_up_queries": blank_items},
+        )
+        with pytest.raises(ValueError, match="must not be blank"):
+            parse_reflection_response(result)
+
+    @pytest.mark.parametrize("payload", [
+        {
+            "status": "sufficient",
+            "follow_up_queries": [],
+            "reason": "all info present",
+        },
+        {
+            "status": "follow_up",
+            "follow_up_queries": ["q1"],
+            "confidence": 0.9,
+        },
+    ])
+    def test_unexpected_additional_properties_raise_value_error(self, payload):
+        result = PromptResult(response_type="json", object=payload)
+        with pytest.raises(ValueError, match="unexpected properties"):
+            parse_reflection_response(result)
+
+
+class TestMultiHopRagReflectionExecution:
+
+    def test_default_and_custom_reflection_prompt_id(self, mock_clients):
+        default_rag = MultiHopRag(**mock_clients)
+        assert default_rag.reflection_prompt_id == REFLECTION_PROMPT_ID == "multihop-reflect"
+
+        custom_rag = MultiHopRag(
+            **mock_clients,
+            reflection_prompt_id="  custom-reflect  ",
+        )
+        assert custom_rag.reflection_prompt_id == "custom-reflect"
+
+    @pytest.mark.parametrize("bad_prompt_id", ["", "   ", None, 123])
+    def test_invalid_reflection_prompt_id_raises_value_error(
+        self, mock_clients, bad_prompt_id,
+    ):
+        with pytest.raises(ValueError, match="reflection_prompt_id"):
+            MultiHopRag(**mock_clients, reflection_prompt_id=bad_prompt_id)
+
+    @pytest.mark.asyncio
+    async def test_reflect_passes_prompt_id_and_variables_and_tracks_usage(
+        self, mock_clients,
+    ):
+        reflect_result = PromptResult(
+            response_type="json",
+            object={
+                "status": "follow_up",
+                "follow_up_queries": [
+                    "  GDPR article 17  ",
+                    "backup deletion rules",
+                    "GDPR article 17",
+                ],
+            },
+            in_token=150,
+            out_token=25,
+            model="reflect-model",
+        )
+        mock_clients["prompt_client"].prompt.return_value = reflect_result
+
+        rag = MultiHopRag(**mock_clients)
+        tracker = MagicMock()
+
+        decision = await rag._reflect(
+            query="How do retention and GDPR interact?",
+            documents=["Doc 1 text", "Doc 2 text"],
+            previous_queries=["initial retention query"],
+            track_usage=tracker,
+        )
+
+        assert decision == ReflectionDecision(
+            status="follow_up",
+            follow_up_queries=("GDPR article 17", "backup deletion rules"),
+        )
+        mock_clients["prompt_client"].prompt.assert_awaited_once_with(
+            id="multihop-reflect",
+            variables={
+                "query": "How do retention and GDPR interact?",
+                "documents": ["Doc 1 text", "Doc 2 text"],
+                "previous_queries": ["initial retention query"],
+            },
+        )
+        tracker.assert_called_once_with(reflect_result)
+
+    @pytest.mark.asyncio
+    async def test_reflect_defaults_previous_queries_to_empty_list(
+        self, mock_clients,
+    ):
+        mock_clients["prompt_client"].prompt.return_value = PromptResult(
+            response_type="text",
+            text='{"status": "sufficient", "follow_up_queries": []}',
+            in_token=80,
+            out_token=12,
+            model="reflect-model",
+        )
+        rag = MultiHopRag(**mock_clients)
+
+        decision = await rag._reflect(
+            query="What is the SLA?",
+            documents=[],
+        )
+
+        assert decision == ReflectionDecision(
+            status="sufficient",
+            follow_up_queries=(),
+        )
+        mock_clients["prompt_client"].prompt.assert_awaited_once_with(
+            id="multihop-reflect",
+            variables={
+                "query": "What is the SLA?",
+                "documents": [],
+                "previous_queries": [],
+            },
+        )
+
+    @pytest.mark.asyncio
+    async def test_reflect_usage_accumulates_consistently_without_double_counting(
+        self, mock_clients,
+    ):
+        mock_clients["prompt_client"].prompt.return_value = PromptResult(
+            response_type="json",
+            object={"status": "sufficient", "follow_up_queries": []},
+            in_token=65,
+            out_token=15,
+            model="reflect-model",
+        )
+        rag = MultiHopRag(**mock_clients)
+
+        total_in = 0
+        total_out = 0
+        last_model = None
+        calls = 0
+
+        def track_usage(result):
+            nonlocal total_in, total_out, last_model, calls
+            calls += 1
+            if getattr(result, "in_token", None) is not None:
+                total_in += result.in_token
+            if getattr(result, "out_token", None) is not None:
+                total_out += result.out_token
+            if getattr(result, "model", None) is not None:
+                last_model = result.model
+
+        # Simulate prior concept extraction usage followed by reflection
+        track_usage(PromptResult(
+            response_type="text", text="c1", in_token=10, out_token=5, model="concept-model",
+        ))
+        await rag._reflect(
+            query="Combined usage test",
+            documents=["doc"],
+            previous_queries=["q0"],
+            track_usage=track_usage,
+        )
+
+        assert calls == 2
+        assert total_in == 75
+        assert total_out == 20
+        assert last_model == "reflect-model"
+
+    @pytest.mark.asyncio
+    async def test_reflect_propagates_prompt_client_errors_without_tracking_usage(
+        self, mock_clients,
+    ):
+        mock_clients["prompt_client"].prompt.side_effect = RuntimeError(
+            "Prompt template 'multihop-reflect' not found"
+        )
+        rag = MultiHopRag(**mock_clients)
+        tracker = MagicMock()
+
+        with pytest.raises(RuntimeError, match="multihop-reflect"):
+            await rag._reflect(
+                query="Failing prompt call",
+                documents=["doc"],
+                track_usage=tracker,
+            )
+
+        tracker.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_reflect_propagates_validation_failure_and_tracks_llm_usage_once(
+        self, mock_clients,
+    ):
+        bad_result = PromptResult(
+            response_type="text",
+            text="not json at all",
+            in_token=90,
+            out_token=18,
+            model="reflect-model",
+        )
+        mock_clients["prompt_client"].prompt.return_value = bad_result
+        rag = MultiHopRag(**mock_clients)
+        tracker = MagicMock()
+
+        with pytest.raises(ValueError, match="Malformed reflection JSON"):
+            await rag._reflect(
+                query="Malformed reflection test",
+                documents=["doc"],
+                track_usage=tracker,
+            )
+
+        tracker.assert_called_once_with(bad_result)
+
+    @pytest.mark.asyncio
+    async def test_reflect_validates_input_arguments(self, mock_clients):
+        rag = MultiHopRag(**mock_clients)
+
+        with pytest.raises(ValueError, match="query"):
+            await rag._reflect(query="   ", documents=["doc"])
+
+        with pytest.raises(ValueError, match="documents"):
+            await rag._reflect(query="Valid?", documents="bare-string")
+
+        with pytest.raises(ValueError, match="documents\\[0\\]"):
+            await rag._reflect(query="Valid?", documents=[123])
+
+        with pytest.raises(ValueError, match="previous_queries"):
+            await rag._reflect(
+                query="Valid?",
+                documents=["doc"],
+                previous_queries="bare-string",
+            )
+
+        with pytest.raises(ValueError, match="previous_queries\\[0\\]"):
+            await rag._reflect(
+                query="Valid?",
+                documents=["doc"],
+                previous_queries=[None],
+            )
+
+        mock_clients["prompt_client"].prompt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_query_does_not_invoke_reflection_in_milestone_2a(
+        self, mock_clients,
+    ):
+        mock_clients["prompt_client"].document_prompt.return_value = PromptResult(
+            response_type="text",
+            text="Single-hop answer",
+            in_token=20,
+            out_token=8,
+            model="synth-model",
+        )
+        rag = MultiHopRag(**mock_clients)
+
+        answer, _ = await rag.query("Single-hop scope check")
+
+        assert answer == "Single-hop answer"
+        for call in mock_clients["prompt_client"].prompt.await_args_list:
+            prompt_id = call.kwargs.get("id", call.args[0] if call.args else None)
+            assert prompt_id != REFLECTION_PROMPT_ID
