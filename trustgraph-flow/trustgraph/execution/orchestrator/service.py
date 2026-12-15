@@ -561,6 +561,8 @@ class Processor(FlowProcessor):
             when all fields are ready."""
             step_dispatched[target_sid] += 1
 
+            exec_uri = step_exec_uris.get(target_sid, "")
+
             vp = virtual_ports.get((target_sid, target_port))
             if vp is None:
                 target_session = sessions.get(target_sid)
@@ -574,6 +576,7 @@ class Processor(FlowProcessor):
                         artifact_type=artifact_type,
                         is_final=is_final,
                         user_context=user_context,
+                        parent_uri=exec_uri,
                     )
                 return
 
@@ -602,6 +605,7 @@ class Processor(FlowProcessor):
                         artifact_type=assembled.get("artifact-type"),
                         is_final=True,
                         user_context=user_context,
+                        parent_uri=exec_uri,
                     )
 
         async def run_step(step_id):
@@ -673,26 +677,36 @@ class Processor(FlowProcessor):
                         detail = explain_entry.get(
                             "artifact", explain_entry,
                         )
-                        if isinstance(detail, dict):
+
+                        if (
+                            isinstance(detail, dict)
+                            and detail.get("signal") == "input-consumed"
+                        ):
+                            count = detail.get("count", 1)
+                            step_processed[step_id] += count
+
+                            total = step_dispatched.get(step_id)
+                            is_total_final = step_total_final.get(
+                                step_id, False,
+                            )
+                            progress_triples = (
+                                build_step_progress_triples(
+                                    exec_uri, step_id,
+                                    step_processed[step_id],
+                                    total, is_total_final,
+                                )
+                            )
+                            await send_explain(
+                                progress_triples,
+                                events=[exec_uri],
+                            )
+
+                        elif isinstance(detail, dict):
                             graph = detail.get("graph", [])
                             if graph:
-                                explain_detail_triples.extend(graph)
-                        step_processed[step_id] += 1
-
-                        total = step_dispatched.get(step_id)
-                        is_total_final = step_total_final.get(
-                            step_id, False,
-                        )
-                        progress_triples = (
-                            build_step_progress_triples(
-                                exec_uri, step_id,
-                                step_processed[step_id],
-                                total, is_total_final,
-                            )
-                        )
-                        await send_explain(
-                            progress_triples, events=[exec_uri],
-                        )
+                                explain_detail_triples.extend(
+                                    graph
+                                )
 
                     for output_name, entry in artifacts.items():
 

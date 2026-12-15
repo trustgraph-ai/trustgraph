@@ -241,6 +241,9 @@ class Processor(ActionService):
         self._idle_timeout = params.get(
             "idle_timeout", DEFAULT_IDLE_TIMEOUT,
         )
+        self._explain_text_limit = params.get(
+            "explain_text_limit", 1000,
+        )
 
     async def on_remote_action_config(
         self, workspace, config, version,
@@ -397,6 +400,8 @@ class Processor(ActionService):
                     output_ports=self._handler_outputs(handler),
                     sender=sender,
                     flow=flow,
+                    parent_uri=request.parent_uri,
+                    explain_text_limit=self._explain_text_limit,
                 )
 
                 self._invocations[key] = (invocation, handler)
@@ -480,7 +485,9 @@ class Processor(ActionService):
 
     async def _emit_explain(self, invocation):
         if not invocation._output_closed.get("explain"):
-            await invocation.send("explain", {"graph": []})
+            await invocation.send(
+                "explain", {"signal": "input-consumed", "count": 1},
+            )
 
     def _reset_timer(self, key, handler):
         old = self._timers.pop(key, None)

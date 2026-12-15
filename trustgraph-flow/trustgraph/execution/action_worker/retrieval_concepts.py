@@ -1,6 +1,7 @@
 
 import json
 import logging
+import time
 
 from rdflib import Dataset, URIRef, Literal as RdfLiteral
 from rdflib.namespace import RDFS
@@ -34,9 +35,50 @@ class ConceptExtractionHandler(BufferingActionHandler):
             "concept-extraction-request"
         )
 
+        t0 = time.monotonic()
+
         concepts = await concept_extraction.extract(
             query, timeout=300,
         )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        cap = invocation.explain_text_limit
+        query_text = query
+        if len(query_text) > cap:
+            query_text = query_text[:cap] + f"... [{len(query)} chars]"
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/concept-extraction",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/ConceptExtraction",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Concept Extraction"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/query": [
+                {"@value": query_text},
+            ],
+            "https://trustgraph.ai/ns/conceptCount": [
+                {"@value": str(len(concepts))},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         return {
             "keywords": {
@@ -177,6 +219,8 @@ class KnowledgeRetrievalHandler(ActionHandler):
             "knowledge-retrieval-request"
         )
 
+        t0 = time.monotonic()
+
         response = await knowledge_retrieval.retrieve(
             concepts=concepts or None,
             entities=entities or None,
@@ -191,9 +235,49 @@ class KnowledgeRetrievalHandler(ActionHandler):
             timeout=300,
         )
 
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
         logger.info(
             f"Knowledge retrieval: {len(response.edges)} edges"
         )
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/knowledge-retrieval",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/KnowledgeRetrieval",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Knowledge Retrieval"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/conceptCount": [
+                {"@value": str(len(concepts))},
+            ],
+            "https://trustgraph.ai/ns/seedEntityCount": [
+                {"@value": str(len(entities))},
+            ],
+            "https://trustgraph.ai/ns/collection": [
+                {"@value": collection},
+            ],
+            "https://trustgraph.ai/ns/edgeCount": [
+                {"@value": str(len(response.edges))},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         batch = []
         for i, e in enumerate(response.edges):

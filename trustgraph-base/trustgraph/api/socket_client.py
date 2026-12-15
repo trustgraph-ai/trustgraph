@@ -1547,7 +1547,18 @@ class SocketFlowInstance:
             if step_id and artifacts:
                 if step_id not in result["artifacts"]:
                     result["artifacts"][step_id] = {}
-                result["artifacts"][step_id].update(artifacts)
+                for port, art in artifacts.items():
+                    existing = result["artifacts"][step_id].get(port)
+                    if existing:
+                        ea = existing.get("artifact", {})
+                        na = art.get("artifact", {})
+                        if "narrative" in ea and "narrative" in na:
+                            ea["narrative"] += na["narrative"]
+                            continue
+                        if "text" in ea and "text" in na:
+                            ea["text"] += na["text"]
+                            continue
+                    result["artifacts"][step_id][port] = art
 
             explain_events = chunk.get("explain-events", [])
             if explain_events:

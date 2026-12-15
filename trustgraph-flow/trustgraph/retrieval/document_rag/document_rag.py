@@ -261,6 +261,7 @@ class DocumentRag:
             self, query, workspace="default", collection="default",
             doc_limit=20, fetch_limit=0, streaming=False, chunk_callback=None,
             explain_callback=None, save_answer_callback=None,
+            parent_uri="",
     ):
         """
         Execute a Document RAG query with optional explainability tracking.
@@ -312,7 +313,10 @@ class DocumentRag:
         # Emit question explainability immediately
         if explain_callback:
             q_triples = set_graph(
-                docrag_question_triples(q_uri, query, timestamp),
+                docrag_question_triples(
+                    q_uri, query, timestamp,
+                    parent_uri=parent_uri or None,
+                ),
                 GRAPH_RETRIEVAL
             )
             await explain_callback(q_triples, q_uri)

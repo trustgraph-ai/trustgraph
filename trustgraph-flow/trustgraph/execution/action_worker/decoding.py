@@ -1,5 +1,6 @@
 
 import logging
+import time
 
 from . common import BufferingActionHandler, HandlerError
 
@@ -35,6 +36,8 @@ class DocumentDecodeHandler(BufferingActionHandler):
 
         decoder = invocation.flow("document-decode-request")
 
+        t0 = time.monotonic()
+
         try:
             sections = await decoder.decode(
                 document_id=document_id,
@@ -45,6 +48,43 @@ class DocumentDecodeHandler(BufferingActionHandler):
             raise HandlerError(
                 f"Document decode failed: {e}"
             ) from e
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/document-decode",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/DocumentDecode",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Document Decode"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/documentId": [
+                {"@value": document_id},
+            ],
+            "https://trustgraph.ai/ns/mode": [
+                {"@value": mode},
+            ],
+            "https://trustgraph.ai/ns/sectionCount": [
+                {"@value": str(len(sections))},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         return {
             "sections": {

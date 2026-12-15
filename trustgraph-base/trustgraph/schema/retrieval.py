@@ -96,6 +96,7 @@ class DocumentRagQuery:
                               # before reranking (0 = derive from doc_limit;
                               # values below doc_limit are raised to it)
     streaming: bool = False
+    parent_uri: str = ""
 
 @dataclass
 class DocumentRagResponse:

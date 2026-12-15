@@ -105,7 +105,7 @@ class TestExplainStripping:
         """Explain port is popped from artifacts dict."""
         artifacts = {
             "graph": {"artifact-type": "SubgraphArtifact", "artifact": {"graph": []}},
-            "explain": {"artifact-type": "SubgraphArtifact", "artifact": {"graph": []}},
+            "explain": {"artifact-type": "SubgraphArtifact", "artifact": {"signal": "input-consumed", "count": 1}},
         }
         explain_entry = artifacts.pop("explain", None)
         assert explain_entry is not None
@@ -123,10 +123,21 @@ class TestExplainStripping:
     def test_empty_artifacts_after_explain_strip(self):
         """When explain was the only artifact, artifacts dict is empty."""
         artifacts = {
-            "explain": {"artifact-type": "SubgraphArtifact", "artifact": {"graph": []}},
+            "explain": {"artifact-type": "SubgraphArtifact", "artifact": {"signal": "input-consumed", "count": 1}},
         }
         artifacts.pop("explain", None)
         assert artifacts == {}
+
+    def test_input_consumed_signal_recognized(self):
+        """The input-consumed signal is distinguishable from explain content."""
+        detail = {"signal": "input-consumed", "count": 1}
+        assert detail.get("signal") == "input-consumed"
+        assert detail.get("count", 1) == 1
+
+    def test_explain_content_has_no_signal(self):
+        """Real explain content (graph triples) has no signal field."""
+        detail = {"graph": [{"@id": "urn:tg:trace:1"}]}
+        assert detail.get("signal") is None
 
 
 class TestResponseSuppression:
@@ -295,24 +306,21 @@ class TestExplainDetailForwarding:
         assert len(graph) == 1
         assert graph[0]["@id"] == "urn:tg:trace:1"
 
+    def test_input_consumed_not_forwarded_as_detail(self):
+        """Framework-level input-consumed signals are not explain detail."""
+        detail = {"signal": "input-consumed", "count": 1}
+        assert detail.get("signal") == "input-consumed"
+        assert detail.get("graph") is None
+
     def test_empty_graph_not_forwarded(self):
-        """Framework-level explain signals carry empty graphs and
-        should not be forwarded as detail."""
-        explain_entry = {
-            "artifact-type": "SubgraphArtifact",
-            "artifact": {"graph": []},
-        }
-        detail = explain_entry.get("artifact", explain_entry)
+        """An explain artifact with an empty graph has no detail to forward."""
+        detail = {"graph": []}
         graph = detail.get("graph", [])
         assert graph == []
 
     def test_missing_graph_key(self):
         """Explain artifact without 'graph' key defaults to empty."""
-        explain_entry = {
-            "artifact-type": "SubgraphArtifact",
-            "artifact": {},
-        }
-        detail = explain_entry.get("artifact", explain_entry)
+        detail = {}
         graph = detail.get("graph", [])
         assert graph == []
 

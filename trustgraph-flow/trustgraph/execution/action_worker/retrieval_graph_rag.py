@@ -3,6 +3,7 @@ import json
 import logging
 
 from trustgraph.schema import TraversalStep
+from trustgraph.encoding.jsonld import triples_to_jsonld
 
 from . common import ActionHandler, HandlerError
 
@@ -157,6 +158,11 @@ class GraphRagQueryHandler(ActionHandler):
                     "response", None, is_final=True,
                 )
 
+        async def on_explain(explain_id, explain_graph, explain_triples):
+            if explain_triples:
+                jsonld = triples_to_jsonld(explain_triples)
+                await invocation.send("explain", {"graph": jsonld})
+
         await graph_rag.rag(
             query=query,
             collection=collection,
@@ -174,6 +180,8 @@ class GraphRagQueryHandler(ActionHandler):
             graph=graph,
             timeout=300,
             chunk_callback=on_chunk,
+            explain_callback=on_explain,
+            parent_uri=invocation.parent_uri,
         )
 
         logger.info("Graph RAG query: streaming complete")

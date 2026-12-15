@@ -1,6 +1,7 @@
 
 import copy
 import logging
+import time
 
 from . common import BufferingActionHandler, HandlerError
 
@@ -115,17 +116,72 @@ class QuerySpecJoinHandler(BufferingActionHandler):
             f"{left_table}.{left_col} = {right_table}.{right_col}"
         )
 
-        return {
-            "query-spec": {
-                "version": "1",
-                "type": "join",
-                "left": left,
-                "right": right,
-                "on": [
-                    {
-                        "left_column": left_col,
-                        "right_column": right_col,
-                    }
-                ],
-            }
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        joined_spec = {
+            "version": "1",
+            "type": "join",
+            "left": left,
+            "right": right,
+            "on": [
+                {
+                    "left_column": left_col,
+                    "right_column": right_col,
+                }
+            ],
         }
+
+        cap = invocation.explain_text_limit
+
+        def _cap(text):
+            if len(text) <= cap:
+                return text
+            return text[:cap] + f"... [{len(text)} chars]"
+
+        left_json = json.dumps(inputs["left"][0], indent=2)
+        right_json = json.dumps(inputs["right"][0], indent=2)
+        joined_json = json.dumps(joined_spec, indent=2)
+
+        node = {
+            "@id": base_uri + "/query-spec-join",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/QuerySpecJoin",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Query Spec Join"},
+            ],
+            "https://trustgraph.ai/ns/leftTable": [
+                {"@value": left_table},
+            ],
+            "https://trustgraph.ai/ns/leftColumn": [
+                {"@value": left_col},
+            ],
+            "https://trustgraph.ai/ns/rightTable": [
+                {"@value": right_table},
+            ],
+            "https://trustgraph.ai/ns/rightColumn": [
+                {"@value": right_col},
+            ],
+            "https://trustgraph.ai/ns/leftSpec": [
+                {"@value": _cap(left_json)},
+            ],
+            "https://trustgraph.ai/ns/rightSpec": [
+                {"@value": _cap(right_json)},
+            ],
+            "https://trustgraph.ai/ns/joinedSpec": [
+                {"@value": _cap(joined_json)},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
+
+        return {"query-spec": joined_spec}

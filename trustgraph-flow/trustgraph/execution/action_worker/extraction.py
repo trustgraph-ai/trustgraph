@@ -1,5 +1,6 @@
 
 import logging
+import time
 
 from . common import (
     ActionHandler, HandlerError, schema_term_to_dict,
@@ -75,6 +76,8 @@ class ExtractionHandler(ActionHandler):
 
         extractor = invocation.flow(self.flow_name)
 
+        t0 = time.monotonic()
+
         try:
             result = await extractor.extract(
                 text=text,
@@ -91,6 +94,8 @@ class ExtractionHandler(ActionHandler):
             raise HandlerError(
                 f"Extraction failed: {e}"
             ) from e
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
 
         def encode_entity_context(ec):
             d = {
@@ -118,4 +123,58 @@ class ExtractionHandler(ActionHandler):
                 result.provenance_triples
             ),
         })
+
+        await self._emit_explain_detail(
+            invocation, text, document_id, result, duration_ms,
+        )
+
+    async def _emit_explain_detail(
+        self, invocation, text, document_id, result, duration_ms,
+    ):
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/extraction",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/Extraction",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Extraction"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/extractor": [
+                {"@value": self.flow_name},
+            ],
+            "https://trustgraph.ai/ns/inputLength": [
+                {"@value": str(len(text))},
+            ],
+            "https://trustgraph.ai/ns/tripleCount": [
+                {"@value": str(len(result.triples))},
+            ],
+            "https://trustgraph.ai/ns/entityContextCount": [
+                {"@value": str(len(result.entity_contexts))},
+            ],
+            "https://trustgraph.ai/ns/provenanceTripleCount": [
+                {"@value": str(len(result.provenance_triples))},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        if document_id:
+            node["https://trustgraph.ai/ns/documentId"] = [
+                {"@value": document_id},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 

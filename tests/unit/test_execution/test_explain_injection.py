@@ -134,7 +134,8 @@ class TestEmitExplain:
         resp = sender.call_args[0][0]
         arts = json.loads(resp.artifacts)
         assert "explain" in arts
-        assert arts["explain"]["artifact"]["graph"] == []
+        assert arts["explain"]["artifact"]["signal"] == "input-consumed"
+        assert arts["explain"]["artifact"]["count"] == 1
 
     @pytest.mark.asyncio
     async def test_skips_when_port_closed(self, processor):
@@ -182,8 +183,8 @@ class TestExplainDuringStreaming:
         assert len(explain_sends) == 3
 
     @pytest.mark.asyncio
-    async def test_explain_has_empty_graph(self, processor):
-        """Framework explain signals carry an empty graph."""
+    async def test_explain_has_input_consumed_signal(self, processor):
+        """Framework explain signals carry an input-consumed signal."""
         flow = make_flow()
 
         request = ActionRequest(
@@ -200,7 +201,9 @@ class TestExplainDuringStreaming:
                 continue
             arts = json.loads(resp.artifacts)
             if "explain" in arts:
-                assert arts["explain"]["artifact"]["graph"] == []
+                detail = arts["explain"]["artifact"]
+                assert detail["signal"] == "input-consumed"
+                assert detail["count"] == 1
                 break
         else:
             raise AssertionError("No explain signal found")

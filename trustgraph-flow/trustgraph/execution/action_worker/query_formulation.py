@@ -1,6 +1,7 @@
 
 import json
 import logging
+import time
 
 from . common import BufferingActionHandler, HandlerError
 
@@ -38,11 +39,15 @@ class QueryFormulationHandler(BufferingActionHandler):
 
         qf = invocation.flow("query-formulation-request")
 
+        t0 = time.monotonic()
+
         query_spec_str = await qf.formulate(
             question=question,
             schema_name=schema_name,
             timeout=300,
         )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
 
         query_spec = json.loads(query_spec_str)
 
@@ -50,5 +55,77 @@ class QueryFormulationHandler(BufferingActionHandler):
             f"Query formulation: table={query_spec.get('table', '?')}, "
             f"type={query_spec.get('type', '?')}"
         )
+
+        cap = invocation.explain_text_limit
+        question_text = question
+        if len(question_text) > cap:
+            question_text = question_text[:cap] + f"... [{len(question)} chars]"
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        def _cap(text):
+            if len(text) <= cap:
+                return text
+            return text[:cap] + f"... [{len(text)} chars]"
+
+        spec_json = json.dumps(query_spec, indent=2)
+
+        node = {
+            "@id": base_uri + "/query-formulation",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/QueryFormulation",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Query Formulation"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/question": [
+                {"@value": question_text},
+            ],
+            "https://trustgraph.ai/ns/schemaName": [
+                {"@value": schema_name},
+            ],
+            "https://trustgraph.ai/ns/queryType": [
+                {"@value": query_spec.get("type", "")},
+            ],
+            "https://trustgraph.ai/ns/querySpec": [
+                {"@value": _cap(spec_json)},
+            ],
+        }
+
+        if query_spec.get("type") == "select":
+            table = query_spec.get("table", "")
+            columns = query_spec.get("columns", [])
+            node["https://trustgraph.ai/ns/table"] = [
+                {"@value": table},
+            ]
+            node["https://trustgraph.ai/ns/columnCount"] = [
+                {"@value": str(len(columns))},
+            ]
+            if query_spec.get("filters"):
+                node["https://trustgraph.ai/ns/filterCount"] = [
+                    {"@value": str(len(query_spec["filters"]))},
+                ]
+            if query_spec.get("order_by"):
+                node["https://trustgraph.ai/ns/orderBy"] = [
+                    {"@value": json.dumps(query_spec["order_by"])},
+                ]
+            if query_spec.get("limit"):
+                node["https://trustgraph.ai/ns/queryLimit"] = [
+                    {"@value": str(query_spec["limit"])},
+                ]
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         return {"query-spec": query_spec}

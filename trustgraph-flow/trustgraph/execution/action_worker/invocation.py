@@ -12,10 +12,13 @@ class Invocation:
     def __init__(
         self, run_id, step_id, user_context,
         input_ports, output_ports, sender, flow,
+        parent_uri="", explain_text_limit=1000,
     ):
         self.run_id = run_id
         self.step_id = step_id
         self.user_context = user_context
+        self.parent_uri = parent_uri
+        self.explain_text_limit = explain_text_limit
         self.flow = flow
 
         self._input_ports = input_ports

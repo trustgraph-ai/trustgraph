@@ -6,6 +6,7 @@ from .. schema import DocumentRagQuery, DocumentRagResponse
 class DocumentRagClient:
     async def rag(self, query, collection="default",
                   doc_limit=0, fetch_limit=0,
+                  explain_callback=None, parent_uri="",
                   timeout=600):
 
         accumulated_response = []
@@ -13,6 +14,14 @@ class DocumentRagClient:
         async def recipient(resp):
             if resp.error:
                 raise RuntimeError(resp.error.message)
+
+            if resp.message_type == 'explain':
+                if explain_callback and resp.explain_id:
+                    await explain_callback(
+                        resp.explain_id, resp.explain_graph,
+                        resp.explain_triples,
+                    )
+                return False
 
             if resp.message_type == 'chunk':
                 if resp.response:
@@ -29,6 +38,7 @@ class DocumentRagClient:
                 collection=collection,
                 doc_limit=doc_limit,
                 fetch_limit=fetch_limit,
+                parent_uri=parent_uri,
             ),
             timeout=timeout,
             recipient=recipient,

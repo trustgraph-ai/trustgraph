@@ -12,10 +12,13 @@ class RemoteActionInvocation:
     def __init__(
         self, run_id, step_id, user_context,
         input_ports, output_ports, sender,
+        parent_uri="", explain_text_limit=1000,
     ):
         self.run_id = run_id
         self.step_id = step_id
         self.user_context = user_context
+        self.parent_uri = parent_uri
+        self.explain_text_limit = explain_text_limit
 
         self._input_ports = input_ports
         self._output_ports = output_ports
@@ -62,6 +65,21 @@ class RemoteActionInvocation:
 
         if is_final:
             self._output_closed[port] = True
+
+    async def send_explain(self, detail):
+        wrapped = {
+            "explain": {
+                "artifact-type": "SubgraphArtifact",
+                "artifact": detail,
+            },
+        }
+        response = RemoteActionResponse(
+            run_id=self.run_id,
+            step_id=self.step_id,
+            artifacts=json.dumps(wrapped),
+            is_final=False,
+        )
+        await self._sender(response)
 
     async def close(self, port=None):
         if port is None:

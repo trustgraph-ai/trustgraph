@@ -1,5 +1,6 @@
 
 import logging
+import time
 
 from . common import ActionHandler, HandlerError
 
@@ -62,6 +63,7 @@ class ChunkHandler(ActionHandler):
 
         chunker = invocation.flow("chunker-request")
         total = 0
+        t0 = time.monotonic()
 
         async def on_chunk(chunk, is_final):
             nonlocal total
@@ -110,5 +112,45 @@ class ChunkHandler(ActionHandler):
             logger.info(
                 f"Chunk: {total} chunks streamed for inline text"
             )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/chunking",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/Chunking",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Chunking"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/chunkCount": [
+                {"@value": str(total)},
+            ],
+        }
+
+        if chunk_size:
+            node["https://trustgraph.ai/ns/chunkSize"] = [
+                {"@value": str(chunk_size)},
+            ]
+        if chunk_overlap:
+            node["https://trustgraph.ai/ns/chunkOverlap"] = [
+                {"@value": str(chunk_overlap)},
+            ]
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         await invocation.close("document-id")

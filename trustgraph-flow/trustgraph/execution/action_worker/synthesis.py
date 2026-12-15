@@ -1,5 +1,6 @@
 
 import logging
+import time
 
 from . common import ActionHandler, HandlerError, format_tabular
 
@@ -136,6 +137,8 @@ class LlmSynthesisHandler(ActionHandler):
                     "narrative": text,
                 }, is_final=False)
 
+        t0 = time.monotonic()
+
         result = await completion.text_completion_stream(
             system=system,
             prompt=full_prompt,
@@ -144,4 +147,103 @@ class LlmSynthesisHandler(ActionHandler):
             timeout=600,
         )
 
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        await self._emit_explain_detail(
+            invocation, inputs, system, full_prompt,
+            result, duration_ms,
+        )
+
         await invocation.close("report")
+
+    async def _emit_explain_detail(
+        self, invocation, inputs, system, full_prompt,
+        result, duration_ms,
+    ):
+        cap = invocation.explain_text_limit
+
+        def _cap(text):
+            if len(text) <= cap:
+                return text
+            return text[:cap] + f"... [{len(text)} chars]"
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/llm-synthesis",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/Synthesis",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "LLM Synthesis"},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        node["https://trustgraph.ai/ns/durationMs"] = [
+            {"@value": str(duration_ms)},
+        ]
+
+        if system:
+            node["https://trustgraph.ai/ns/systemPrompt"] = [
+                {"@value": _cap(system)},
+            ]
+
+        if "context" in inputs and inputs["context"]:
+            node["https://trustgraph.ai/ns/context"] = [
+                {"@value": _cap(
+                    self._collect_text(inputs["context"]),
+                )},
+            ]
+
+        if "goal" in inputs and inputs["goal"]:
+            node["https://trustgraph.ai/ns/goal"] = [
+                {"@value": _cap(
+                    self._collect_text(inputs["goal"]),
+                )},
+            ]
+
+        if "prompt" in inputs and inputs["prompt"]:
+            node["https://trustgraph.ai/ns/prompt"] = [
+                {"@value": _cap(
+                    self._collect_text(inputs["prompt"]),
+                )},
+            ]
+
+        node["https://trustgraph.ai/ns/promptLength"] = [
+            {"@value": str(len(full_prompt))},
+        ]
+
+        if result.in_token is not None:
+            node["https://trustgraph.ai/ns/inToken"] = [
+                {"@value": str(result.in_token)},
+            ]
+
+        if result.out_token is not None:
+            node["https://trustgraph.ai/ns/outToken"] = [
+                {"@value": str(result.out_token)},
+            ]
+
+        if result.model:
+            node["https://trustgraph.ai/ns/llmModel"] = [
+                {"@value": result.model},
+            ]
+
+        active_ports = [
+            p for p in ("data", "context", "goal", "prompt", "system")
+            if p in inputs and inputs[p]
+        ]
+        if active_ports:
+            node["https://trustgraph.ai/ns/inputPorts"] = [
+                {"@value": ", ".join(active_ports)},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})

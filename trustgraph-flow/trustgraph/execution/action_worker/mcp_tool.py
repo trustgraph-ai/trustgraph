@@ -1,6 +1,7 @@
 
 import json
 import logging
+import time
 
 from . common import BufferingActionHandler, HandlerError
 
@@ -39,6 +40,8 @@ class McpToolHandler(BufferingActionHandler):
 
         client = invocation.flow("mcp-tool-request")
 
+        t0 = time.monotonic()
+
         try:
             result = await client.invoke(
                 name=tool_name, parameters=parameters, timeout=300,
@@ -52,6 +55,37 @@ class McpToolHandler(BufferingActionHandler):
             raise HandlerError(
                 f"MCP tool '{tool_name}' failed: {e}"
             ) from e
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/mcp-tool",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/McpTool",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "MCP Tool"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/toolName": [
+                {"@value": tool_name},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         if isinstance(result, str):
             return {"result": {"text": result}}
