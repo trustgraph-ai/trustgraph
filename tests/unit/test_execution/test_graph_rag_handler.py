@@ -82,7 +82,6 @@ class TestGraphRagQueryHandler:
 
         calls = sender.call_args_list
         texts = []
-        finals = []
         for c in calls:
             resp = c[0][0]
             if resp.artifacts:
@@ -91,10 +90,9 @@ class TestGraphRagQueryHandler:
                     artifact = arts["response"]["artifact"]
                     if artifact and "text" in artifact:
                         texts.append(artifact["text"])
-                        finals.append(resp.is_final)
 
         assert texts == ["Hello ", "world", "!"]
-        assert finals == [False, False, True]
+        assert inv._output_closed.get("response", False) is True
 
     @pytest.mark.asyncio
     async def test_single_chunk(self):
@@ -111,16 +109,17 @@ class TestGraphRagQueryHandler:
         await h.on_inputs_complete(inv)
 
         calls = sender.call_args_list
-        has_final = False
+        found = False
         for c in calls:
             resp = c[0][0]
-            if resp.artifacts and resp.is_final:
+            if resp.artifacts:
                 arts = json.loads(resp.artifacts)
                 if "response" in arts:
                     artifact = arts["response"]["artifact"]
                     assert artifact["text"] == "Complete answer."
-                    has_final = True
-        assert has_final
+                    found = True
+        assert found
+        assert inv._output_closed.get("response", False) is True
 
     @pytest.mark.asyncio
     async def test_passes_params_to_service(self):
@@ -223,7 +222,4 @@ class TestGraphRagQueryHandler:
         )
         await h.on_inputs_complete(inv)
 
-        calls = sender.call_args_list
-        final_calls = [c for c in calls if c[0][0].is_final]
-        assert len(final_calls) >= 1
         assert inv._output_closed.get("response", False) is True

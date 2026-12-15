@@ -74,13 +74,15 @@ class TestDocumentDecodeHandler:
         calls = sender.call_args_list
         assert len(calls) >= 1
 
-        final = [
+        data_sends = [
             c for c in calls
-            if c[0][0].is_final and c[0][0].artifacts
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
         ]
-        assert len(final) == 1
+        assert len(data_sends) == 1
+        assert inv._output_closed.get("sections", False) is True
 
-        arts = json.loads(final[0][0][0].artifacts)
+        arts = json.loads(data_sends[0][0][0].artifacts)
         artifact = arts["sections"]["artifact"]
         assert artifact["document_id"] == "doc-1"
         assert len(artifact["sections"]) == 2

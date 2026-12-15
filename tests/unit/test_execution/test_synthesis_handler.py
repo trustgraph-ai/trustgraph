@@ -89,24 +89,20 @@ class TestLlmSynthesisHandler:
         calls = sender.call_args_list
         assert len(calls) >= 3
 
-        non_explain = [
+        data_sends = [
             c for c in calls
-            if not (c[0][0].artifacts and '"explain"' in c[0][0].artifacts)
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
         ]
-        chunk_calls = [c for c in non_explain if not c[0][0].is_final]
-        final_calls = [c for c in non_explain if c[0][0].is_final]
 
-        assert len(chunk_calls) == 2
-        assert len(final_calls) == 1
+        assert len(data_sends) == 2
+        assert inv._output_closed.get("report", False) is True
 
-        first_artifacts = json.loads(chunk_calls[0][0][0].artifacts)
+        first_artifacts = json.loads(data_sends[0][0][0].artifacts)
         assert first_artifacts["report"]["artifact"]["narrative"] == "Hello "
 
-        second_artifacts = json.loads(chunk_calls[1][0][0].artifacts)
+        second_artifacts = json.loads(data_sends[1][0][0].artifacts)
         assert second_artifacts["report"]["artifact"]["narrative"] == "world"
-
-        final_resp = final_calls[0][0][0]
-        assert final_resp.is_final is True
 
     @pytest.mark.asyncio
     async def test_uses_streaming_api(self):

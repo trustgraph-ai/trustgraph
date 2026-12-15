@@ -49,6 +49,9 @@ class Invocation:
         if port_decl is None:
             raise ValueError(f"Unknown output port: {port}")
 
+        if is_final:
+            self._output_closed[port] = True
+
         wrapped = {}
         if artifact is not None:
             artifact_type = port_decl["artifact-type"]
@@ -61,12 +64,9 @@ class Invocation:
             run_id=self.run_id,
             step_id=self.step_id,
             artifacts=json.dumps(wrapped) if wrapped else "",
-            is_final=is_final,
+            is_final=self.all_outputs_closed,
         )
         await self._sender(response)
-
-        if is_final:
-            self._output_closed[port] = True
 
     async def close(self, port=None):
         if port is None:

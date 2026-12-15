@@ -187,19 +187,22 @@ class TestKnowledgeRetrievalHandler:
         await h.on_inputs_complete(inv)
 
         calls = sender.call_args_list
-        non_final = [c for c in calls if not c[0][0].is_final and '"explain"' not in c[0][0].artifacts]
-        final = [c for c in calls if c[0][0].is_final]
+        data_sends = [
+            c for c in calls
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
+        ]
 
-        assert len(non_final) == 2
-        assert len(final) == 1
+        assert len(data_sends) == 3
+        assert inv._output_closed.get("subgraph", False) is True
 
         first_graph = json.loads(
-            non_final[0][0][0].artifacts
+            data_sends[0][0][0].artifacts
         )["subgraph"]["artifact"]["graph"]
         assert len(first_graph) > 0
 
         last_graph = json.loads(
-            final[0][0][0].artifacts
+            data_sends[2][0][0].artifacts
         )["subgraph"]["artifact"]["graph"]
         assert len(last_graph) > 0
 
