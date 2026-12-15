@@ -488,7 +488,8 @@ what we learn from real usage.
 - **Verification service** — deterministic post-step validation
   (structural checks, schema conformance) before accepting step
   output
-- **Provenance** — linking artifacts to the steps that produced
-  them for audit and lineage tracking
+- **Provenance** — ✅ implemented.  See
+  [execution-explainability.md](execution-explainability.md) for the
+  three-tier explainability model with PROV-O linkage
 - **Dynamic plan mutation** — inserting or reordering steps
   mid-execution based on intermediate results
