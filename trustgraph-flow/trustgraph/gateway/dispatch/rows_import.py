@@ -38,6 +38,7 @@ class RowsImport:
         elt = ExtractedObject(
             metadata=Metadata(
                 id=data["metadata"]["id"],
+                root=data["metadata"].get("root", ""),
                 collection=data["metadata"]["collection"],
             ),
             schema_name=data["schema_name"],
