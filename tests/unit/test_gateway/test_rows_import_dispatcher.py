@@ -273,6 +273,66 @@ class TestRowsImportMessageProcessing:
         assert sent_object.source_span == ""
 
 
+    @pytest.mark.asyncio
+    async def test_receive_preserves_root(self, mock_backend, mock_websocket, mock_running, mock_producer):
+        """Test that receive() carries metadata.root through to the message."""
+        mock_backend.create_producer = AsyncMock(return_value=mock_producer)
+
+        rows_import = RowsImport(
+            ws=mock_websocket,
+            running=mock_running,
+            backend=mock_backend,
+            queue="test-queue"
+        )
+
+        await rows_import.start()
+
+        mock_msg = Mock()
+        mock_msg.json.return_value = {
+            "metadata": {
+                "id": "obj-1",
+                "root": "doc-1",
+                "collection": "testcollection",
+            },
+            "schema_name": "test_schema",
+            "values": [{"key": "value"}],
+        }
+
+        await rows_import.receive(mock_msg)
+
+        sent_object = mock_producer.send.call_args[0][0]
+        assert sent_object.metadata.root == "doc-1"
+
+    @pytest.mark.asyncio
+    async def test_receive_without_root_uses_schema_default(self, mock_backend, mock_websocket, mock_running, mock_producer):
+        """Test that a message with no root still imports."""
+        mock_backend.create_producer = AsyncMock(return_value=mock_producer)
+
+        rows_import = RowsImport(
+            ws=mock_websocket,
+            running=mock_running,
+            backend=mock_backend,
+            queue="test-queue"
+        )
+
+        await rows_import.start()
+
+        mock_msg = Mock()
+        mock_msg.json.return_value = {
+            "metadata": {
+                "id": "obj-2",
+                "collection": "testcollection",
+            },
+            "schema_name": "test_schema",
+            "values": [{"key": "value"}],
+        }
+
+        await rows_import.receive(mock_msg)
+
+        sent_object = mock_producer.send.call_args[0][0]
+        assert sent_object.metadata.root == ""
+
+
 class TestRowsImportRunMethod:
     """Test RowsImport run method."""
 
