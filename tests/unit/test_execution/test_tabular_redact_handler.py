@@ -234,19 +234,17 @@ class TestTabularRedactHandler:
             if c[0][0].artifacts
             and '"explain"' not in c[0][0].artifacts
         ]
-        non_final = [c for c in data_calls if not c[0][0].is_final]
-        final = [c for c in data_calls if c[0][0].is_final]
 
-        assert len(non_final) == 1
-        assert len(final) == 1
+        assert len(data_calls) == 2
+        assert inv._output_closed.get("data", False) is True
 
         first_rows = json.loads(
-            non_final[0][0][0].artifacts
+            data_calls[0][0][0].artifacts
         )["data"]["artifact"]["rows"]
         assert len(first_rows) == 2
 
         last_rows = json.loads(
-            final[0][0][0].artifacts
+            data_calls[1][0][0].artifacts
         )["data"]["artifact"]["rows"]
         assert len(last_rows) == 1
 

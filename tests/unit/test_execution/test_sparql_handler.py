@@ -110,13 +110,13 @@ class TestSparqlQueryHandler:
 
         data_calls = [
             c for c in sender.call_args_list
-            if not (c[0][0].artifacts and '"explain"' in c[0][0].artifacts)
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
         ]
         assert len(data_calls) == 1
+        assert inv._output_closed.get("result", False) is True
 
-        resp = data_calls[0][0][0]
-        assert resp.is_final is True
-        artifacts = json.loads(resp.artifacts)
+        artifacts = json.loads(data_calls[0][0][0].artifacts)
         result = artifacts["result"]["artifact"]
         assert result["text"] == "yes"
 
@@ -147,13 +147,12 @@ class TestSparqlQueryHandler:
 
         data_calls = [
             c for c in sender.call_args_list
-            if not (c[0][0].artifacts and '"explain"' in c[0][0].artifacts)
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
         ]
         assert len(data_calls) == 1
-
-        resp = data_calls[0][0][0]
-        assert resp.is_final is True
-        artifacts = json.loads(resp.artifacts)
+        assert inv._output_closed.get("result", False) is True
+        artifacts = json.loads(data_calls[0][0][0].artifacts)
         result = artifacts["result"]["artifact"]
         graph = result["graph"]
         assert len(graph) >= 1
@@ -192,18 +191,16 @@ class TestSparqlQueryHandler:
             if c[0][0].artifacts
             and '"explain"' not in c[0][0].artifacts
         ]
-        non_final = [c for c in data_calls if not c[0][0].is_final]
-        final = [c for c in data_calls if c[0][0].is_final]
 
-        assert len(non_final) == 1
-        assert len(final) == 1
+        assert len(data_calls) == 2
+        assert inv._output_closed.get("result", False) is True
 
-        first = json.loads(non_final[0][0][0].artifacts)
+        first = json.loads(data_calls[0][0][0].artifacts)
         assert first["result"]["artifact"]["rows"][0]["x"] == (
             "http://example.org/a"
         )
 
-        last = json.loads(final[0][0][0].artifacts)
+        last = json.loads(data_calls[1][0][0].artifacts)
         assert last["result"]["artifact"]["rows"][0]["y"] == "world"
 
     @pytest.mark.asyncio

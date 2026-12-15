@@ -414,6 +414,9 @@ class Processor(ActionService):
                 invocation._mark_inputs_complete()
                 await handler.on_inputs_complete(invocation)
 
+                if not invocation.all_outputs_closed:
+                    await invocation.close()
+
             self._reset_timer(key, handler)
 
             if invocation.all_outputs_closed:

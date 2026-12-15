@@ -69,9 +69,9 @@ class TestDocumentRagQueryHandler:
                 if "response" in arts:
                     artifact = arts["response"]["artifact"]
                     assert artifact["text"] == "The document says X."
-                    assert resp.is_final is True
                     found = True
         assert found
+        assert inv._output_closed.get("response", False) is True
 
     @pytest.mark.asyncio
     async def test_default_params(self):

@@ -164,3 +164,22 @@ class TestAllOutputsClosed:
         inv = make_invocation(output_ports=ports)
         await inv.send("a", None, is_final=True)
         assert inv.all_outputs_closed is False
+
+    @pytest.mark.asyncio
+    async def test_response_is_final_only_when_all_closed(self):
+        ports = {
+            "data": {"artifact-type": "X"},
+            "explain": {"artifact-type": "Y"},
+        }
+        sender = AsyncMock()
+        inv = make_invocation(output_ports=ports, sender=sender)
+
+        await inv.send("data", {"x": 1}, is_final=True)
+        resp1 = sender.call_args[0][0]
+        assert resp1.is_final is False
+        assert inv._output_closed["data"] is True
+
+        await inv.send("explain", {"y": 2}, is_final=True)
+        resp2 = sender.call_args[0][0]
+        assert resp2.is_final is True
+        assert inv.all_outputs_closed is True
