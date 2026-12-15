@@ -26,7 +26,7 @@ def make_invocation(handler, sender=None, service_mock=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -206,7 +206,7 @@ class TestGraphRagQueryHandler:
         )
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("response", False) is True
 
     @pytest.mark.asyncio
     async def test_empty_chunk_at_end_of_stream(self):
@@ -226,4 +226,4 @@ class TestGraphRagQueryHandler:
         calls = sender.call_args_list
         final_calls = [c for c in calls if c[0][0].is_final]
         assert len(final_calls) >= 1
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("response", False) is True

@@ -33,7 +33,7 @@ def make_invocation(handler, sender=None, flow_name=None,
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -45,7 +45,7 @@ def make_invocation_no_flow(handler, sender=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=lambda name: None,
     )
@@ -156,7 +156,7 @@ class TestQueryFormulationHandler:
         )
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("query-spec", False) is True
 
 
 class TestQuerySpecJoinHandler:
@@ -339,7 +339,7 @@ class TestQuerySpecJoinHandler:
         await h.on_input(inv, "right", right, True)
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("query-spec", False) is True
 
 
 class TestQuerySpecSummariseHandler:
@@ -441,4 +441,4 @@ class TestQuerySpecSummariseHandler:
         )
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("query-spec", False) is True

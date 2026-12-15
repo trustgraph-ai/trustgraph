@@ -62,7 +62,7 @@ def make_invocation(handler, sender=None, chunks=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -89,8 +89,12 @@ class TestLlmSynthesisHandler:
         calls = sender.call_args_list
         assert len(calls) >= 3
 
-        chunk_calls = [c for c in calls if not c[0][0].is_final]
-        final_calls = [c for c in calls if c[0][0].is_final]
+        non_explain = [
+            c for c in calls
+            if not (c[0][0].artifacts and '"explain"' in c[0][0].artifacts)
+        ]
+        chunk_calls = [c for c in non_explain if not c[0][0].is_final]
+        final_calls = [c for c in non_explain if c[0][0].is_final]
 
         assert len(chunk_calls) == 2
         assert len(final_calls) == 1
@@ -217,12 +221,14 @@ class TestLlmSynthesisHandler:
         await h.on_input(inv, "goal", {"text": "go"}, True)
         await h.on_inputs_complete(inv)
 
-        non_final = [
+        data_non_final = [
             c for c in sender.call_args_list
             if not c[0][0].is_final
+            and c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
         ]
-        assert len(non_final) == 1
-        artifacts = json.loads(non_final[0][0][0].artifacts)
+        assert len(data_non_final) == 1
+        artifacts = json.loads(data_non_final[0][0][0].artifacts)
         assert artifacts["report"]["artifact"]["narrative"] == "text"
 
     @pytest.mark.asyncio
@@ -246,4 +252,4 @@ class TestLlmSynthesisHandler:
         await h.on_input(inv, "goal", {"text": "go"}, True)
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("report", False) is True

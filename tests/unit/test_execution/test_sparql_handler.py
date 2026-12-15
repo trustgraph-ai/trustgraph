@@ -77,7 +77,7 @@ def make_invocation(handler, sender=None, sparql_responses=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -108,10 +108,13 @@ class TestSparqlQueryHandler:
         await h.on_input(inv, "query", {"text": "ASK { ?s ?p ?o }"}, True)
         await h.on_inputs_complete(inv)
 
-        calls = sender.call_args_list
-        assert len(calls) == 1
+        data_calls = [
+            c for c in sender.call_args_list
+            if not (c[0][0].artifacts and '"explain"' in c[0][0].artifacts)
+        ]
+        assert len(data_calls) == 1
 
-        resp = calls[0][0][0]
+        resp = data_calls[0][0][0]
         assert resp.is_final is True
         artifacts = json.loads(resp.artifacts)
         result = artifacts["result"]["artifact"]
@@ -142,10 +145,13 @@ class TestSparqlQueryHandler:
         )
         await h.on_inputs_complete(inv)
 
-        calls = sender.call_args_list
-        assert len(calls) == 1
+        data_calls = [
+            c for c in sender.call_args_list
+            if not (c[0][0].artifacts and '"explain"' in c[0][0].artifacts)
+        ]
+        assert len(data_calls) == 1
 
-        resp = calls[0][0][0]
+        resp = data_calls[0][0][0]
         assert resp.is_final is True
         artifacts = json.loads(resp.artifacts)
         result = artifacts["result"]["artifact"]
@@ -181,12 +187,13 @@ class TestSparqlQueryHandler:
         )
         await h.on_inputs_complete(inv)
 
-        non_final = [
-            c for c in sender.call_args_list if not c[0][0].is_final
+        data_calls = [
+            c for c in sender.call_args_list
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
         ]
-        final = [
-            c for c in sender.call_args_list if c[0][0].is_final
-        ]
+        non_final = [c for c in data_calls if not c[0][0].is_final]
+        final = [c for c in data_calls if c[0][0].is_final]
 
         assert len(non_final) == 1
         assert len(final) == 1
@@ -318,7 +325,7 @@ class TestSparqlQueryHandler:
         await h.on_input(inv, "query", {"text": "ASK {}"}, True)
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("result", False) is True
 
 
 class TestSparqlVariableFormatting:

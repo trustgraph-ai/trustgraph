@@ -101,7 +101,7 @@ def make_invocation(handler, sender=None, result=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -121,7 +121,7 @@ def make_failing_invocation(handler, error):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=AsyncMock(),
         flow=flow_fn,
     )
@@ -162,7 +162,7 @@ class TestExtractionHandler:
         )
 
         calls = sender.call_args_list
-        non_final = [c for c in calls if not c[0][0].is_final]
+        non_final = [c for c in calls if not c[0][0].is_final and '"explain"' not in c[0][0].artifacts]
         assert len(non_final) == 3
 
         def find_port(port_name):
@@ -328,7 +328,7 @@ class TestExtractionHandler:
         )
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("graph", False) is True
 
     @pytest.mark.asyncio
     async def test_multiple_inputs_produce_multiple_outputs(self):
@@ -349,6 +349,7 @@ class TestExtractionHandler:
         non_final = [
             c for c in sender.call_args_list
             if not c[0][0].is_final
+            and '"explain"' not in c[0][0].artifacts
         ]
         assert len(non_final) == 6
 
@@ -368,6 +369,7 @@ class TestExtractionHandler:
         non_final = [
             c for c in sender.call_args_list
             if not c[0][0].is_final
+            and '"explain"' not in c[0][0].artifacts
         ]
         assert len(non_final) == 2
 

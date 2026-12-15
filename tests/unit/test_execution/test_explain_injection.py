@@ -83,6 +83,7 @@ def processor():
         p._invocations = {}
         p._timers = {}
         p._idle_timeout = 90
+        p._explain_text_limit = 1000
         return p
 
 

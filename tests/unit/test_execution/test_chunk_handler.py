@@ -54,7 +54,7 @@ def make_invocation(handler, sender=None, chunks=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -84,7 +84,7 @@ class TestChunkHandler:
 
         calls = sender.call_args_list
 
-        non_final = [c for c in calls if not c[0][0].is_final]
+        non_final = [c for c in calls if not c[0][0].is_final and '"explain"' not in c[0][0].artifacts]
         final = [c for c in calls if c[0][0].is_final]
 
         assert len(non_final) == 3
@@ -200,4 +200,4 @@ class TestChunkHandler:
         )
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("document-id", False) is True
