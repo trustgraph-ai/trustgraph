@@ -1,5 +1,6 @@
 
 import logging
+import time
 
 from . common import ActionHandler, HandlerError
 
@@ -80,6 +81,8 @@ class ImageToTextHandler(ActionHandler):
 
         client = invocation.flow("image-to-text-request")
 
+        t0 = time.monotonic()
+
         result = await client.describe_image(
             image=image,
             mime_type=mime_type,
@@ -88,6 +91,81 @@ class ImageToTextHandler(ActionHandler):
             timeout=300,
         )
 
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
         await invocation.send("description", {
             "text": result.description,
         }, is_final=True)
+
+        await self._emit_explain_detail(
+            invocation, image, mime_type, prompt, system,
+            result, duration_ms,
+        )
+
+    async def _emit_explain_detail(
+        self, invocation, image, mime_type, prompt, system,
+        result, duration_ms,
+    ):
+        cap = invocation.explain_text_limit
+
+        def _cap(text):
+            if len(text) <= cap:
+                return text
+            return text[:cap] + f"... [{len(text)} chars]"
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/image-to-text",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/ImageToText",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Image to Text"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/mimeType": [
+                {"@value": mime_type},
+            ],
+            "https://trustgraph.ai/ns/imageLength": [
+                {"@value": str(len(image))},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        if system:
+            node["https://trustgraph.ai/ns/systemPrompt"] = [
+                {"@value": _cap(system)},
+            ]
+
+        if prompt:
+            node["https://trustgraph.ai/ns/prompt"] = [
+                {"@value": _cap(prompt)},
+            ]
+
+        if result.in_token is not None:
+            node["https://trustgraph.ai/ns/inToken"] = [
+                {"@value": str(result.in_token)},
+            ]
+
+        if result.out_token is not None:
+            node["https://trustgraph.ai/ns/outToken"] = [
+                {"@value": str(result.out_token)},
+            ]
+
+        if result.model:
+            node["https://trustgraph.ai/ns/llmModel"] = [
+                {"@value": result.model},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})

@@ -54,7 +54,7 @@ def make_invocation(handler, sender=None, chunks=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -84,21 +84,24 @@ class TestChunkHandler:
 
         calls = sender.call_args_list
 
-        non_final = [c for c in calls if not c[0][0].is_final]
-        final = [c for c in calls if c[0][0].is_final]
+        data_sends = [
+            c for c in calls
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
+        ]
 
-        assert len(non_final) == 3
-        assert len(final) == 1
+        assert len(data_sends) == 3
+        assert inv._output_closed.get("document-id", False) is True
 
-        first = json.loads(non_final[0][0][0].artifacts)
+        first = json.loads(data_sends[0][0][0].artifacts)
         doc_id = first["document-id"]["artifact"]["document-id"]
         assert doc_id == "urn:chunk:1"
 
-        second = json.loads(non_final[1][0][0].artifacts)
+        second = json.loads(data_sends[1][0][0].artifacts)
         doc_id = second["document-id"]["artifact"]["document-id"]
         assert doc_id == "urn:chunk:2"
 
-        third = json.loads(non_final[2][0][0].artifacts)
+        third = json.loads(data_sends[2][0][0].artifacts)
         doc_id = third["document-id"]["artifact"]["document-id"]
         assert doc_id == "urn:chunk:3"
 
@@ -200,4 +203,4 @@ class TestChunkHandler:
         )
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("document-id", False) is True

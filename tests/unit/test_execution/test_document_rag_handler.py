@@ -26,7 +26,7 @@ def make_invocation(handler, sender=None, service_mock=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -69,9 +69,9 @@ class TestDocumentRagQueryHandler:
                 if "response" in arts:
                     artifact = arts["response"]["artifact"]
                     assert artifact["text"] == "The document says X."
-                    assert resp.is_final is True
                     found = True
         assert found
+        assert inv._output_closed.get("response", False) is True
 
     @pytest.mark.asyncio
     async def test_default_params(self):
@@ -149,4 +149,4 @@ class TestDocumentRagQueryHandler:
         )
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("response", False) is True

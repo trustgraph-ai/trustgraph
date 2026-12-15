@@ -14,6 +14,7 @@ class RemoteActionRequest:
     is_final: bool = False
     port: str = ""
     inputs_complete: bool = False
+    parent_uri: str = ""
 
 
 @dataclass

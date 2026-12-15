@@ -77,7 +77,7 @@ def make_invocation(handler, sender=None, sparql_responses=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -108,12 +108,15 @@ class TestSparqlQueryHandler:
         await h.on_input(inv, "query", {"text": "ASK { ?s ?p ?o }"}, True)
         await h.on_inputs_complete(inv)
 
-        calls = sender.call_args_list
-        assert len(calls) == 1
+        data_calls = [
+            c for c in sender.call_args_list
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
+        ]
+        assert len(data_calls) == 1
+        assert inv._output_closed.get("result", False) is True
 
-        resp = calls[0][0][0]
-        assert resp.is_final is True
-        artifacts = json.loads(resp.artifacts)
+        artifacts = json.loads(data_calls[0][0][0].artifacts)
         result = artifacts["result"]["artifact"]
         assert result["text"] == "yes"
 
@@ -142,12 +145,14 @@ class TestSparqlQueryHandler:
         )
         await h.on_inputs_complete(inv)
 
-        calls = sender.call_args_list
-        assert len(calls) == 1
-
-        resp = calls[0][0][0]
-        assert resp.is_final is True
-        artifacts = json.loads(resp.artifacts)
+        data_calls = [
+            c for c in sender.call_args_list
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
+        ]
+        assert len(data_calls) == 1
+        assert inv._output_closed.get("result", False) is True
+        artifacts = json.loads(data_calls[0][0][0].artifacts)
         result = artifacts["result"]["artifact"]
         graph = result["graph"]
         assert len(graph) >= 1
@@ -181,22 +186,21 @@ class TestSparqlQueryHandler:
         )
         await h.on_inputs_complete(inv)
 
-        non_final = [
-            c for c in sender.call_args_list if not c[0][0].is_final
-        ]
-        final = [
-            c for c in sender.call_args_list if c[0][0].is_final
+        data_calls = [
+            c for c in sender.call_args_list
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
         ]
 
-        assert len(non_final) == 1
-        assert len(final) == 1
+        assert len(data_calls) == 2
+        assert inv._output_closed.get("result", False) is True
 
-        first = json.loads(non_final[0][0][0].artifacts)
+        first = json.loads(data_calls[0][0][0].artifacts)
         assert first["result"]["artifact"]["rows"][0]["x"] == (
             "http://example.org/a"
         )
 
-        last = json.loads(final[0][0][0].artifacts)
+        last = json.loads(data_calls[1][0][0].artifacts)
         assert last["result"]["artifact"]["rows"][0]["y"] == "world"
 
     @pytest.mark.asyncio
@@ -318,7 +322,7 @@ class TestSparqlQueryHandler:
         await h.on_input(inv, "query", {"text": "ASK {}"}, True)
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("result", False) is True
 
 
 class TestSparqlVariableFormatting:

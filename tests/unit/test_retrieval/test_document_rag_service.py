@@ -69,6 +69,7 @@ class TestDocumentRagService:
             fetch_limit=0,            # Unset -> core derives the candidate pool
             explain_callback=ANY,     # Explainability callback is always passed
             save_answer_callback=ANY, # Librarian save callback is always passed
+            parent_uri="",            # Provenance linkage URI
         )
         
         # Verify response was sent

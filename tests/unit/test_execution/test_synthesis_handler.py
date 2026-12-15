@@ -62,7 +62,7 @@ def make_invocation(handler, sender=None, chunks=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -89,20 +89,20 @@ class TestLlmSynthesisHandler:
         calls = sender.call_args_list
         assert len(calls) >= 3
 
-        chunk_calls = [c for c in calls if not c[0][0].is_final]
-        final_calls = [c for c in calls if c[0][0].is_final]
+        data_sends = [
+            c for c in calls
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
+        ]
 
-        assert len(chunk_calls) == 2
-        assert len(final_calls) == 1
+        assert len(data_sends) == 2
+        assert inv._output_closed.get("report", False) is True
 
-        first_artifacts = json.loads(chunk_calls[0][0][0].artifacts)
+        first_artifacts = json.loads(data_sends[0][0][0].artifacts)
         assert first_artifacts["report"]["artifact"]["narrative"] == "Hello "
 
-        second_artifacts = json.loads(chunk_calls[1][0][0].artifacts)
+        second_artifacts = json.loads(data_sends[1][0][0].artifacts)
         assert second_artifacts["report"]["artifact"]["narrative"] == "world"
-
-        final_resp = final_calls[0][0][0]
-        assert final_resp.is_final is True
 
     @pytest.mark.asyncio
     async def test_uses_streaming_api(self):
@@ -217,12 +217,14 @@ class TestLlmSynthesisHandler:
         await h.on_input(inv, "goal", {"text": "go"}, True)
         await h.on_inputs_complete(inv)
 
-        non_final = [
+        data_non_final = [
             c for c in sender.call_args_list
             if not c[0][0].is_final
+            and c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
         ]
-        assert len(non_final) == 1
-        artifacts = json.loads(non_final[0][0][0].artifacts)
+        assert len(data_non_final) == 1
+        artifacts = json.loads(data_non_final[0][0][0].artifacts)
         assert artifacts["report"]["artifact"]["narrative"] == "text"
 
     @pytest.mark.asyncio
@@ -246,4 +248,4 @@ class TestLlmSynthesisHandler:
         await h.on_input(inv, "goal", {"text": "go"}, True)
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("report", False) is True

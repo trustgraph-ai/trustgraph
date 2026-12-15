@@ -20,6 +20,7 @@ class ActionRequest:
     port: str = ""
     inputs_complete: bool = False
     operation: str = ""
+    parent_uri: str = ""
 
 @dataclass
 class ActionResponse:

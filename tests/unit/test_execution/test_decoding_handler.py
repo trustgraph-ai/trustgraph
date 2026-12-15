@@ -43,7 +43,7 @@ def make_invocation(handler, sender=None, sections=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -74,10 +74,15 @@ class TestDocumentDecodeHandler:
         calls = sender.call_args_list
         assert len(calls) >= 1
 
-        final = [c for c in calls if c[0][0].is_final]
-        assert len(final) == 1
+        data_sends = [
+            c for c in calls
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
+        ]
+        assert len(data_sends) == 1
+        assert inv._output_closed.get("sections", False) is True
 
-        arts = json.loads(final[0][0][0].artifacts)
+        arts = json.loads(data_sends[0][0][0].artifacts)
         artifact = arts["sections"]["artifact"]
         assert artifact["document_id"] == "doc-1"
         assert len(artifact["sections"]) == 2
@@ -144,7 +149,7 @@ class TestDocumentDecodeHandler:
             step_id="step-1",
             user_context=None,
             input_ports=h.inputs,
-            output_ports=h.outputs,
+            output_ports={**h.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
             sender=AsyncMock(),
             flow=flow_fn,
         )
@@ -180,4 +185,4 @@ class TestDocumentDecodeHandler:
         )
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("sections", False) is True

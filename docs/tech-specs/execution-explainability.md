@@ -354,73 +354,190 @@ always emitted.
 
 ### What actions emit
 
-Each action handler may emit explainability triples on its `explain`
-output port.  These describe what the underlying service did to produce
-its result — using the service's own abstract vocabulary, not
-implementation details.
+Every action handler emits a structured JSON-LD explain detail node
+on its `explain` output port when it finishes processing.  The node
+describes what the handler did — timing, key parameters, result
+metrics — as a self-contained provenance entity.
 
-The root entity of an action's trace links back to its StepExecution
-via `prov:wasDerivedFrom`.  From there, the service's own provenance
-chain takes over.
+The node structure follows a consistent pattern:
 
-Examples of what different actions might emit:
+```json
+{
+  "@id": "<base_uri>/<handler-suffix>",
+  "@type": [
+    "http://www.w3.org/ns/prov#Entity",
+    "https://trustgraph.ai/ns/<HandlerType>"
+  ],
+  "http://www.w3.org/2000/01/rdf-schema#label": [
+    {"@value": "Human-readable label"}
+  ],
+  "http://www.w3.org/ns/prov#wasDerivedFrom": [
+    {"@id": "<parent_uri>"}
+  ],
+  "https://trustgraph.ai/ns/durationMs": [
+    {"@value": "1234"}
+  ]
+}
+```
 
-- **GraphRAG query** — the existing trace: Question → Grounding →
-  Exploration → Focus → Synthesis.  Concepts extracted, edges
-  retrieved, edges selected and scored, final answer synthesised.
-- **Document RAG query** — Question → Grounding → Exploration →
-  Synthesis.  Similar to GraphRAG but without the focus/scoring step.
-- **Knowledge extraction** — which ontology subset was selected, what
-  entities and relationships were extracted from the text, what the
-  LLM was given.
-- **LLM synthesis** — what prompt was constructed, what context was
-  provided, what the model produced.
-- **Chunking** — how many chunks were produced, what strategy was used
-  (size, overlap).
+**Base URI construction.** When the orchestrator dispatches a step, it
+passes the step execution URI as `parent_uri`.  The handler appends a
+suffix (e.g. `/llm-synthesis`, `/sparql-query`) to form the detail
+node's `@id`.  When invoked directly (no orchestrator), the handler
+falls back to `urn:tg:action:{run_id}:{step_id}`.
 
-Each service owns its own explainability vocabulary.  The execution
-layer does not define what actions say about themselves — it just
-provides the port and the linkage.
+**Conditional provenance linkage.** The `prov:wasDerivedFrom` triple
+is only emitted when `parent_uri` is present.  Direct invocations
+(e.g. via `tg-invoke-action`) produce explain detail without the
+linkage — the detail is still useful standalone.
 
-### Service changes
+**Text capping.** Long text fields (prompts, queries, context) are
+capped at `explain_text_limit` characters (default 1000, configurable
+as a flow parameter).  Capped text includes a suffix showing the
+original length: `"... [4523 chars]"`.
 
-Today, services like GraphRAG write explainability triples directly to
-the graph store as a side effect of processing a request.  For the
-execution path, the service needs to **return** those triples to the
-caller instead, so the action handler can route them through its
-`explain` port.
+### Detail node properties
 
-A flag on the service request controls the behaviour:
+All handlers emit `durationMs`.  Additional properties vary by handler
+type, using the `https://trustgraph.ai/ns/` namespace.  All values are
+JSON-LD literals (`{"@value": "..."}`) — counts and durations are
+stringified numbers.
 
-- **Flag not set (default)** — the service writes explainability
-  triples to the graph directly, as it does today.  Existing
-  direct-call paths are unaffected.
-- **Flag set** — the service includes explainability triples in its
-  response.  It does not write them to the graph.  The action handler
-  extracts them and sends them on the `explain` port.  The plan's
-  wiring decides where they end up.
+### Handler reference
 
-This gives a clean transition path.  Existing callers that invoke
-services directly continue to work unchanged.  The execution layer
-sets the flag and takes responsibility for routing.
+| Handler | URI suffix | `@type` | Key properties |
+|---|---|---|---|
+| LLM synthesis | `/llm-synthesis` | `Synthesis` | systemPrompt, context, goal, prompt, promptLength, inToken, outToken, llmModel, inputPorts |
+| Text completion | `/text-completion` | `TextCompletion` | prompt, system, promptLength, inToken, outToken, llmModel |
+| Image to text | `/image-to-text` | `ImageToText` | mimeType, imageLength, prompt, system, inToken, outToken, llmModel |
+| Extraction | `/extraction` | `Extraction` | extractor, inputLength, tripleCount, entityContextCount, provenanceTripleCount, documentId |
+| SPARQL query | `/sparql-query` | `SparqlQuery` | query, collection, queryLimit, resultCount |
+| Entity triples query | `/entity-triples-query` | `EntityTriplesQuery` | entityCount, direction, collection, queryLimit, resultCount |
+| Triples query | `/triples-query` | `TriplesQuery` | querySubject, queryPredicate, queryObject, collection, queryLimit, resultCount |
+| Concept extraction | `/concept-extraction` | `ConceptExtraction` | query, conceptCount |
+| Knowledge retrieval | `/knowledge-retrieval` | `KnowledgeRetrieval` | conceptCount, seedEntityCount, collection, edgeCount |
+| Graph embeddings query | `/graph-embeddings-query` | `GraphEmbeddingsQuery` | query, collection, queryLimit, resultCount |
+| Query formulation | `/query-formulation` | `QueryFormulation` | querySpec, table, columnCount, filterCount, orderBy, limit |
+| Query spec join | `/query-spec-join` | `QuerySpecJoin` | leftSpec, rightSpec, joinedSpec, leftTable, leftColumn, rightTable, rightColumn |
+| Query spec summarise | `/query-spec-summarise` | `QuerySpecSummarise` | inputSpec, outputSpec, goal, aggregationCount, groupBy |
+| Chunking | `/chunking` | `Chunking` | chunkCount, chunkSize, chunkOverlap |
+| Document decode | `/document-decode` | `DocumentDecode` | documentId, mode, sectionCount |
+| MCP tool | `/mcp-tool` | `McpTool` | toolName |
+| Prompt template | `/prompt` | `Prompt` | promptId, variableKeys |
+| Rerank | `/rerank` | `Rerank` | inputCount, resultCount, topK |
+| Tabular redact | `/tabular-redact` | `TabularRedact` | redactMethod, redactColumnCount, rowCount |
+| Cloze | `/cloze` | `Cloze` | clozeModel, label, confidence |
+| Decision scoring | `/decision-scoring` | `DecisionScoring` | questionCount, llmModel |
+| Field extraction | `/field-extraction` | `FieldExtraction` | fieldCount, llmModel |
+| Remote action (proxy) | `/remote-action` | `RemoteAction` | capability, isRemote |
 
-### Scope of service changes
+GraphRAG and Document RAG queries delegate to their respective
+retrieval services, which emit their own multi-node explain traces
+(Question → Grounding → Exploration → Focus → Synthesis).  These
+traces are returned to the action handler and forwarded on the
+`explain` port with `parent_uri` linkage.
 
-Not every service needs to support the flag immediately.  The
-execution layer works without action-level explainability — tier 1
-(plan) and tier 2 (progress) are useful on their own.  Services can
-add the return-triples flag incrementally:
+### Example: LLM synthesis detail
 
-1. **First** — services that already emit rich explainability
-   (GraphRAG, document RAG) since they have the most to surface.
-2. **Then** — extraction and ontology services, which have
-   meaningful internal decisions to explain.
-3. **Later** — simpler services (chunking, LLM calls) where the
-   explainability value is lower.
+```json
+{
+  "@id": "urn:tg:exec:a1b2c3d4-.../llm-synthesis",
+  "@type": [
+    "http://www.w3.org/ns/prov#Entity",
+    "https://trustgraph.ai/ns/Synthesis"
+  ],
+  "http://www.w3.org/2000/01/rdf-schema#label": [
+    {"@value": "LLM Synthesis"}
+  ],
+  "http://www.w3.org/ns/prov#wasDerivedFrom": [
+    {"@id": "urn:tg:exec:a1b2c3d4-..."}
+  ],
+  "https://trustgraph.ai/ns/durationMs": [{"@value": "2340"}],
+  "https://trustgraph.ai/ns/prompt": [
+    {"@value": "Summarise the following context about..."}
+  ],
+  "https://trustgraph.ai/ns/promptLength": [{"@value": "4523"}],
+  "https://trustgraph.ai/ns/inToken": [{"@value": "1200"}],
+  "https://trustgraph.ai/ns/outToken": [{"@value": "350"}],
+  "https://trustgraph.ai/ns/llmModel": [
+    {"@value": "claude-sonnet-4-20250514"}
+  ],
+  "https://trustgraph.ai/ns/inputPorts": [
+    {"@value": "context, goal, system"}
+  ]
+}
+```
 
-Actions whose services do not yet support the flag simply have no
-tier 3 detail.  The explain port exists but emits nothing beyond
-the progress signals.
+### Configuration
+
+The `explain_text_limit` flow parameter controls the maximum length
+of text fields in explain detail nodes.  Set it on the action worker
+service:
+
+```json
+{
+  "explain_text_limit": 1000
+}
+```
+
+The default is 1000 characters.  Set to a higher value for debugging,
+or lower for production environments where explain detail is persisted
+to the graph store.
+
+### Writing a new handler with explain detail
+
+Handlers follow a consistent pattern.  After processing, build a
+JSON-LD node and send it on the `explain` port:
+
+```python
+import time
+
+async def on_inputs_complete(self, invocation):
+    t0 = time.monotonic()
+
+    # ... handler logic ...
+
+    duration_ms = int((time.monotonic() - t0) * 1000)
+    cap = invocation.explain_text_limit
+
+    base_uri = (
+        invocation.parent_uri
+        or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+    )
+
+    node = {
+        "@id": base_uri + "/my-handler",
+        "@type": [
+            "http://www.w3.org/ns/prov#Entity",
+            "https://trustgraph.ai/ns/MyHandler",
+        ],
+        "http://www.w3.org/2000/01/rdf-schema#label": [
+            {"@value": "My Handler"},
+        ],
+        "https://trustgraph.ai/ns/durationMs": [
+            {"@value": str(duration_ms)},
+        ],
+        # ... handler-specific properties ...
+    }
+
+    if invocation.parent_uri:
+        node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+            {"@id": invocation.parent_uri},
+        ]
+
+    await invocation.send("explain", {"graph": [node]})
+```
+
+Key points:
+
+- **Always emit** — do not guard on `parent_uri`.  Detail is useful
+  even without orchestrator linkage (e.g. direct `tg-invoke-action`).
+- **Cap text** — use `invocation.explain_text_limit` for any field
+  that could be large (prompts, queries, specs).
+- **URI suffix** — append a unique suffix to `base_uri`.  Use
+  kebab-case matching the handler's action name.
+- **Conditional linkage** — only add `wasDerivedFrom` when
+  `parent_uri` is present.
 
 
 ## Implementation Details
@@ -441,10 +558,12 @@ The `OrchestratorResponse` message carries three explain-related fields:
   for this message.  Contains the triples built by the orchestrator
   (plan structure, step progress) or forwarded from action handlers.
 
-- **`explain_detail`** — reserved for tier 3 action-level detail.
-  Currently unused.  Will carry richer per-handler explain graphs
-  (e.g. GraphRAG traces, extraction decisions) once services return
-  triples instead of writing them directly to the graph store.
+- **`explain_detail`** — an array of JSON-LD nodes carrying tier 3
+  action-level detail.  When a handler emits explain detail on its
+  `explain` port, the orchestrator extracts the `graph` array and
+  forwards it to the caller in this field, tagged with the `step_id`
+  that produced it.  This separates action-level detail from
+  orchestrator-level plan/progress triples.
 
 On the Pulsar wire, field names use underscores (`explain_events`,
 `explain_detail`).  The gateway translator converts to hyphenated form
@@ -499,6 +618,10 @@ Explain entities use `urn:tg:` URIs with structured paths:
 - `urn:tg:step:{plan_id}:{step_id}` — a planned step within a plan
 - `urn:tg:exec:{uuid}` — a step execution instance (minted fresh each
   time a step starts, so reruns produce distinct URIs)
+- `urn:tg:exec:{uuid}/{handler-suffix}` — action detail node, derived
+  from the step execution URI by appending the handler's suffix
+- `urn:tg:action:{run_id}:{step_id}` — fallback base URI for action
+  detail when invoked without an orchestrator (no `parent_uri`)
 
 ### Framework-level explain port injection
 
@@ -511,21 +634,113 @@ contain an `explain` key.  If a handler declares its own `explain` port
 precedence.
 
 After each input delivery in `_deliver_inputs`, the service calls
-`_emit_explain()`, which sends `{"graph": []}` on the explain port.
-This empty-graph signal serves as a lightweight "processed one input"
-heartbeat.  The orchestrator receives it, increments the step's
+`_emit_explain()`, which sends an explicit `input-consumed` signal on
+the explain port:
+
+```json
+{"signal": "input-consumed", "count": 1}
+```
+
+The orchestrator recognises this signal, increments the step's
 processed counter, and emits an assembled `StepExecution(running)`
 triple with the current progress fraction.
 
 This design means:
 
-- **Handlers emit zero explain code** — progress tracking is automatic
-  for all current and future handlers.
+- **Progress tracking is automatic** — all current and future handlers
+  get progress signals without writing any explain code.
 - **Progress signals fire per input** — including during buffering
   phases, when the caller is most in the dark about what is happening.
-- **Handlers that want richer explain** can still declare their own
-  explain port and emit meaningful triples instead of empty graphs.
-  The framework detects the existing port and does not override it.
+- **Handlers emit detail separately** — after processing, handlers
+  send structured JSON-LD detail nodes on the same `explain` port.
+  The orchestrator distinguishes `input-consumed` signals from detail
+  nodes by checking for the `signal` key vs. a `graph` key.
+- **The signal is distinct from detail** — the `input-consumed`
+  signal carries no graph data.  It is not a JSON-LD node.  The
+  orchestrator never forwards it as `explain_detail`.
+
+### Remote action explainability
+
+Remote actions are external services that communicate over Pulsar via
+the `RemoteActionRequest`/`RemoteActionResponse` protocol.  Explain
+detail for remote actions works in two layers.
+
+**Layer 1 — Proxy wrapper.**  The `RemoteActionHandler` in the action
+worker emits a wrapper explain node after the remote action completes.
+This node records the capability name, total duration, and an
+`isRemote` flag.  It uses the URI suffix `/remote-action` and the type
+`RemoteAction`.  This layer is automatic — every remote action gets a
+wrapper node without any changes to the remote service.
+
+**Layer 2 — Remote detail.**  The remote service itself can emit
+explain detail using `invocation.send_explain(detail)` on its
+`RemoteActionInvocation`.  This sends explain events over the
+`RemoteActionResponse` stream using the `explain` key in the
+artifacts JSON, with artifact type `SubgraphArtifact`.  These events
+pass through the proxy transparently — the `RemoteActionHandler`
+forwards all response messages to the orchestrator, so remote explain
+detail arrives alongside the proxy's own wrapper node.
+
+**Provenance linkage.**  The orchestrator passes the step execution
+URI as `parent_uri` on `ActionRequest`.  The `RemoteActionHandler`
+forwards it to the remote service via `RemoteActionRequest.parent_uri`.
+The `RemoteActionService` base class threads it to the
+`RemoteActionInvocation`, making `invocation.parent_uri` and
+`invocation.explain_text_limit` available to remote service
+implementations.
+
+**Writing a remote action with explain detail:**
+
+```python
+from trustgraph.base import RemoteActionService
+import time, json
+
+class MyRemoteAction(RemoteActionService):
+    inputs = {"query": {"artifact-type": "TextBlobArtifact"}}
+    outputs = {"results": {"artifact-type": "TabularArtifact"}}
+
+    async def process(self, invocation, inputs):
+        t0 = time.monotonic()
+        query = inputs["query"][0].get("text", "")
+
+        # ... process query ...
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        cap = invocation.explain_text_limit
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}"
+               f":{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/my-query",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/MyQuery",
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/query": [
+                {"@value": query[:cap]},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send_explain({"graph": [node]})
+
+        return {"results": {"columns": [...], "rows": [...]}}
+```
+
+The `send_explain` method bypasses the output port check — it sends
+directly on the response stream without requiring `explain` to be
+declared in the service's `outputs` dict.
 
 ### CLI rendering
 

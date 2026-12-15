@@ -1,5 +1,6 @@
 
 import logging
+import time
 
 from . common import (
     ActionHandler, BufferingActionHandler, HandlerError,
@@ -127,12 +128,17 @@ class RerankHandler(BufferingActionHandler):
         )
 
         reranker = invocation.flow("reranker-request")
+
+        t0 = time.monotonic()
+
         results = await reranker.rerank(
             queries=[{"id": "q", "text": query}],
             documents=documents,
             limit=top_k,
             timeout=300,
         )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
 
         ranked_indices = [int(r.document_id) for r in results]
         reranked_items = [
@@ -143,6 +149,41 @@ class RerankHandler(BufferingActionHandler):
         logger.info(
             f"Rerank: {len(items)} → {len(reranked_items)} {items_key}"
         )
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/rerank",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/Rerank",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Rerank"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/inputCount": [
+                {"@value": str(len(items))},
+            ],
+            "https://trustgraph.ai/ns/resultCount": [
+                {"@value": str(len(reranked_items))},
+            ],
+            "https://trustgraph.ai/ns/topK": [
+                {"@value": str(top_k)},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         result = dict(merged)
         result[items_key] = reranked_items
@@ -234,6 +275,8 @@ class TabularRedactHandler(ActionHandler):
             f"method={method}"
         )
 
+        t0 = time.monotonic()
+
         # Stream redacted rows in batches
         batch = []
         for i, row in enumerate(rows):
@@ -258,6 +301,43 @@ class TabularRedactHandler(ActionHandler):
                     is_final=is_final,
                 )
                 batch = []
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/tabular-redact",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/TabularRedact",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Tabular Redact"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/redactMethod": [
+                {"@value": method},
+            ],
+            "https://trustgraph.ai/ns/redactColumnCount": [
+                {"@value": str(len(redact_columns))},
+            ],
+            "https://trustgraph.ai/ns/rowCount": [
+                {"@value": str(len(rows))},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         if not invocation.all_outputs_closed:
             await invocation.close("data")

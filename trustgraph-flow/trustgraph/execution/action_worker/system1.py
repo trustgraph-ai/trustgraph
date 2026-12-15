@@ -1,6 +1,7 @@
 
 import json
 import logging
+import time
 
 from . common import ActionHandler, BufferingActionHandler, HandlerError
 
@@ -46,11 +47,51 @@ class ClozeHandler(BufferingActionHandler):
         )
 
         cloze = invocation.flow("cloze-request")
+
+        t0 = time.monotonic()
+
         response = await cloze.predict(
             model=model,
             query=query,
             timeout=300,
         )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/cloze",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/Cloze",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Cloze Classification"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/clozeModel": [
+                {"@value": model},
+            ],
+            "https://trustgraph.ai/ns/label": [
+                {"@value": response.label},
+            ],
+            "https://trustgraph.ai/ns/confidence": [
+                {"@value": str(response.confidence)},
+            ],
+        }
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         return {
             "classification": {
@@ -94,11 +135,50 @@ class DecisionScoringHandler(BufferingActionHandler):
         )
 
         scoring = invocation.flow("decision-scoring-request")
+
+        t0 = time.monotonic()
+
         response = await scoring.score(
             state=state,
             questions=questions,
             timeout=300,
         )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/decision-scoring",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/DecisionScoring",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Decision Scoring"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/questionCount": [
+                {"@value": str(len(questions))},
+            ],
+        }
+
+        if response.model:
+            node["https://trustgraph.ai/ns/llmModel"] = [
+                {"@value": response.model},
+            ]
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         return {
             "decision": {
@@ -142,11 +222,50 @@ class FieldExtractionHandler(BufferingActionHandler):
         )
 
         extraction = invocation.flow("field-extraction-request")
+
+        t0 = time.monotonic()
+
         response = await extraction.extract(
             state=state,
             fields=fields,
             timeout=300,
         )
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+
+        base_uri = (
+            invocation.parent_uri
+            or f"urn:tg:action:{invocation.run_id}:{invocation.step_id}"
+        )
+
+        node = {
+            "@id": base_uri + "/field-extraction",
+            "@type": [
+                "http://www.w3.org/ns/prov#Entity",
+                "https://trustgraph.ai/ns/FieldExtraction",
+            ],
+            "http://www.w3.org/2000/01/rdf-schema#label": [
+                {"@value": "Field Extraction"},
+            ],
+            "https://trustgraph.ai/ns/durationMs": [
+                {"@value": str(duration_ms)},
+            ],
+            "https://trustgraph.ai/ns/fieldCount": [
+                {"@value": str(len(fields))},
+            ],
+        }
+
+        if response.model:
+            node["https://trustgraph.ai/ns/llmModel"] = [
+                {"@value": response.model},
+            ]
+
+        if invocation.parent_uri:
+            node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                {"@id": invocation.parent_uri},
+            ]
+
+        await invocation.send("explain", {"graph": [node]})
 
         return {
             "extracted": {

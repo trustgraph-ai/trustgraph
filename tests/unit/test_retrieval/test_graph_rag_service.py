@@ -28,7 +28,8 @@ class TestGraphRagService:
             entity_limit=50,
             triple_limit=30,
             max_subgraph_size=150,
-            max_path_length=2
+            max_path_length=2,
+            store_explainability=True,
         )
 
         # Setup mock GraphRag instance that calls explain_callback

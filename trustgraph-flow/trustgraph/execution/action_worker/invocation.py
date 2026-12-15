@@ -12,10 +12,13 @@ class Invocation:
     def __init__(
         self, run_id, step_id, user_context,
         input_ports, output_ports, sender, flow,
+        parent_uri="", explain_text_limit=1000,
     ):
         self.run_id = run_id
         self.step_id = step_id
         self.user_context = user_context
+        self.parent_uri = parent_uri
+        self.explain_text_limit = explain_text_limit
         self.flow = flow
 
         self._input_ports = input_ports
@@ -46,6 +49,9 @@ class Invocation:
         if port_decl is None:
             raise ValueError(f"Unknown output port: {port}")
 
+        if is_final:
+            self._output_closed[port] = True
+
         wrapped = {}
         if artifact is not None:
             artifact_type = port_decl["artifact-type"]
@@ -58,12 +64,9 @@ class Invocation:
             run_id=self.run_id,
             step_id=self.step_id,
             artifacts=json.dumps(wrapped) if wrapped else "",
-            is_final=is_final,
+            is_final=self.all_outputs_closed,
         )
         await self._sender(response)
-
-        if is_final:
-            self._output_closed[port] = True
 
     async def close(self, port=None):
         if port is None:

@@ -1,6 +1,7 @@
 
 import json
 import logging
+import time
 
 from ... schema import ActionResponse, Error
 from . common import ActionHandler, HandlerError
@@ -34,6 +35,7 @@ class RemoteActionHandler(ActionHandler):
             artifact=artifact,
             is_final=is_final,
             user_context=invocation.user_context or "",
+            parent_uri=invocation.parent_uri,
         )
 
     async def on_inputs_complete(self, invocation):
@@ -51,6 +53,8 @@ class RemoteActionHandler(ActionHandler):
             capability=self._capability,
         )
 
+        t0 = time.monotonic()
+
         try:
             async for resp in session.receive():
                 if resp.error:
@@ -66,6 +70,44 @@ class RemoteActionHandler(ActionHandler):
 
             for port_name in self.outputs:
                 invocation._output_closed[port_name] = True
+
+            duration_ms = int((time.monotonic() - t0) * 1000)
+
+            base_uri = (
+                invocation.parent_uri
+                or f"urn:tg:action:{invocation.run_id}"
+                   f":{invocation.step_id}"
+            )
+
+            node = {
+                "@id": base_uri + "/remote-action",
+                "@type": [
+                    "http://www.w3.org/ns/prov#Entity",
+                    "https://trustgraph.ai/ns/RemoteAction",
+                ],
+                "http://www.w3.org/2000/01/rdf-schema#label": [
+                    {"@value": f"Remote Action: {self._capability}"},
+                ],
+                "https://trustgraph.ai/ns/durationMs": [
+                    {"@value": str(duration_ms)},
+                ],
+                "https://trustgraph.ai/ns/capability": [
+                    {"@value": self._capability},
+                ],
+                "https://trustgraph.ai/ns/isRemote": [
+                    {"@value": "true"},
+                ],
+            }
+
+            if invocation.parent_uri:
+                node["http://www.w3.org/ns/prov#wasDerivedFrom"] = [
+                    {"@id": invocation.parent_uri},
+                ]
+
+            await invocation.send(
+                "explain", {"graph": [node]}, is_final=True,
+            )
+
         finally:
             session.close()
             self._sessions.pop(key, None)
