@@ -5,6 +5,7 @@ Input is prompt, output is response.
 """
 
 import cohere
+from cohere import JsonObjectResponseFormat
 from cohere.errors import TooManyRequestsError, ServiceUnavailableError
 import os
 import logging
@@ -20,6 +21,12 @@ default_ident = "text-completion"
 default_model = 'c4ai-aya-23-8b'
 default_temperature = 0.0
 default_api_key = os.getenv("COHERE_KEY")
+
+def _response_format(response_format, schema):
+    if response_format == "json" and schema is not None:
+        return JsonObjectResponseFormat(schema_=schema)
+    return None
+
 
 class Processor(LlmService):
 
@@ -60,15 +67,21 @@ class Processor(LlmService):
 
         try:
 
-            output = self.cohere.chat(
-                model=model_name,
-                message=prompt,
-                preamble = system,
-                temperature=effective_temperature,
-                chat_history=[],
-                prompt_truncation='auto',
-                connectors=[]
-            )
+            kwargs = {
+                "model": model_name,
+                "message": prompt,
+                "preamble": system,
+                "temperature": effective_temperature,
+                "chat_history": [],
+                "prompt_truncation": 'auto',
+                "connectors": [],
+            }
+
+            fmt = _response_format(response_format, schema)
+            if fmt is not None:
+                kwargs["response_format"] = fmt
+
+            output = self.cohere.chat(**kwargs)
 
             resp = output.text
             inputtokens = int(output.meta.billed_units.input_tokens)
@@ -118,15 +131,21 @@ class Processor(LlmService):
         logger.debug(f"Using temperature: {effective_temperature}")
 
         try:
-            stream = self.cohere.chat_stream(
-                model=model_name,
-                message=prompt,
-                preamble=system,
-                temperature=effective_temperature,
-                chat_history=[],
-                prompt_truncation='auto',
-                connectors=[]
-            )
+            kwargs = {
+                "model": model_name,
+                "message": prompt,
+                "preamble": system,
+                "temperature": effective_temperature,
+                "chat_history": [],
+                "prompt_truncation": 'auto',
+                "connectors": [],
+            }
+
+            fmt = _response_format(response_format, schema)
+            if fmt is not None:
+                kwargs["response_format"] = fmt
+
+            stream = self.cohere.chat_stream(**kwargs)
 
             total_input_tokens = 0
             total_output_tokens = 0
