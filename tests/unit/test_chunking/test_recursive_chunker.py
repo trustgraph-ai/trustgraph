@@ -9,7 +9,7 @@ from unittest import IsolatedAsyncioTestCase
 
 # Import the service under test
 from trustgraph.chunking.recursive.chunker import Processor
-from trustgraph.schema import TextDocument, Chunk, Metadata
+from trustgraph.schema import TextDocument, Chunk, Metadata, ChunkerRequest
 
 
 class MockAsyncProcessor:
@@ -219,6 +219,52 @@ class TestRecursiveChunkerSimple(IsolatedAsyncioTestCase):
         # Assert
         assert chunk_size == 1000   # Should use default value
         assert chunk_overlap == 100 # Should use default value
+
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    async def test_chunk_request_reports_offsets_into_source_text(self):
+        """Test on_chunk_request char_offset points at each chunk in the document"""
+        # Arrange
+        config = {
+            'id': 'test-chunker',
+            'chunk_size': 60,
+            'chunk_overlap': 20,
+            'concurrency': 1,
+            'taskgroup': AsyncMock()
+        }
+
+        processor = Processor(**config)
+
+        text = " ".join(f"word{i:02d}" for i in range(40))
+
+        mock_message = MagicMock()
+        mock_message.properties.return_value = {"id": "req-1"}
+        mock_message.value.return_value = ChunkerRequest(
+            document_id="doc-1", chunk_size=60, chunk_overlap=20,
+        )
+
+        saved = {}
+
+        async def save_child_document(doc_id, content, **kwargs):
+            saved[doc_id] = content.decode("utf-8")
+
+        mock_response = AsyncMock()
+        mock_flow = MagicMock()
+        mock_flow.side_effect = lambda key: mock_response
+        mock_flow.librarian.fetch_document_text = AsyncMock(return_value=text)
+        mock_flow.librarian.save_child_document = save_child_document
+
+        # Act
+        await processor.on_chunk_request(mock_message, MagicMock(), mock_flow)
+
+        # Assert
+        responses = [
+            c[0][0] for c in mock_response.send.call_args_list
+            if not c[0][0].end_of_stream
+        ]
+        assert len(responses) > 2
+        for r in responses:
+            chunk = saved[r.document_id]
+            assert text[r.char_offset:r.char_offset + r.char_length] == chunk
 
 
 if __name__ == '__main__':

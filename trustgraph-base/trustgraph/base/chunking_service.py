@@ -123,7 +123,7 @@ class ChunkingService(FlowProcessor):
                 lambda: self.split_text(text, chunk_size, chunk_overlap),
             )
 
-            char_offset = 0
+            search_from = 0
 
             for ix, chunk_text in enumerate(chunks):
                 chunk_index = ix + 1
@@ -134,6 +134,11 @@ class ChunkingService(FlowProcessor):
                 c_uri = make_chunk_uri()
                 chunk_content = chunk_text.encode("utf-8")
                 chunk_length = len(chunk_text)
+
+                char_offset = text.find(chunk_text, search_from)
+                if char_offset < 0:
+                    char_offset = search_from
+                search_from = char_offset + 1
 
                 await flow.librarian.save_child_document(
                     doc_id=c_uri,
@@ -152,8 +157,6 @@ class ChunkingService(FlowProcessor):
                     ),
                     properties={"id": id},
                 )
-
-                char_offset += chunk_length
 
             await flow("response").send(
                 ChunkerResponse(end_of_stream=True),
