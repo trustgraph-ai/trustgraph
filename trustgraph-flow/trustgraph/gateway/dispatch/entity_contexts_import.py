@@ -37,12 +37,14 @@ class EntityContextsImport:
         elt = EntityContexts(
             metadata=Metadata(
                 id=data["metadata"]["id"],
+                root=data["metadata"].get("root", ""),
                 collection=data["metadata"]["collection"],
             ),
             entities=[
                 EntityContext(
                     entity=to_value(ent["entity"]),
                     context=ent["context"],
+                    chunk_id=ent.get("chunk_id", ""),
                     rdf_type=ent.get("rdf_type", []),
                 )
                 for ent in data["entities"]
