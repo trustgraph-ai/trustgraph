@@ -270,6 +270,62 @@ class TestTabularRedactHandler:
             await h.on_inputs_complete(inv)
 
     @pytest.mark.asyncio
+    async def test_unknown_method_raises(self):
+        h = TabularRedactHandler()
+        inv = make_invocation(h)
+
+        tabular = make_tabular(
+            ["name", "ssn"],
+            [{"name": "Alice", "ssn": "123-45-6789"}],
+        )
+        await h.on_input(inv, "data", tabular, True)
+        await h.on_input(inv, "columns", {"text": "ssn"}, True)
+        await h.on_input(inv, "method", {"text": "redact"}, True)
+
+        with pytest.raises(HandlerError, match="method"):
+            await h.on_inputs_complete(inv)
+
+    @pytest.mark.asyncio
+    async def test_unknown_method_does_not_emit_rows(self):
+        h = TabularRedactHandler()
+        sender = AsyncMock()
+        inv = make_invocation(h, sender=sender)
+
+        tabular = make_tabular(
+            ["name", "ssn"],
+            [{"name": "Alice", "ssn": "123-45-6789"}],
+        )
+        await h.on_input(inv, "data", tabular, True)
+        await h.on_input(inv, "columns", {"text": "ssn"}, True)
+        await h.on_input(inv, "method", {"text": "redact"}, True)
+
+        with pytest.raises(HandlerError):
+            await h.on_inputs_complete(inv)
+
+        for c in sender.call_args_list:
+            resp = c[0][0]
+            if resp.artifacts:
+                arts = json.loads(resp.artifacts)
+                artifact = arts["data"]["artifact"]
+                if artifact and artifact.get("rows"):
+                    pytest.fail(
+                        f"unredacted rows were emitted: {artifact['rows']}"
+                    )
+
+    @pytest.mark.asyncio
+    async def test_method_is_case_sensitive(self):
+        h = TabularRedactHandler()
+        inv = make_invocation(h)
+
+        tabular = make_tabular(["name", "ssn"], [{"name": "A", "ssn": "1"}])
+        await h.on_input(inv, "data", tabular, True)
+        await h.on_input(inv, "columns", {"text": "ssn"}, True)
+        await h.on_input(inv, "method", {"text": "MASK"}, True)
+
+        with pytest.raises(HandlerError, match="method"):
+            await h.on_inputs_complete(inv)
+
+    @pytest.mark.asyncio
     async def test_timeout_cleans_buffer(self):
         h = TabularRedactHandler()
         inv = make_invocation(h)
