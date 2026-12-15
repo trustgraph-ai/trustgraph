@@ -149,6 +149,9 @@ class RerankHandler(BufferingActionHandler):
         return {"data": result}
 
 
+REDACT_METHODS = ("strip", "mask")
+
+
 class TabularRedactHandler(ActionHandler):
 
     BATCH_SIZE = 20
@@ -206,6 +209,12 @@ class TabularRedactHandler(ActionHandler):
             if "method" in inputs else "strip"
         )
 
+        if method not in REDACT_METHODS:
+            raise HandlerError(
+                f"tabular-redact method must be one of "
+                f"{', '.join(REDACT_METHODS)}, not {method!r}"
+            )
+
         # Merge streamed tabular chunks
         columns = []
         rows = []
@@ -233,13 +242,11 @@ class TabularRedactHandler(ActionHandler):
                     k: v for k, v in row.items()
                     if k not in redact_columns
                 }
-            elif method == "mask":
+            else:
                 new_row = {
                     k: ("***" if k in redact_columns else v)
                     for k, v in row.items()
                 }
-            else:
-                new_row = row
 
             batch.append(new_row)
 
