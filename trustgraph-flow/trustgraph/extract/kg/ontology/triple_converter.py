@@ -220,6 +220,22 @@ class TripleConverter:
             o=Term(type=LITERAL, value=attribute.value)
         )
 
+    def _resolve_element_uri(self, mapping: dict, element_id: str) -> Optional[str]:
+        """Resolve full URI for an ontology element, falling back when uri is empty."""
+        if element_id not in mapping:
+            return None
+
+        element_def = mapping[element_id]
+        uri = (
+            element_def.get("uri")
+            if isinstance(element_def, dict)
+            else getattr(element_def, "uri", None)
+        )
+        if uri:
+            return uri
+
+        return f"https://trustgraph.ai/ontology/{self.ontology_id}#{element_id}"
+
     def _get_class_uri(self, class_id: str) -> Optional[str]:
         """Get full URI for ontology class.
 
@@ -229,17 +245,7 @@ class TripleConverter:
         Returns:
             Full class URI or None if not found
         """
-        if class_id not in self.ontology_subset.classes:
-            return None
-
-        class_def = self.ontology_subset.classes[class_id]
-
-        # Extract URI from class definition
-        if isinstance(class_def, dict) and 'uri' in class_def:
-            return class_def['uri']
-
-        # Fallback: construct URI
-        return f"https://trustgraph.ai/ontology/{self.ontology_id}#{class_id}"
+        return self._resolve_element_uri(self.ontology_subset.classes, class_id)
 
     def _get_object_property_uri(self, property_id: str) -> Optional[str]:
         """Get full URI for object property.
@@ -250,17 +256,7 @@ class TripleConverter:
         Returns:
             Full property URI or None if not found
         """
-        if property_id not in self.ontology_subset.object_properties:
-            return None
-
-        prop_def = self.ontology_subset.object_properties[property_id]
-
-        # Extract URI from property definition
-        if isinstance(prop_def, dict) and 'uri' in prop_def:
-            return prop_def['uri']
-
-        # Fallback: construct URI
-        return f"https://trustgraph.ai/ontology/{self.ontology_id}#{property_id}"
+        return self._resolve_element_uri(self.ontology_subset.object_properties, property_id)
 
     def _get_datatype_property_uri(self, property_id: str) -> Optional[str]:
         """Get full URI for datatype property.
@@ -271,14 +267,4 @@ class TripleConverter:
         Returns:
             Full property URI or None if not found
         """
-        if property_id not in self.ontology_subset.datatype_properties:
-            return None
-
-        prop_def = self.ontology_subset.datatype_properties[property_id]
-
-        # Extract URI from property definition
-        if isinstance(prop_def, dict) and 'uri' in prop_def:
-            return prop_def['uri']
-
-        # Fallback: construct URI
-        return f"https://trustgraph.ai/ontology/{self.ontology_id}#{property_id}"
+        return self._resolve_element_uri(self.ontology_subset.datatype_properties, property_id)

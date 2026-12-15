@@ -5,6 +5,7 @@ OntologySelector bypass for small ontologies.
 Covers fixes for #908 (bypass_selector_below) and #920 (domain/range validation).
 """
 
+from dataclasses import asdict
 import pytest
 from unittest.mock import Mock, AsyncMock
 
@@ -19,9 +20,12 @@ from trustgraph.extract.kg.ontology.ontology_loader import (
     OntologyProperty,
 )
 from trustgraph.extract.kg.ontology.simplified_parser import (
+    Entity,
     Relationship,
     Attribute,
+    ExtractionResult,
 )
+from trustgraph.rdf import RDF_TYPE, RDF_LABEL
 from trustgraph.extract.kg.ontology.text_processor import TextSegment
 
 
@@ -387,3 +391,160 @@ class TestBypassSelectorBelow:
 
         # 0 is not < 0, so bypass doesn't trigger
         vector_store.size.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Fallback URI resolution when ontology element uri is empty or None
+# ---------------------------------------------------------------------------
+
+class TestFallbackUriResolution:
+
+    def _make_extraction(self):
+        return ExtractionResult(
+            entities=[
+                Entity(entity="Alice", type="Person"),
+                Entity(entity="Acme Corp", type="Company"),
+            ],
+            relationships=[
+                Relationship(
+                    subject="Alice", subject_type="Person",
+                    relation="worksFor",
+                    object="Acme Corp", object_type="Company",
+                ),
+            ],
+            attributes=[
+                Attribute(
+                    entity="Alice", entity_type="Person",
+                    attribute="role", value="Engineer",
+                ),
+            ],
+        )
+
+    def test_from_dict_serialized_without_uri_uses_fallback(self):
+        """OntologyClass/OntologyProperty.from_dict omits uri -> '' in dict; convert_all must fall back."""
+        subset = OntologySubset(
+            ontology_id="org",
+            classes={
+                "Person": asdict(OntologyClass.from_dict("Person", {"rdfs:label": [{"value": "Person"}]})),
+                "Company": asdict(OntologyClass.from_dict("Company", {"rdfs:label": [{"value": "Company"}]})),
+            },
+            object_properties={
+                "worksFor": asdict(OntologyProperty.from_dict("worksFor", {
+                    "type": "owl:ObjectProperty",
+                    "rdfs:domain": "Person",
+                    "rdfs:range": "Company",
+                })),
+            },
+            datatype_properties={
+                "role": asdict(OntologyProperty.from_dict("role", {
+                    "type": "owl:DatatypeProperty",
+                    "rdfs:domain": "Person",
+                })),
+            },
+            metadata={"name": "Org"},
+        )
+        converter = TripleConverter(ontology_subset=subset, ontology_id="org")
+        triples = converter.convert_all(self._make_extraction())
+
+        # 2 entities * 2 (type + label) + 1 relationship + 1 attribute = 6 triples
+        assert len(triples) == 6
+        type_objects = {t.o.iri for t in triples if t.p.iri == RDF_TYPE}
+        assert type_objects == {
+            "https://trustgraph.ai/ontology/org#Person",
+            "https://trustgraph.ai/ontology/org#Company",
+        }
+        predicates = {t.p.iri for t in triples}
+        assert "https://trustgraph.ai/ontology/org#worksFor" in predicates
+        assert "https://trustgraph.ai/ontology/org#role" in predicates
+
+    def test_dataclass_elements_without_uri_and_with_explicit_uri(self):
+        """OntologyClass/OntologyProperty dataclasses work with empty uri (fallback) and explicit uri."""
+        subset = OntologySubset(
+            ontology_id="org",
+            classes={
+                "Person": OntologyClass.from_dict("Person", {"rdfs:label": [{"value": "Person"}]}),
+                "Company": OntologyClass.from_dict("Company", {"uri": "http://example.org/Company"}),
+            },
+            object_properties={
+                "worksFor": OntologyProperty.from_dict("worksFor", {
+                    "type": "owl:ObjectProperty",
+                    "rdfs:domain": "Person",
+                    "rdfs:range": "Company",
+                }),
+            },
+            datatype_properties={
+                "role": OntologyProperty.from_dict("role", {
+                    "uri": "http://example.org/role",
+                    "type": "owl:DatatypeProperty",
+                    "rdfs:domain": "Person",
+                }),
+            },
+            metadata={"name": "Org"},
+        )
+        converter = TripleConverter(ontology_subset=subset, ontology_id="org")
+        triples = converter.convert_all(self._make_extraction())
+
+        assert len(triples) == 6
+        type_objects = {t.o.iri for t in triples if t.p.iri == RDF_TYPE}
+        assert type_objects == {
+            "https://trustgraph.ai/ontology/org#Person",
+            "http://example.org/Company",
+        }
+        predicates = {t.p.iri for t in triples}
+        assert "https://trustgraph.ai/ontology/org#worksFor" in predicates
+        assert "http://example.org/role" in predicates
+
+    @pytest.mark.parametrize("empty_uri", ["", None])
+    def test_dict_elements_with_empty_or_none_uri_use_fallback(self, empty_uri):
+        """Dict definitions with uri='' or uri=None fall back to default URI."""
+        subset = OntologySubset(
+            ontology_id="org",
+            classes={
+                "Person": {"uri": empty_uri},
+                "Company": {"uri": empty_uri},
+            },
+            object_properties={
+                "worksFor": {"uri": empty_uri, "domain": "Person", "range": "Company"},
+            },
+            datatype_properties={
+                "role": {"uri": empty_uri, "domain": "Person"},
+            },
+            metadata={},
+        )
+        converter = TripleConverter(ontology_subset=subset, ontology_id="org")
+        triples = converter.convert_all(self._make_extraction())
+
+        assert len(triples) == 6
+        assert {t.o.iri for t in triples if t.p.iri == RDF_TYPE} == {
+            "https://trustgraph.ai/ontology/org#Person",
+            "https://trustgraph.ai/ontology/org#Company",
+        }
+        predicates = {t.p.iri for t in triples}
+        assert "https://trustgraph.ai/ontology/org#worksFor" in predicates
+        assert "https://trustgraph.ai/ontology/org#role" in predicates
+
+    def test_unknown_elements_still_skipped(self):
+        """Missing classes and properties must still resolve to None and be skipped."""
+        subset = OntologySubset(
+            ontology_id="org",
+            classes={"Person": {"uri": ""}},
+            object_properties={},
+            datatype_properties={},
+            metadata={},
+        )
+        converter = TripleConverter(ontology_subset=subset, ontology_id="org")
+
+        assert converter.convert_entity(Entity(entity="Ghost", type="UnknownClass")) == []
+        assert converter.convert_relationship(
+            Relationship(
+                subject="Alice", subject_type="Person",
+                relation="unknownRel",
+                object="Bob", object_type="Person",
+            )
+        ) is None
+        assert converter.convert_attribute(
+            Attribute(
+                entity="Alice", entity_type="Person",
+                attribute="unknownAttr", value="123",
+            )
+        ) is None
