@@ -20,6 +20,17 @@ from trustgraph.storage.kw_index.fts5.service import (
 )
 
 
+class TestTableName:
+
+    def test_distinct_scopes_get_distinct_tables(self):
+        assert _table("acme", "x_y") != _table("acme_x", "y")
+        assert _table("ws", "a.b") != _table("ws", "a_b")
+
+    def test_table_name_is_quote_safe(self):
+        name = _table('ws"; DROP', 'c"ol')
+        assert '"' not in name
+
+
 class TestMatchQuerySanitizer:
 
     def test_plain_words_are_quoted_and_or_joined(self):
@@ -131,6 +142,38 @@ class TestFts5KeywordIndex(IsolatedAsyncioTestCase):
                 query="indemnification", collection="default",
             ),
         )
+        assert matches == []
+
+    async def test_underscore_split_names_do_not_share_an_index(self):
+        # ("acme", "x_y") and ("acme_x", "y") must be distinct indexes;
+        # joining the parts with "_" used to map both to kw_acme_x_y.
+        await self.processor.index_chunk(
+            "acme", chunk("acme-c1", "merger terms", collection="x_y")
+        )
+        other = await self.processor.query_keyword_index(
+            "acme_x", KeywordIndexRequest(query="merger", collection="y"),
+        )
+        assert other == []
+
+        await self.processor.delete_collection("acme_x", "y")
+        owner = await self.processor.query_keyword_index(
+            "acme", KeywordIndexRequest(query="merger", collection="x_y"),
+        )
+        assert [m.chunk_id for m in owner] == ["acme-c1"]
+
+    async def test_sanitized_names_do_not_share_an_index(self):
+        await self.processor.index_chunk(
+            "ws", chunk("dot-c1", "merger terms", collection="a.b")
+        )
+        matches = await self.query("merger", collection="a_b")
+        assert matches == []
+
+    async def test_case_differing_names_do_not_share_an_index(self):
+        # SQLite identifiers are case-insensitive
+        await self.processor.index_chunk(
+            "ws", chunk("upper-c1", "merger terms", collection="Default")
+        )
+        matches = await self.query("merger")
         assert matches == []
 
     async def test_unindexed_collection_returns_empty_not_error(self):
