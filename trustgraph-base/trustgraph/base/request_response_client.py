@@ -38,7 +38,7 @@ class RequestResponseClient:
         self.producer = None
         self.consumer = None
         self.receiver_task = None
-        self.pending: dict[str, asyncio.Future] = {}
+        self.pending: dict[str, asyncio.Future | asyncio.Queue] = {}
         self.running = False
         self.default_timeout = default_timeout
         self.metrics = metrics
@@ -147,6 +147,8 @@ class RequestResponseClient:
                 resp = await asyncio.wait_for(
                     queue.get(), timeout=timeout,
                 )
+                if isinstance(resp, BaseException):
+                    raise resp
                 yield resp
         except asyncio.TimeoutError:
             timed_out = True
@@ -186,6 +188,16 @@ class RequestResponseClient:
             logger.error(
                 f"Response loop error: {e}", exc_info=True,
             )
+            self._fail_pending(e)
+
+    def _fail_pending(self, exc: BaseException):
+        for target in list(self.pending.values()):
+            if isinstance(target, asyncio.Future):
+                if not target.done():
+                    target.set_exception(exc)
+            elif isinstance(target, asyncio.Queue):
+                target.put_nowait(exc)
+        self.pending.clear()
 
     async def close(self):
         self.running = False
@@ -203,9 +215,14 @@ class RequestResponseClient:
             except BaseException:
                 pass
 
-        for future in self.pending.values():
-            if not future.done():
-                future.cancel()
+        for target in list(self.pending.values()):
+            if isinstance(target, asyncio.Future):
+                if not target.done():
+                    target.cancel()
+            elif isinstance(target, asyncio.Queue):
+                target.put_nowait(
+                    asyncio.CancelledError("RequestResponseClient closed")
+                )
         self.pending.clear()
 
         if self.producer:
