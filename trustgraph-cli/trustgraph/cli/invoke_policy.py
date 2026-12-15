@@ -1,6 +1,8 @@
 """
-Invoke the policy engine with a subject and user context.
+Invoke the policy engine with a plan or step.
 Displays the policy attestation result.
+User context is supplied by the auth token, not by CLI flags.
+Use tg-mint-token to create a token with the desired user context.
 """
 
 import argparse
@@ -74,49 +76,42 @@ def main():
     )
 
     parser.add_argument(
-        'subject_file',
-        nargs='?',
-        help='Path to JSON subject file (or read from stdin)',
+        '--plan',
+        default=None,
+        help='Path to JSON plan file (for plan-preflight)',
     )
 
     parser.add_argument(
-        '--user-context',
+        '--step',
         default=None,
-        help='Path to JSON user context file',
-    )
-
-    parser.add_argument(
-        '--user-id',
-        default=None,
-        help='User ID',
-    )
-
-    parser.add_argument(
-        '--roles',
-        default=None,
-        nargs='+',
-        help='User roles',
+        help='Path to JSON step file (for step-ingress)',
     )
 
     args = parser.parse_args()
 
-    if args.subject_file:
-        with open(args.subject_file) as f:
-            subject = json.load(f)
-    else:
-        if sys.stdin.isatty():
-            print("Enter subject JSON (Ctrl-D to finish):", file=sys.stderr)
-        subject = json.loads(sys.stdin.read())
+    plan = None
+    step = None
 
-    if args.user_context:
-        with open(args.user_context) as f:
-            user_context = json.load(f)
-    else:
-        user_context = {}
-        if args.user_id:
-            user_context["user-id"] = args.user_id
-        if args.roles:
-            user_context["roles"] = args.roles
+    if args.plan:
+        with open(args.plan) as f:
+            plan = json.load(f)
+    if args.step:
+        with open(args.step) as f:
+            step = json.load(f)
+
+    if not plan and not step:
+        if sys.stdin.isatty():
+            print(
+                "No --plan or --step given. "
+                "Enter JSON for the evaluation type "
+                f"({args.evaluation_type}) (Ctrl-D to finish):",
+                file=sys.stderr,
+            )
+        data = json.loads(sys.stdin.read())
+        if args.evaluation_type == "plan-preflight":
+            plan = data
+        else:
+            step = data
 
     try:
 
@@ -126,15 +121,19 @@ def main():
         socket = api.socket()
 
         try:
+            payload = {
+                "run-id": args.run_id,
+                "step-id": args.step_id,
+                "evaluation-type": args.evaluation_type,
+            }
+            if plan:
+                payload["plan"] = plan
+            if step:
+                payload["step"] = step
+
             result = socket._send_request_sync(
                 "policy", args.flow_id,
-                {
-                    "run-id": args.run_id,
-                    "step-id": args.step_id,
-                    "evaluation-type": args.evaluation_type,
-                    "subject": subject,
-                    "user-context": user_context,
-                },
+                payload,
             )
         finally:
             socket.close()

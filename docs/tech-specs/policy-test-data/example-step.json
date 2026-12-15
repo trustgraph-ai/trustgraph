@@ -1,0 +1,10 @@
+{
+    "step_id": "step-1",
+    "capability": "duckdb-query",
+    "action": "query",
+    "depends_on": [],
+    "params": {
+        "schema": "finance",
+        "query": "SELECT region, SUM(revenue) FROM sales WHERE quarter='Q4' GROUP BY region"
+    }
+}

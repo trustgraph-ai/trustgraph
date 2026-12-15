@@ -1,5 +1,5 @@
 from typing import Dict, Any, Tuple
-from ...schema import PlannerRequest, PlannerResponse, ExecutionPlanStep
+from ...schema import PlannerRequest, PlannerResponse, ExecutionPlan, ExecutionPlanStep
 from ...base.serialization import dict_to_dataclass, dataclass_to_dict
 from ...schema import UserContext
 from .base import MessageTranslator
@@ -35,7 +35,6 @@ class PlannerResponseTranslator(MessageTranslator):
     def encode(self, obj: PlannerResponse) -> Dict[str, Any]:
         result = {
             "run-id": obj.run_id,
-            "plan-id": obj.plan_id,
         }
 
         if obj.error:
@@ -44,18 +43,26 @@ class PlannerResponseTranslator(MessageTranslator):
                 "message": obj.error.message,
             }
 
-        result["steps"] = [
-            {
-                "step-id": s.step_id,
-                "capability": s.capability,
-                "action": s.action,
-                "depends-on": s.depends_on,
-                "params": s.params,
-            }
-            for s in obj.steps
-        ]
-
-        result["inputs"] = obj.inputs
+        plan = obj.plan
+        if plan:
+            result["plan-id"] = plan.plan_id
+            result["goal"] = plan.goal
+            result["steps"] = [
+                {
+                    "step-id": s.step_id,
+                    "capability": s.capability,
+                    "action": s.action,
+                    "depends-on": s.depends_on,
+                    "params": s.params,
+                }
+                for s in plan.steps
+            ]
+            result["inputs"] = plan.inputs
+        else:
+            result["plan-id"] = ""
+            result["goal"] = ""
+            result["steps"] = []
+            result["inputs"] = {}
 
         return result
 

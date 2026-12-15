@@ -6,7 +6,8 @@ from .. schema import PolicyEngineRequest, PolicyEngineResponse
 class PolicyEngineClient:
 
     async def evaluate(
-        self, run_id, step_id, evaluation_type, subject,
+        self, run_id, step_id, evaluation_type,
+        plan=None, step=None,
         user_context=None, timeout=300,
     ):
 
@@ -15,7 +16,8 @@ class PolicyEngineClient:
                 run_id=run_id,
                 step_id=step_id,
                 evaluation_type=evaluation_type,
-                subject=subject,
+                plan=plan,
+                step=step,
                 user_context=user_context,
             ),
             timeout=timeout,
