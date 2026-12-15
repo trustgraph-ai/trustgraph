@@ -21,7 +21,7 @@ def to_value(x: Any) -> Any:
     if x.type == IRI:
         return Uri(x.iri)
     elif x.type == LITERAL:
-        return Literal(x.value)
+        return Literal(x.value, language=x.language or None)
     # Fallback
     return Literal(x.value or x.iri)
 
@@ -35,7 +35,7 @@ def from_value(x: Any) -> Any:
     if isinstance(x, Uri):
         return Term(type=IRI, iri=str(x))
     elif isinstance(x, Literal):
-        return Term(type=LITERAL, value=str(x))
+        return Term(type=LITERAL, value=str(x), language=getattr(x, "language", None) or "")
     elif isinstance(x, str):
         # Detect IRIs by common prefixes
         if x.startswith("http://") or x.startswith("https://") or x.startswith("urn:"):

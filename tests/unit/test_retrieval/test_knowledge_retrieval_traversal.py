@@ -764,6 +764,32 @@ class TestLanguageFiltering:
         triple = self._make_triple(s_is_iri=True, o_lang="de")
         assert engine._matches_language(triple) is False
 
+    def test_real_to_value_triples_language_filtering(self):
+        from trustgraph.base.triples_client import Triple as ClientTriple, to_value
+        from trustgraph.schema import IRI, LITERAL, Term
+
+        s_iri = to_value(Term(type=IRI, iri="http://example.com/entity"))
+        p_iri = to_value(Term(type=IRI, iri=LABEL))
+        o_iri = to_value(Term(type=IRI, iri="http://example.com/other"))
+        o_en = to_value(Term(type=LITERAL, value="Hello", language="en"))
+        o_fr = to_value(Term(type=LITERAL, value="Bonjour", language="fr"))
+        o_plain = to_value(Term(type=LITERAL, value="Plain", language=""))
+
+        engine = _make_engine(languages=["en"])
+
+        assert engine._matches_language(ClientTriple(s_iri, p_iri, o_en)) is True
+        assert engine._matches_language(ClientTriple(s_iri, p_iri, o_fr)) is False
+        assert engine._matches_language(ClientTriple(s_iri, p_iri, o_plain)) is False
+        assert engine._matches_language(ClientTriple(s_iri, p_iri, o_iri)) is True
+
+        engine_with_untagged = _make_engine(languages=["en", ""])
+        assert engine_with_untagged._matches_language(
+            ClientTriple(s_iri, p_iri, o_plain)
+        ) is True
+        assert engine_with_untagged._matches_language(
+            ClientTriple(s_iri, p_iri, o_fr)
+        ) is False
+
 
 class TestHopAndFilter:
 

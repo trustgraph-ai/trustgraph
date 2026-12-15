@@ -29,6 +29,11 @@ class Uri(str):
     def is_triple(self): return False
 
 class Literal(str):
+    def __new__(cls, value="", language=None):
+        obj = super().__new__(cls, value)
+        obj.language = language
+        return obj
+
     def is_uri(self): return False
     def is_literal(self): return True
     def is_triple(self): return False
