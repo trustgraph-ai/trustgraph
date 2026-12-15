@@ -6,7 +6,7 @@ import websockets
 from typing import Optional, Dict, Any, AsyncIterator, Union
 
 from . types import AgentThought, AgentObservation, AgentAnswer, RAGChunk, TextCompletionResult, ImageToTextResult
-from . exceptions import ProtocolException, ApplicationException, raise_from_error_dict
+from . exceptions import ProtocolException, raise_from_error_dict
 
 
 class AsyncSocketClient:
@@ -126,6 +126,10 @@ class AsyncSocketClient:
 
     async def _reader(self):
         """Background task to read responses and route by request ID."""
+        error = {
+            "type": "connection-closed",
+            "message": "Connection closed",
+        }
         try:
             async for raw_message in self._socket:
                 response = json.loads(raw_message)
@@ -135,17 +139,23 @@ class AsyncSocketClient:
                     await self._pending[request_id].put(response)
                 # Ignore messages for unknown request IDs
 
-        except websockets.exceptions.ConnectionClosed:
-            pass
+        except websockets.exceptions.ConnectionClosed as e:
+            error = {
+                "type": "connection-closed",
+                "message": f"Connection closed: {e}",
+            }
         except Exception as e:
-            # Signal error to all pending requests
-            for queue in self._pending.values():
-                try:
-                    await queue.put({"error": str(e)})
-                except asyncio.CancelledError :
-                    pass
+            error = {
+                "type": "client-error",
+                "message": str(e),
+            }
         finally:
             self._connected = False
+            for queue in self._pending.values():
+                try:
+                    queue.put_nowait({"error": error})
+                except Exception:
+                    pass
 
     def _next_request_id(self):
         self._request_counter += 1
@@ -178,7 +188,7 @@ class AsyncSocketClient:
             response = await queue.get()
 
             if "error" in response:
-                raise ApplicationException(response["error"])
+                raise_from_error_dict(response["error"])
 
             if "response" not in response:
                 raise ProtocolException("Missing response in message")
@@ -212,7 +222,7 @@ class AsyncSocketClient:
                 response = await queue.get()
 
                 if "error" in response:
-                    raise ApplicationException(response["error"])
+                    raise_from_error_dict(response["error"])
 
                 if "response" in response:
                     resp = response["response"]
@@ -251,7 +261,7 @@ class AsyncSocketClient:
                 response = await queue.get()
 
                 if "error" in response:
-                    raise ApplicationException(response["error"])
+                    raise_from_error_dict(response["error"])
 
                 if "response" in response:
                     yield response["response"]
