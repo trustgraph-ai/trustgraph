@@ -29,7 +29,7 @@ class FakeSession:
 
     async def send_input(
         self, run_id, step_id, capability, port, artifact,
-        is_final, user_context="",
+        is_final, user_context="", parent_uri="",
     ):
         self.inputs_sent.append({
             "run_id": run_id,
@@ -68,13 +68,16 @@ class FakeClient:
         return self._session
 
 
+EXPLAIN_PORT = {"explain": {"artifact-type": "SubgraphArtifact"}}
+
+
 def make_invocation(sender=None, run_id="run-1", step_id="step-1"):
     return Invocation(
         run_id=run_id,
         step_id=step_id,
         user_context="test-user",
         input_ports={},
-        output_ports={},
+        output_ports=EXPLAIN_PORT,
         sender=sender or AsyncMock(),
         flow=lambda name: None,
     )
@@ -160,8 +163,12 @@ class TestOnInputsComplete:
 
         assert len(session.inputs_complete_sent) == 1
 
-        assert sender.call_count == 1
-        action_resp = sender.call_args[0][0]
+        data_calls = [
+            c for c in sender.call_args_list
+            if not (c[0][0].artifacts and '"explain"' in c[0][0].artifacts)
+        ]
+        assert len(data_calls) == 1
+        action_resp = data_calls[0][0][0]
         assert isinstance(action_resp, ActionResponse)
         assert action_resp.is_final is True
 
@@ -207,12 +214,16 @@ class TestOnInputsComplete:
         await handler.on_input(inv, "data", {"rows": []}, True)
         await handler.on_inputs_complete(inv)
 
-        assert sender.call_count == 2
+        data_calls = [
+            c for c in sender.call_args_list
+            if not (c[0][0].artifacts and '"explain"' in c[0][0].artifacts)
+        ]
+        assert len(data_calls) == 2
 
-        resp1 = sender.call_args_list[0][0][0]
+        resp1 = data_calls[0][0][0]
         assert resp1.is_final is False
 
-        resp2 = sender.call_args_list[1][0][0]
+        resp2 = data_calls[1][0][0]
         assert resp2.is_final is True
 
     @pytest.mark.asyncio

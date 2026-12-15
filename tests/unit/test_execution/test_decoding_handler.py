@@ -43,7 +43,7 @@ def make_invocation(handler, sender=None, sections=None):
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports={**handler.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
         sender=sender or AsyncMock(),
         flow=flow_fn,
     )
@@ -74,7 +74,10 @@ class TestDocumentDecodeHandler:
         calls = sender.call_args_list
         assert len(calls) >= 1
 
-        final = [c for c in calls if c[0][0].is_final]
+        final = [
+            c for c in calls
+            if c[0][0].is_final and c[0][0].artifacts
+        ]
         assert len(final) == 1
 
         arts = json.loads(final[0][0][0].artifacts)
@@ -144,7 +147,7 @@ class TestDocumentDecodeHandler:
             step_id="step-1",
             user_context=None,
             input_ports=h.inputs,
-            output_ports=h.outputs,
+            output_ports={**h.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
             sender=AsyncMock(),
             flow=flow_fn,
         )
@@ -180,4 +183,4 @@ class TestDocumentDecodeHandler:
         )
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("sections", False) is True

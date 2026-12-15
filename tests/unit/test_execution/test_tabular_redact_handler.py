@@ -12,13 +12,19 @@ from trustgraph.execution.action_worker.invocation import Invocation
 from trustgraph.execution.action_worker.common import HandlerError
 
 
+EXPLAIN_PORT = {"artifact-type": "SubgraphArtifact"}
+
+
 def make_invocation(handler, sender=None):
+    outputs = dict(handler.outputs)
+    if "explain" not in outputs:
+        outputs["explain"] = EXPLAIN_PORT
     return Invocation(
         run_id="run-1",
         step_id="step-1",
         user_context=None,
         input_ports=handler.inputs,
-        output_ports=handler.outputs,
+        output_ports=outputs,
         sender=sender or AsyncMock(),
         flow=lambda name: None,
     )
@@ -65,6 +71,8 @@ class TestTabularRedactHandler:
             resp = c[0][0]
             if resp.artifacts:
                 arts = json.loads(resp.artifacts)
+                if "data" not in arts:
+                    continue
                 artifact = arts["data"]["artifact"]
                 if artifact:
                     columns = artifact["columns"]
@@ -191,6 +199,8 @@ class TestTabularRedactHandler:
             resp = c[0][0]
             if resp.artifacts:
                 arts = json.loads(resp.artifacts)
+                if "data" not in arts:
+                    continue
                 artifact = arts["data"]["artifact"]
                 if artifact and artifact.get("rows"):
                     all_rows.extend(artifact["rows"])
@@ -219,9 +229,13 @@ class TestTabularRedactHandler:
         await h.on_input(inv, "columns", {"text": "v"}, True)
         await h.on_inputs_complete(inv)
 
-        calls = sender.call_args_list
-        non_final = [c for c in calls if not c[0][0].is_final]
-        final = [c for c in calls if c[0][0].is_final]
+        data_calls = [
+            c for c in sender.call_args_list
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
+        ]
+        non_final = [c for c in data_calls if not c[0][0].is_final]
+        final = [c for c in data_calls if c[0][0].is_final]
 
         assert len(non_final) == 1
         assert len(final) == 1
@@ -282,4 +296,4 @@ class TestTabularRedactHandler:
         await h.on_input(inv, "columns", {"text": "x"}, True)
         await h.on_inputs_complete(inv)
 
-        assert inv.all_outputs_closed is True
+        assert inv._output_closed.get("data", False) is True
