@@ -188,6 +188,11 @@ class SocketClient:
 
     async def _reader(self):
         """Background task to read responses and route by request ID."""
+        error = {
+            "type": "connection-closed",
+            "message": "Connection closed",
+        }
+        cancelled = False
         try:
             async for raw_message in self._socket:
                 response = json.loads(raw_message)
@@ -196,30 +201,27 @@ class SocketClient:
                 if request_id and request_id in self._pending:
                     await self._pending[request_id].put(response)
 
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         except ConnectionClosed as e:
-            for queue in self._pending.values():
-                try:
-                    await queue.put({
-                        "error": {
-                            "type": "connection-closed",
-                            "message": f"Connection closed: {e}",
-                        },
-                    })
-                except Exception:
-                    pass
+            error = {
+                "type": "connection-closed",
+                "message": f"Connection closed: {e}",
+            }
         except Exception as e:
-            for queue in self._pending.values():
-                try:
-                    await queue.put({
-                        "error": {
-                            "type": "client-error",
-                            "message": str(e),
-                        },
-                    })
-                except Exception:
-                    pass
+            error = {
+                "type": "client-error",
+                "message": str(e),
+            }
         finally:
             self._connected = False
+            if not cancelled:
+                for queue in list(self._pending.values()):
+                    try:
+                        await queue.put({"error": error})
+                    except Exception:
+                        pass
 
     def _next_request_id(self):
         with self._lock:

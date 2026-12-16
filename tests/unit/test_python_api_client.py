@@ -4,10 +4,12 @@ Unit tests for TrustGraph Python API client library
 These tests use mocks and do not require a running server.
 """
 
+import asyncio
 import pytest
 from unittest.mock import Mock, patch, MagicMock, call
 import json
 
+from trustgraph.api.exceptions import TrustGraphException
 from trustgraph.api.socket_client import SocketClient
 from trustgraph.api import (
     Api,
@@ -298,6 +300,95 @@ class TestSocketClient:
 
         with pytest.raises(SystemExit):
             await socket._reader()
+
+    @pytest.mark.asyncio
+    async def test_socket_client_reader_clean_close_notifies_pending(self):
+        """Test clean WebSocket EOF notifies all pending waiters instead of hanging."""
+
+        class CleanCloseSocket:
+            async def __aiter__(self):
+                return
+                yield  # pragma: no cover
+
+        socket = SocketClient(url="http://test/", timeout=60, token=None)
+        socket._socket = CleanCloseSocket()
+        socket._connected = True
+        queues = {
+            "req-1": asyncio.Queue(),
+            "req-2": asyncio.Queue(),
+        }
+        socket._pending = dict(queues)
+
+        await asyncio.wait_for(socket._reader(), timeout=2.0)
+
+        assert socket._connected is False
+        for queue in queues.values():
+            response = await asyncio.wait_for(queue.get(), timeout=2.0)
+            assert response["error"]["type"] == "connection-closed"
+            assert "Connection closed" in response["error"]["message"]
+
+    @pytest.mark.asyncio
+    async def test_socket_client_send_request_raises_on_clean_close(self):
+        """Test _send_request_async raises TrustGraphException on clean WebSocket EOF."""
+
+        gate = asyncio.Event()
+
+        class GatedCleanCloseSocket:
+            async def send(self, message):
+                pass
+
+            async def __aiter__(self):
+                await gate.wait()
+                return
+                yield  # pragma: no cover
+
+        socket = SocketClient(url="http://test/", timeout=60, token=None)
+        socket._socket = GatedCleanCloseSocket()
+        socket._connected = True
+
+        reader = asyncio.create_task(socket._reader())
+        request_task = asyncio.create_task(
+            socket._send_request_async("text-completion", None, {})
+        )
+        while not socket._pending:
+            await asyncio.sleep(0)
+        gate.set()
+
+        try:
+            with pytest.raises(TrustGraphException, match="Connection closed"):
+                await asyncio.wait_for(request_task, timeout=2.0)
+        finally:
+            await reader
+
+    @pytest.mark.asyncio
+    async def test_socket_client_reader_cancellation_does_not_notify_pending(self):
+        """Test cancelling _reader propagates CancelledError without queuing errors."""
+
+        started = asyncio.Event()
+        never = asyncio.Event()
+
+        class BlockingSocket:
+            async def __aiter__(self):
+                started.set()
+                await never.wait()
+                return
+                yield  # pragma: no cover
+
+        socket = SocketClient(url="http://test/", timeout=60, token=None)
+        socket._socket = BlockingSocket()
+        socket._connected = True
+        queue = asyncio.Queue()
+        socket._pending = {"req-1": queue}
+
+        reader = asyncio.create_task(socket._reader())
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        reader.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+        assert socket._connected is False
+        assert queue.empty()
 
 
 class TestBulkClient:
