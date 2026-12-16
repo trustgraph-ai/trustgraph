@@ -705,6 +705,15 @@ class FlowInstance:
             input
         )["vectors"]
 
+    def _embed_single(self, text: str):
+        """Embed a single text string and return its first vector."""
+        emb_result = self.embeddings(texts=[text])
+        if isinstance(emb_result, dict):
+            vectors = emb_result.get("vectors", [])
+        else:
+            vectors = emb_result
+        return vectors[0] if vectors else []
+
     def rerank(self, queries, documents, limit=10):
 
         input = {
@@ -750,8 +759,7 @@ class FlowInstance:
         """
 
         # First convert text to embedding vector
-        emb_result = self.embeddings(texts=[text])
-        vector = emb_result.get("vectors", [[]])[0]
+        vector = self._embed_single(text)
 
         # Query graph embeddings for semantic search
         input = {
@@ -800,8 +808,7 @@ class FlowInstance:
         """
 
         # First convert text to embedding vector
-        emb_result = self.embeddings(texts=[text])
-        vector = emb_result.get("vectors", [[]])[0]
+        vector = self._embed_single(text)
 
         # Query document embeddings for semantic search
         input = {
@@ -1547,8 +1554,7 @@ class FlowInstance:
         """
 
         # First convert text to embedding vector
-        emb_result = self.embeddings(texts=[text])
-        vector = emb_result.get("vectors", [[]])[0]
+        vector = self._embed_single(text)
 
         # Query row embeddings for semantic search
         input = {
