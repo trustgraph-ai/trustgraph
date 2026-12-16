@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from trustgraph.storage.doc_embeddings.qdrant.write import Processor as DocQdrant
 from trustgraph.storage.graph_embeddings.qdrant.write import Processor as GraphQdrant
+from trustgraph.storage.row_embeddings.qdrant.write import Processor as RowQdrant
 from trustgraph.direct.milvus_doc_embeddings import DocVectors
 from trustgraph.direct.milvus_graph_embeddings import EntityVectors
 
@@ -18,6 +19,7 @@ from trustgraph.direct.milvus_graph_embeddings import EntityVectors
 @pytest.mark.parametrize("cls,mod,letter", [
     (DocQdrant, "trustgraph.storage.doc_embeddings.qdrant.write", "d"),
     (GraphQdrant, "trustgraph.storage.graph_embeddings.qdrant.write", "t"),
+    (RowQdrant, "trustgraph.storage.row_embeddings.qdrant.write", "rows"),
 ])
 async def test_qdrant_delete_collection_keeps_longer_names(cls, mod, letter):
     with patch(f"{mod}.QdrantClient") as qc:
@@ -35,6 +37,27 @@ async def test_qdrant_delete_collection_keeps_longer_names(cls, mod, letter):
 
     dropped = sorted(c.args[0] for c in client.delete_collection.call_args_list)
     assert dropped == [f"{letter}_ws_my_384", f"{letter}_ws_my_768"]
+
+
+@pytest.mark.asyncio
+async def test_qdrant_row_delete_collection_schema_keeps_longer_names():
+    with patch("trustgraph.storage.row_embeddings.qdrant.write.QdrantClient") as qc:
+        client = qc.return_value
+        proc = RowQdrant(taskgroup=AsyncMock(), id="test")
+    names = [
+        "rows_ws_my_384", "rows_ws_my_768",
+        "rows_ws_my_collection_384",
+    ]
+    client.get_collections.return_value = SimpleNamespace(
+        collections=[SimpleNamespace(name=n) for n in names]
+    )
+
+    await proc.delete_collection_schema("ws", "my", "orders")
+
+    touched = sorted(
+        c.kwargs["collection_name"] for c in client.delete.call_args_list
+    )
+    assert touched == ["rows_ws_my_384", "rows_ws_my_768"]
 
 
 @pytest.mark.parametrize("cls,mod,prefix", [
