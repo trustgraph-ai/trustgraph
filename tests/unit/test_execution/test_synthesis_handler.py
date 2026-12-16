@@ -150,6 +150,57 @@ class TestLlmSynthesisHandler:
         assert "year" in call_kwargs["prompt"]
 
     @pytest.mark.asyncio
+    async def test_multiple_data_chunks_merged_in_prompt(self):
+        h = LlmSynthesisHandler()
+        inv = make_invocation(h)
+
+        chunk1 = {
+            "columns": [{"name": "year"}, {"name": "revenue"}],
+            "rows": [{"year": "2023", "revenue": "90"}],
+        }
+        chunk2 = {
+            "columns": [{"name": "year"}, {"name": "revenue"}],
+            "rows": [{"year": "2024", "revenue": "100"}],
+        }
+        chunk3 = {
+            "columns": [{"name": "year"}, {"name": "revenue"}],
+            "rows": [{"year": "2025", "revenue": "115"}],
+        }
+
+        await h.on_input(inv, "data", chunk1, False)
+        await h.on_input(inv, "data", chunk2, False)
+        await h.on_input(inv, "data", chunk3, True)
+        await h.on_input(inv, "goal", {"text": "Analyse"}, True)
+        await h.on_inputs_complete(inv)
+
+        completion = inv.flow("text-completion-request")
+        prompt = completion.text_completion_stream.call_args[1]["prompt"]
+        assert "2023 | 90" in prompt
+        assert "2024 | 100" in prompt
+        assert "2025 | 115" in prompt
+        assert prompt.count("year | revenue") == 1
+
+    @pytest.mark.asyncio
+    async def test_multiple_data_chunks_edge_cases(self):
+        h = LlmSynthesisHandler()
+        inv = make_invocation(h)
+
+        await h.on_input(inv, "data", {}, False)
+        await h.on_input(inv, "data", {
+            "columns": [{"name": "id"}, {"name": "label"}],
+            "rows": [],
+        }, False)
+        await h.on_input(inv, "data", {
+            "rows": [{"id": "1", "label": "alpha"}],
+        }, True)
+        await h.on_inputs_complete(inv)
+
+        completion = inv.flow("text-completion-request")
+        prompt = completion.text_completion_stream.call_args[1]["prompt"]
+        assert "id | label" in prompt
+        assert "1 | alpha" in prompt
+
+    @pytest.mark.asyncio
     async def test_response_format_passed_through(self):
         h = LlmSynthesisHandler()
         inv = make_invocation(h)
