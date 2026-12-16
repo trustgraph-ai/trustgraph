@@ -79,6 +79,21 @@ class LlmSynthesisHandler(ActionHandler):
                 )
         return "".join(parts)
 
+    @staticmethod
+    def _merge_tabular(entries):
+        """Merge all streamed tabular artifact chunks into one dict."""
+        columns = []
+        rows = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if not columns and entry.get("columns"):
+                columns = entry["columns"]
+            entry_rows = entry.get("rows")
+            if entry_rows:
+                rows.extend(entry_rows)
+        return {"columns": columns, "rows": rows}
+
     async def _generate(self, invocation, inputs):
 
         if "system" in inputs and inputs["system"]:
@@ -93,7 +108,9 @@ class LlmSynthesisHandler(ActionHandler):
 
         if "data" in inputs and inputs["data"]:
             prompt_parts.append(
-                "Data:\n" + format_tabular(inputs["data"][0])
+                "Data:\n" + format_tabular(
+                    self._merge_tabular(inputs["data"])
+                )
             )
 
         if "context" in inputs and inputs["context"]:
