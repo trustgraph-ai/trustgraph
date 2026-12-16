@@ -84,9 +84,10 @@ class Processor(FlowProcessor):
         self.entity_limit = params.get("entity_limit", 5)
 
     async def on_message(self, msg, consumer, flow):
+        id = None
         try:
+            id = (msg.properties() or {}).get("id")
             request = msg.value()
-            id = msg.properties()["id"]
 
             response = await self._translate(flow, request)
 
@@ -98,6 +99,23 @@ class Processor(FlowProcessor):
             logger.error(
                 f"NL-to-SPARQL service error: {e}", exc_info=True
             )
+
+            if id:
+                try:
+                    await flow("response").send(
+                        QuestionToSparqlResponse(
+                            error=Error(
+                                type="nl-sparql-error",
+                                message=str(e) or type(e).__name__,
+                            ),
+                        ),
+                        properties={"id": id},
+                    )
+                except Exception as send_err:
+                    logger.error(
+                        f"Failed to send NL-to-SPARQL error response: {send_err}",
+                        exc_info=True,
+                    )
 
     async def _translate(self, flow, request):
         question = request.question
