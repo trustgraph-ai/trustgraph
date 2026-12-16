@@ -522,4 +522,4 @@ class TestRowsCassandraIntegration:
             assert len(partition_inserts) == 2
 
             # Verify cache was updated
-            assert ("my_collection", "partition_test") in processor.registered_partitions
+            assert ("default", "my_collection", "partition_test") in processor.registered_partitions

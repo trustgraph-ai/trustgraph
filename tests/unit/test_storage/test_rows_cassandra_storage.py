@@ -489,12 +489,12 @@ class TestPartitionRegistration:
         assert processor.session.execute.call_count == 2
 
         # Verify cache was updated
-        assert ("test_collection", "test_schema") in processor.registered_partitions
+        assert ("default", "test_collection", "test_schema") in processor.registered_partitions
 
     def test_register_partitions_idempotent(self):
         """Test that partition registration is idempotent"""
         processor = MagicMock()
-        processor.registered_partitions = {("test_collection", "test_schema")}  # Already registered
+        processor.registered_partitions = {("default", "test_collection", "test_schema")}  # Already registered
         processor.session = MagicMock()
         processor.register_partitions = Processor.register_partitions.__get__(processor, Processor)
 
@@ -502,3 +502,117 @@ class TestPartitionRegistration:
 
         # Should not execute any CQL since already registered
         processor.session.execute.assert_not_called()
+
+    def test_register_partitions_scoped_by_workspace(self):
+        """Registering (default, orders) in ws_a must not skip INSERT INTO ws_b.row_partitions"""
+        orders_schema = RowSchema(
+            name="orders",
+            fields=[
+                Field(name="id", type="string", primary=True),
+                Field(name="status", type="string", indexed=True),
+            ]
+        )
+        processor = MagicMock()
+        processor.registered_partitions = set()
+        processor.session = MagicMock()
+        processor.schemas = {
+            "ws_a": {"orders": orders_schema},
+            "ws_b": {"orders": orders_schema},
+        }
+        processor.sanitize_name = Processor.sanitize_name.__get__(processor, Processor)
+        processor.get_index_names = Processor.get_index_names.__get__(processor, Processor)
+        processor.register_partitions = Processor.register_partitions.__get__(processor, Processor)
+
+        processor.register_partitions("ws_a", "default", "orders", "ws_a")
+        processor.register_partitions("ws_b", "default", "orders", "ws_b")
+
+        ws_b_inserts = [
+            call for call in processor.session.execute.call_args_list
+            if "INSERT INTO ws_b.row_partitions" in call[0][0]
+        ]
+        assert len(ws_b_inserts) == 2
+        assert ("ws_a", "default", "orders") in processor.registered_partitions
+        assert ("ws_b", "default", "orders") in processor.registered_partitions
+
+    @pytest.mark.asyncio
+    async def test_schema_config_eviction_scoped_by_workspace(self):
+        """Schema change in ws_a must not evict ws_b's partition cache entry"""
+        import asyncio
+        orders_schema = RowSchema(
+            name="orders",
+            fields=[Field(name="id", type="string", primary=True)],
+        )
+        processor = MagicMock()
+        processor.config_key = "schema"
+        processor._setup_lock = asyncio.Lock()
+        processor.schemas = {
+            "ws_a": {"orders": orders_schema},
+            "ws_b": {"orders": orders_schema},
+        }
+        processor.registered_partitions = {
+            ("ws_a", "default", "orders"),
+            ("ws_b", "default", "orders"),
+        }
+        processor._apply_schema_config = Processor._apply_schema_config.__get__(processor, Processor)
+
+        await processor._apply_schema_config("ws_a", {"schema": {}}, version=2)
+
+        assert ("ws_a", "default", "orders") not in processor.registered_partitions
+        assert ("ws_b", "default", "orders") in processor.registered_partitions
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.storage.rows.cassandra.write.async_scan', new_callable=AsyncMock)
+    @patch('trustgraph.storage.rows.cassandra.write.async_execute', new_callable=AsyncMock)
+    async def test_delete_collection_eviction_scoped_by_workspace(
+        self, mock_async_execute, mock_async_scan
+    ):
+        """Deleting collection in ws_a must not evict ws_b's partition cache entry"""
+        import asyncio
+        processor = MagicMock()
+        processor._setup_lock = asyncio.Lock()
+        processor.known_keyspaces = {"ws_a", "ws_b"}
+        processor.session = MagicMock()
+        processor.connect_cassandra = MagicMock()
+        processor.sanitize_name = Processor.sanitize_name.__get__(processor, Processor)
+        processor.registered_partitions = {
+            ("ws_a", "default", "orders"),
+            ("ws_b", "default", "orders"),
+        }
+        processor.delete_collection = Processor.delete_collection.__get__(processor, Processor)
+
+        mock_async_scan.return_value = []
+        mock_async_execute.return_value = []
+
+        await processor.delete_collection("ws_a", "default")
+
+        assert ("ws_a", "default", "orders") not in processor.registered_partitions
+        assert ("ws_b", "default", "orders") in processor.registered_partitions
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.storage.rows.cassandra.write.async_scan', new_callable=AsyncMock)
+    @patch('trustgraph.storage.rows.cassandra.write.async_execute', new_callable=AsyncMock)
+    async def test_delete_collection_schema_eviction_scoped_by_workspace(
+        self, mock_async_execute, mock_async_scan
+    ):
+        """Deleting collection schema in ws_a must not evict ws_b's partition cache entry"""
+        import asyncio
+        processor = MagicMock()
+        processor._setup_lock = asyncio.Lock()
+        processor.session = MagicMock()
+        processor.connect_cassandra = MagicMock()
+        processor.sanitize_name = Processor.sanitize_name.__get__(processor, Processor)
+        processor.registered_partitions = {
+            ("ws_a", "default", "orders"),
+            ("ws_b", "default", "orders"),
+        }
+        processor.delete_collection_schema = Processor.delete_collection_schema.__get__(
+            processor, Processor
+        )
+
+        mock_async_scan.return_value = []
+        mock_async_execute.return_value = []
+
+        await processor.delete_collection_schema("ws_a", "default", "orders")
+
+        assert ("ws_a", "default", "orders") not in processor.registered_partitions
+        assert ("ws_b", "default", "orders") in processor.registered_partitions
