@@ -64,6 +64,8 @@ class RemoteActionSession:
             resp = await asyncio.wait_for(
                 self._queue.get(), timeout=timeout,
             )
+            if isinstance(resp, BaseException):
+                raise resp
             yield resp
             if resp.is_final:
                 break
