@@ -13,7 +13,7 @@ This follows the two-stage pattern used by graph-embeddings and document-embeddi
 
 import json
 import logging
-from typing import Dict, List, Set
+from typing import Dict, List, Set, Tuple
 
 from ... schema import ExtractedObject, RowEmbeddings, RowIndexEmbedding
 from ... schema import RowSchema, Field
@@ -200,11 +200,15 @@ class Processor(CollectionConfigHandler, FlowProcessor):
             logger.warning(f"Schema {obj.schema_name} has no indexed fields - skipping")
             return
 
-        # Track unique texts to avoid duplicate embeddings
-        # text -> (index_name, index_value)
-        texts_to_embed: Dict[str, tuple] = {}
+        # Track unique (index_name, text) entries so identical values across
+        # different indexed fields are all emitted while still deduplicating
+        # the embedding RPC call per unique text.
+        # (index_name, text) -> index_value
+        entries_to_embed: Dict[Tuple[str, str], List[str]] = {}
+        unique_texts: List[str] = []
+        seen_texts: Set[str] = set()
 
-        # Collect all texts that need embeddings
+        # Collect all entries and unique texts that need embeddings
         for value_map in obj.values:
             for index_name in index_names:
                 index_value = self.build_index_value(value_map, index_name)
@@ -214,10 +218,17 @@ class Processor(CollectionConfigHandler, FlowProcessor):
                     continue
 
                 text = self.build_text_for_embedding(index_value)
-                if text and text not in texts_to_embed:
-                    texts_to_embed[text] = (index_name, index_value)
+                if not text:
+                    continue
 
-        if not texts_to_embed:
+                entry_key = (index_name, text)
+                if entry_key not in entries_to_embed:
+                    entries_to_embed[entry_key] = index_value
+                    if text not in seen_texts:
+                        seen_texts.add(text)
+                        unique_texts.append(text)
+
+        if not entries_to_embed:
             logger.info("No texts to embed")
             return
 
@@ -225,23 +236,18 @@ class Processor(CollectionConfigHandler, FlowProcessor):
         embeddings_list = []
 
         try:
-            # Collect texts and metadata for batch embedding
-            texts = list(texts_to_embed.keys())
-            metadata = list(texts_to_embed.values())
+            # Single batch embedding call over deduplicated texts
+            all_vectors = await flow("embeddings-request").embed(texts=unique_texts)
+            text_to_vector = dict(zip(unique_texts, all_vectors))
 
-            # Single batch embedding call
-            all_vectors = await flow("embeddings-request").embed(texts=texts)
-
-            # Pair results with metadata
-            for text, (index_name, index_value), vector in zip(
-                texts, metadata, all_vectors
-            ):
+            # Emit a RowIndexEmbedding for every unique (index_name, text) entry
+            for (index_name, text), index_value in entries_to_embed.items():
                 embeddings_list.append(
                     RowIndexEmbedding(
                         index_name=index_name,
                         index_value=index_value,
                         text=text,
-                        vector=vector
+                        vector=text_to_vector[text],
                     )
                 )
 
