@@ -382,6 +382,27 @@ class TestRecursiveChunkerSimple(IsolatedAsyncioTestCase):
 
         assert offsets == [0, 8]
 
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    def test_overlap_does_not_push_chunk_past_chunk_size(self):
+        """Test carried-over overlap is trimmed so chunks stay within chunk_size"""
+        # Arrange
+        config = {
+            'id': 'test-chunker',
+            'chunk_size': 10,
+            'chunk_overlap': 5,
+            'concurrency': 1,
+            'taskgroup': AsyncMock()
+        }
+
+        processor = Processor(**config)
+
+        # Act
+        chunks = processor.split_text("aaaa bbbb ccccccccc", 10, 5)
+
+        # Assert
+        assert chunks == ["aaaa bbbb", "ccccccccc"]
+        assert all(len(c) <= 10 for c in chunks)
+
 
 if __name__ == '__main__':
     pytest.main([__file__])
