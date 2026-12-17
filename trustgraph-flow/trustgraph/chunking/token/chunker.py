@@ -78,16 +78,21 @@ class Processor(ChunkingService):
         logger.info("Token chunker initialized")
 
     def split_text(self, text, chunk_size, chunk_overlap):
-        return self._split_by_tokens(text, chunk_size, chunk_overlap)
+        return [
+            chunk for _, chunk
+            in self._split_by_tokens(text, chunk_size, chunk_overlap)
+        ]
 
     def _split_by_tokens(self, text, chunk_size, chunk_overlap):
         tokens = self.encoding.encode(text)
+        _, offsets = self.encoding.decode_with_offsets(tokens)
         chunks = []
         start = 0
         while start < len(tokens):
             end = start + chunk_size
-            chunk_tokens = tokens[start:end]
-            chunks.append(self.encoding.decode(chunk_tokens))
+            char_start = offsets[start]
+            char_end = offsets[end] if end < len(tokens) else len(text)
+            chunks.append((char_start, text[char_start:char_end]))
             if end >= len(tokens):
                 break
             start += chunk_size - chunk_overlap
@@ -121,10 +126,7 @@ class Processor(ChunkingService):
         # This could be a page URI (doc/p3) or document URI (doc) - we don't need to parse it
         parent_doc_id = v.document_id or v.metadata.id
 
-        # Track token offset for provenance (approximate)
-        token_offset = 0
-
-        for ix, chunk_text in enumerate(chunks):
+        for ix, (char_offset, chunk_text) in enumerate(chunks):
             chunk_index = ix + 1  # 1-indexed
 
             logger.debug(f"Created chunk of size {len(chunk_text)}")
@@ -154,7 +156,7 @@ class Processor(ChunkingService):
                 component_version=COMPONENT_VERSION,
                 label=f"Chunk {chunk_index}",
                 chunk_index=chunk_index,
-                char_offset=token_offset,  # Note: this is token offset, not char offset
+                char_offset=char_offset,
                 char_length=chunk_length,
                 chunk_size=chunk_size,
                 chunk_overlap=chunk_overlap,
@@ -185,9 +187,6 @@ class Processor(ChunkingService):
             ).observe(chunk_length)
 
             await flow("output").send(r)
-
-            # Update token offset (approximate, doesn't account for overlap)
-            token_offset += chunk_size - chunk_overlap
 
         logger.debug("Document chunking complete")
 
