@@ -1,5 +1,5 @@
 """
-Unit tests for MultiHopRag core class (Part 1: functional single-hop RAG).
+Unit tests for MultiHopRag core class (single-hop and iterative multi-hop RAG).
 """
 
 import asyncio
@@ -12,10 +12,17 @@ from unittest.mock import MagicMock, AsyncMock
 from trustgraph.retrieval.document_rag.document_rag import Query
 from trustgraph.retrieval.multihop_rag.multihop_rag import (
     MultiHopRag,
-    MAX_SUPPORTED_HOPS,
     DEFAULT_MAX_HOPS,
     DEFAULT_TOTAL_DOC_LIMIT,
+    _AccumulatedContext,
+    _MAX_FOLLOW_UP_QUERIES_PER_HOP,
+    _TERM_BUDGET_EXHAUSTED,
+    _TERM_MAX_HOPS_REACHED,
+    _TERM_NO_NEW_DOCUMENTS,
+    _TERM_NO_NEW_QUERIES,
+    _TERM_SUFFICIENT,
     _gather_strict,
+    _normalize_query,
     validate_collection,
 )
 from trustgraph.retrieval.multihop_rag import reflection as reflection_module
@@ -94,7 +101,6 @@ class TestMultiHopRagInitialization:
         assert rag.reranker_client is None
         assert rag.kw_index_client is None
         assert rag.verbose is False
-        assert MAX_SUPPORTED_HOPS == 1
         assert rag.max_hops == DEFAULT_MAX_HOPS == 1
         assert rag.total_doc_limit == DEFAULT_TOTAL_DOC_LIMIT
         assert rag.retrieval_mode == "vector"
@@ -112,7 +118,7 @@ class TestMultiHopRagInitialization:
             reranker_client=reranker,
             kw_index_client=kw_client,
             verbose=True,
-            max_hops=1,
+            max_hops=3,
             total_doc_limit=40,
             retrieval_mode="hybrid",
             vector_weight=1.5,
@@ -124,7 +130,7 @@ class TestMultiHopRagInitialization:
         assert rag.reranker_client is reranker
         assert rag.kw_index_client is kw_client
         assert rag.verbose is True
-        assert rag.max_hops == 1
+        assert rag.max_hops == 3
         assert rag.total_doc_limit == 40
         assert rag.retrieval_mode == "hybrid"
         assert rag.vector_weight == 1.5
@@ -174,10 +180,15 @@ class TestMultiHopRagConfigValidation:
         with pytest.raises(ValueError, match="fetch_chunk"):
             MultiHopRag(**kwargs)
 
-    @pytest.mark.parametrize("bad_value", [0, -1, 2, 3, True, 1.5, "1"])
-    def test_invalid_or_unsupported_max_hops_raises(self, mock_clients, bad_value):
+    @pytest.mark.parametrize("bad_value", [0, -1, True, False, 1.5, "1"])
+    def test_invalid_max_hops_raises(self, mock_clients, bad_value):
         with pytest.raises(ValueError, match="max_hops"):
             MultiHopRag(**mock_clients, max_hops=bad_value)
+
+    @pytest.mark.parametrize("good_value", [1, 2, 3, 10])
+    def test_positive_max_hops_accepted(self, mock_clients, good_value):
+        rag = MultiHopRag(**mock_clients, max_hops=good_value)
+        assert rag.max_hops == good_value
 
     @pytest.mark.parametrize("bad_value", [0, -10, False])
     def test_invalid_total_doc_limit_raises(self, mock_clients, bad_value):
@@ -1876,3 +1887,1303 @@ class TestMultiHopRagReflectionExecution:
         for call in mock_clients["prompt_client"].prompt.await_args_list:
             prompt_id = call.kwargs.get("id", call.args[0] if call.args else None)
             assert prompt_id != REFLECTION_PROMPT_ID
+
+
+def _make_orchestration_harness(
+    *,
+    matches_by_query,
+    chunks_by_id,
+    reflections,
+    max_hops=3,
+    total_doc_limit=30,
+    retrieval_mode="vector",
+    kw_matches_by_query=None,
+    concepts_by_query=None,
+    reranker_client=None,
+    rerank_diversity_mode="none",
+    vector_weight=1.0,
+    keyword_weight=1.0,
+    synthesis_answer="Synthesized multi-hop answer.",
+):
+    """Build deterministic MultiHopRag test harness with per-query routing."""
+    reflection_iter = iter(reflections)
+    reflection_calls = []
+    extract_calls = []
+    fetched_ids = []
+    doc_emb_calls = []
+    kw_calls = []
+
+    prompt_client = AsyncMock()
+
+    async def _prompt(id, variables=None, timeout=600):
+        if id == "extract-concepts":
+            q = (variables or {}).get("query", "")
+            extract_calls.append(q)
+            extracted = (
+                "\n".join(concepts_by_query[q])
+                if concepts_by_query is not None and q in concepts_by_query
+                else q
+            )
+            return PromptResult(
+                response_type="text",
+                text=extracted,
+                in_token=10,
+                out_token=4,
+                model="concept-model",
+            )
+        if id == REFLECTION_PROMPT_ID:
+            vars_copy = {
+                "query": variables["query"],
+                "documents": list(variables["documents"]),
+                "previous_queries": list(variables["previous_queries"]),
+            }
+            reflection_calls.append(vars_copy)
+            nxt = next(reflection_iter)
+            if isinstance(nxt, BaseException):
+                raise nxt
+            if isinstance(nxt, PromptResult):
+                return nxt
+            return PromptResult(
+                response_type="json",
+                object=nxt,
+                in_token=25,
+                out_token=8,
+                model="reflect-model",
+            )
+        raise AssertionError(f"Unexpected prompt id: {id}")
+
+    async def _document_prompt(
+        query, documents, timeout=600, streaming=False, chunk_callback=None,
+    ):
+        if streaming and chunk_callback is not None:
+            await chunk_callback("Stream ", False)
+            await chunk_callback("done.", True)
+            return PromptResult(
+                response_type="text",
+                text="Stream done.",
+                in_token=50,
+                out_token=12,
+                model="synth-model",
+            )
+        return PromptResult(
+            response_type="text",
+            text=synthesis_answer,
+            in_token=50,
+            out_token=12,
+            model="synth-model",
+        )
+
+    prompt_client.prompt = AsyncMock(side_effect=_prompt)
+    prompt_client.document_prompt = AsyncMock(side_effect=_document_prompt)
+
+    query_to_vec = {}
+    vec_to_query = {}
+
+    embeddings_client = AsyncMock()
+
+    async def _embed(texts):
+        out = []
+        for t in texts:
+            if t not in query_to_vec:
+                idx = float(len(query_to_vec) + 1)
+                vec = [idx, 0.0]
+                query_to_vec[t] = vec
+                vec_to_query[tuple(vec)] = t
+            out.append(query_to_vec[t])
+        return out
+
+    embeddings_client.embed = AsyncMock(side_effect=_embed)
+
+    doc_embeddings_client = AsyncMock()
+
+    async def _doc_query(vector, limit=20, workspace="default", collection="default"):
+        q = vec_to_query[tuple(vector)]
+        doc_emb_calls.append({"query": q, "limit": limit})
+        val = matches_by_query.get(q, [])
+        if isinstance(val, BaseException):
+            raise val
+        truncated = val[:max(0, limit)]
+        return [
+            MagicMock(chunk_id=cid, score=0.9 - 0.01 * i)
+            for i, cid in enumerate(truncated)
+        ]
+
+    doc_embeddings_client.query = AsyncMock(side_effect=_doc_query)
+
+    kw_index_client = None
+    if retrieval_mode in ("keyword", "hybrid") or kw_matches_by_query is not None:
+        kw_index_client = AsyncMock()
+
+        async def _kw_query(query, limit=20, workspace="default", collection="default"):
+            kw_calls.append({"query": query, "limit": limit})
+            val = (kw_matches_by_query or {}).get(query, [])
+            if isinstance(val, BaseException):
+                raise val
+            truncated = val[:max(0, limit)]
+            return [
+                MagicMock(chunk_id=cid, score=10.0 - i)
+                for i, cid in enumerate(truncated)
+            ]
+
+        kw_index_client.query = AsyncMock(side_effect=_kw_query)
+
+    async def _fetch_chunk(chunk_id):
+        fetched_ids.append(chunk_id)
+        val = chunks_by_id[chunk_id]
+        if isinstance(val, BaseException):
+            raise val
+        return val
+
+    rag = MultiHopRag(
+        prompt_client=prompt_client,
+        embeddings_client=embeddings_client,
+        doc_embeddings_client=doc_embeddings_client,
+        fetch_chunk=_fetch_chunk,
+        reranker_client=reranker_client,
+        kw_index_client=kw_index_client,
+        max_hops=max_hops,
+        total_doc_limit=total_doc_limit,
+        retrieval_mode=retrieval_mode,
+        vector_weight=vector_weight,
+        keyword_weight=keyword_weight,
+        rerank_diversity_mode=rerank_diversity_mode,
+    )
+
+    return rag, {
+        "prompt_client": prompt_client,
+        "embeddings_client": embeddings_client,
+        "doc_embeddings_client": doc_embeddings_client,
+        "kw_index_client": kw_index_client,
+        "reflection_calls": reflection_calls,
+        "extract_calls": extract_calls,
+        "fetched_ids": fetched_ids,
+        "doc_emb_calls": doc_emb_calls,
+        "kw_calls": kw_calls,
+    }
+
+
+class TestAccumulatedContextAndNormalization:
+
+    def test_accumulated_context_first_occurrence_wins_and_preserves_order(self):
+        acc = _AccumulatedContext(total_doc_limit=4)
+        assert acc.add("c1", "first text") is True
+        assert acc.add("c2", "second text") is True
+        # Duplicate chunk ID does not overwrite, reorder, or consume budget
+        assert acc.add("c1", "overwritten text") is False
+        # Identical text with distinct chunk ID remains distinct
+        assert acc.add("c3", "first text") is True
+        # Blank/whitespace/non-string chunk IDs ignored
+        assert acc.add("", "blank") is False
+        assert acc.add("   ", "spaces") is False
+        assert acc.add(None, "none") is False
+        # Valid chunk IDs with surrounding whitespace are NOT normalized/mutated
+        assert acc.add(" c4 ", "exact id") is True
+        # Budget now exhausted (4/4)
+        assert acc.remaining_budget == 0
+        assert acc.add("c5", "over budget") is False
+
+        assert acc.chunk_ids == ["c1", "c2", "c3", " c4 "]
+        assert acc.docs == ["first text", "second text", "first text", "exact id"]
+
+    def test_normalize_query_collapses_whitespace_and_casefolds(self):
+        assert _normalize_query("  What   IS\tGDPR? \n") == "what is gdpr?"
+        assert _normalize_query("Straße") == _normalize_query("STRASSE")
+
+
+class TestMultiHopOrchestrationCore:
+
+    @pytest.mark.asyncio
+    async def test_max_hops_1_runs_initial_retrieval_only_and_never_reflects(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1", "c2"]},
+            chunks_by_id={"c1": "Doc 1", "c2": "Doc 2"},
+            reflections=[AssertionError("reflect must not be called")],
+            max_hops=1,
+            total_doc_limit=10,
+        )
+
+        answer, usage = await rag.query("Q0", doc_limit=5)
+
+        assert answer == "Synthesized multi-hop answer."
+        assert h["reflection_calls"] == []
+        assert h["extract_calls"] == ["Q0"]
+        assert h["prompt_client"].document_prompt.await_count == 1
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "Doc 1", "Doc 2",
+        ]
+        # 10 (concept) + 50 (synth) = 60; 4 + 12 = 16
+        assert usage == {"in_token": 60, "out_token": 16, "model": "synth-model"}
+
+    @pytest.mark.asyncio
+    async def test_max_hops_2_one_reflection_one_followup_batch_no_reflection_after_final_hop(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1"],
+                "Q1": ["c2"],
+                "Q2": ["c3"],
+            },
+            chunks_by_id={"c1": "Doc 1", "c2": "Doc 2", "c3": "Doc 3"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1", "Q2"]},
+                AssertionError("must not reflect after reaching max_hops=2"),
+            ],
+            max_hops=2,
+            total_doc_limit=10,
+        )
+
+        answer, usage = await rag.query("Q0", doc_limit=5)
+
+        assert answer == "Synthesized multi-hop answer."
+        assert len(h["reflection_calls"]) == 1
+        assert h["reflection_calls"][0] == {
+            "query": "Q0",
+            "documents": ["Doc 1"],
+            "previous_queries": [],
+        }
+        assert h["extract_calls"] == ["Q0", "Q1", "Q2"]
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "Doc 1", "Doc 2", "Doc 3",
+        ]
+        # 3 concept extractions (3*10=30) + 1 reflection (25) + 1 synth (50) = 105
+        # out: 3*4 + 8 + 12 = 32
+        assert usage == {"in_token": 105, "out_token": 32, "model": "synth-model"}
+
+    @pytest.mark.asyncio
+    async def test_max_hops_3_two_reflections_two_batches_and_ordered_previous_queries(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Root": ["c1"],
+                "Hop2A": ["c2"],
+                "Hop2B": ["c3"],
+                "Hop3A": ["c4"],
+            },
+            chunks_by_id={
+                "c1": "Doc 1", "c2": "Doc 2", "c3": "Doc 3", "c4": "Doc 4",
+            },
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Hop2A", "Hop2B"]},
+                {"status": "follow_up", "follow_up_queries": ["Hop3A"]},
+                AssertionError("must not reflect after Hop 3 when max_hops=3"),
+            ],
+            max_hops=3,
+            total_doc_limit=20,
+        )
+
+        await rag.query("Root", doc_limit=5)
+
+        assert len(h["reflection_calls"]) == 2
+        assert h["reflection_calls"][0] == {
+            "query": "Root",
+            "documents": ["Doc 1"],
+            "previous_queries": [],
+        }
+        assert h["reflection_calls"][1] == {
+            "query": "Root",
+            "documents": ["Doc 1", "Doc 2", "Doc 3"],
+            "previous_queries": ["Hop2A", "Hop2B"],
+        }
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "Doc 1", "Doc 2", "Doc 3", "Doc 4",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_reflection_sufficient_stops_immediately_without_followups(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1", "c2"]},
+            chunks_by_id={"c1": "Doc 1", "c2": "Doc 2"},
+            reflections=[
+                {"status": "sufficient", "follow_up_queries": []},
+            ],
+            max_hops=3,
+        )
+
+        await rag.query("Q0", doc_limit=5)
+
+        assert len(h["reflection_calls"]) == 1
+        assert h["extract_calls"] == ["Q0"]
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "Doc 1", "Doc 2",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_initial_empty_retrieval_recovers_via_followup(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Vague Q": [],
+                "Specific Q": ["c1", "c2"],
+            },
+            chunks_by_id={"c1": "Recovered 1", "c2": "Recovered 2"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Specific Q"]},
+                {"status": "sufficient", "follow_up_queries": []},
+            ],
+            max_hops=3,
+        )
+
+        await rag.query("Vague Q", doc_limit=5)
+
+        assert h["reflection_calls"][0]["documents"] == []
+        assert h["reflection_calls"][1]["documents"] == ["Recovered 1", "Recovered 2"]
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "Recovered 1", "Recovered 2",
+        ]
+
+
+class TestMultiHopStoppingConditions:
+
+    @pytest.mark.asyncio
+    async def test_termination_reason_sufficient(self):
+        rag, _ = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"]},
+            chunks_by_id={"c1": "Doc 1"},
+            reflections=[{"status": "sufficient", "follow_up_queries": []}],
+            max_hops=3,
+        )
+        res = await rag._orchestrate_retrieval(
+            query="Q0", workspace="default", collection="default",
+            doc_limit=5, fetch_limit=0, track_usage=lambda _: None,
+        )
+        assert res.termination_reason == _TERM_SUFFICIENT
+        assert res.hops_executed == 1
+        assert res.executed_queries == ()
+
+    @pytest.mark.asyncio
+    async def test_termination_reason_max_hops_reached(self):
+        rag, _ = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"], "Q1": ["c2"]},
+            chunks_by_id={"c1": "Doc 1", "c2": "Doc 2"},
+            reflections=[{"status": "follow_up", "follow_up_queries": ["Q1"]}],
+            max_hops=2,
+        )
+        res = await rag._orchestrate_retrieval(
+            query="Q0", workspace="default", collection="default",
+            doc_limit=5, fetch_limit=0, track_usage=lambda _: None,
+        )
+        assert res.termination_reason == _TERM_MAX_HOPS_REACHED
+        assert res.hops_executed == 2
+        assert res.executed_queries == ("Q1",)
+
+    @pytest.mark.asyncio
+    async def test_termination_reason_budget_exhausted_after_hop1(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1", "c2", "c3"]},
+            chunks_by_id={"c1": "D1", "c2": "D2", "c3": "D3"},
+            reflections=[AssertionError("must not reflect when budget exhausted")],
+            max_hops=3,
+            total_doc_limit=2,
+        )
+        res = await rag._orchestrate_retrieval(
+            query="Q0", workspace="default", collection="default",
+            doc_limit=5, fetch_limit=0, track_usage=lambda _: None,
+        )
+        assert res.termination_reason == _TERM_BUDGET_EXHAUSTED
+        assert res.hops_executed == 1
+        assert res.chunk_ids == ["c1", "c2"]
+        assert h["reflection_calls"] == []
+
+    @pytest.mark.asyncio
+    async def test_termination_reason_budget_exhausted_mid_batch_skips_remaining_queries(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1"],
+                "Q1": ["c2", "c3"],
+                "Q2": ["c4"],
+            },
+            chunks_by_id={"c1": "D1", "c2": "D2", "c3": "D3", "c4": "D4"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1", "Q2"]},
+                AssertionError("must not reflect after budget exhaustion"),
+            ],
+            max_hops=3,
+            total_doc_limit=3,
+        )
+        res = await rag._orchestrate_retrieval(
+            query="Q0", workspace="default", collection="default",
+            doc_limit=5, fetch_limit=0, track_usage=lambda _: None,
+        )
+        assert res.termination_reason == _TERM_BUDGET_EXHAUSTED
+        assert res.hops_executed == 2
+        assert res.chunk_ids == ["c1", "c2", "c3"]
+        assert res.executed_queries == ("Q1",)
+        assert "Q2" not in h["extract_calls"]
+        # Q1 received remaining_budget=2 plus excluded_count=1 -> backend limit=3
+        assert h["doc_emb_calls"][1] == {"query": "Q1", "limit": 3}
+
+    @pytest.mark.asyncio
+    async def test_termination_reason_no_new_documents(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1"],
+                "Q1": ["c1"],
+                "Q2": [],
+            },
+            chunks_by_id={"c1": "D1"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1", "Q2"]},
+                AssertionError("must not reflect after batch produces zero new docs"),
+            ],
+            max_hops=3,
+        )
+        res = await rag._orchestrate_retrieval(
+            query="Q0", workspace="default", collection="default",
+            doc_limit=5, fetch_limit=0, track_usage=lambda _: None,
+        )
+        assert res.termination_reason == _TERM_NO_NEW_DOCUMENTS
+        assert res.hops_executed == 2
+        assert res.executed_queries == ("Q1", "Q2")
+        assert h["extract_calls"] == ["Q0", "Q1", "Q2"]
+
+    @pytest.mark.asyncio
+    async def test_termination_reason_no_new_queries(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={"What is GDPR?": ["c1"]},
+            chunks_by_id={"c1": "D1"},
+            reflections=[
+                {
+                    "status": "follow_up",
+                    "follow_up_queries": [
+                        "what is gdpr?",
+                        "  WHAT   is  GDPR? ",
+                    ],
+                },
+            ],
+            max_hops=3,
+        )
+        res = await rag._orchestrate_retrieval(
+            query="What is GDPR?", workspace="default", collection="default",
+            doc_limit=5, fetch_limit=0, track_usage=lambda _: None,
+        )
+        assert res.termination_reason == _TERM_NO_NEW_QUERIES
+        assert res.hops_executed == 1
+        assert res.executed_queries == ()
+        assert h["extract_calls"] == ["What is GDPR?"]
+
+
+class TestMultiHopDeduplicationBudgetAndPreFetchExclusion:
+
+    @pytest.mark.asyncio
+    async def test_previously_accumulated_chunks_excluded_before_librarian_fetch(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1", "c2"],
+                "Q1": ["c1", "c2", "c3", "c4"],
+            },
+            chunks_by_id={"c1": "D1", "c2": "D2", "c3": "D3", "c4": "D4"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1"]},
+                {"status": "sufficient", "follow_up_queries": []},
+            ],
+            max_hops=3,
+            total_doc_limit=10,
+        )
+
+        await rag.query("Q0", doc_limit=2)
+
+        # Hop 1 fetches c1, c2; Hop 2 excludes c1, c2 BEFORE fetch and selects c3, c4
+        assert h["fetched_ids"] == ["c1", "c2", "c3", "c4"]
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "D1", "D2", "D3", "D4",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_duplicates_across_queries_in_same_batch_do_not_consume_budget_or_refetch(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1"],
+                "Q1": ["c1", "c2"],
+                "Q2": ["c1", "c2", "c3"],
+            },
+            chunks_by_id={"c1": "Same", "c2": "Same", "c3": "Third"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1", "Q2"]},
+            ],
+            max_hops=2,
+            total_doc_limit=3,
+        )
+
+        await rag.query("Q0", doc_limit=5)
+
+        assert h["fetched_ids"] == ["c1", "c2", "c3"]
+        # c1 and c2 have identical text but distinct IDs, so both remain distinct
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "Same", "Same", "Third",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_excluded_chunks_do_not_starve_reranker_or_mmr_slots(self):
+        rerank_inputs = []
+        reranker = AsyncMock()
+
+        async def _rerank(queries, documents, limit=None):
+            rerank_inputs.append([d["text"] for d in documents])
+            effective_limit = limit if limit is not None else len(documents)
+            return [
+                MagicMock(document_id=str(i), score=1.0 - 0.1 * i)
+                for i in range(min(effective_limit, len(documents)))
+            ]
+
+        reranker.rerank = AsyncMock(side_effect=_rerank)
+
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1", "c2"],
+                "Q1": ["c1", "c2", "c3", "c4"],
+            },
+            chunks_by_id={"c1": "D1", "c2": "D2", "c3": "D3", "c4": "D4"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1"]},
+            ],
+            max_hops=2,
+            total_doc_limit=10,
+            reranker_client=reranker,
+            rerank_diversity_mode="mmr",
+        )
+
+        await rag.query("Q0", doc_limit=2, fetch_limit=2)
+
+        assert rerank_inputs == [["D1", "D2"], ["D3", "D4"]]
+        assert h["fetched_ids"] == ["c1", "c2", "c3", "c4"]
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "D1", "D2", "D3", "D4",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_hybrid_rrf_excludes_seen_chunks_before_limit_and_preserves_ranks(self):
+        # On Q1 with doc_limit=2, fetch_limit=2:
+        # vector list: [c1 (rank 1, seen), c_after (rank 2)]
+        # keyword list: [c_top (rank 1), c2 (rank 2, seen)]
+        # Because c1 is excluded BEFORE limit=2 while keeping rank 1,
+        # c_top (rank 1) strictly outranks c_after (rank 2) and neither is starved!
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1"],
+                "Q1": ["c1", "c_after"],
+            },
+            kw_matches_by_query={
+                "Q0": ["c2"],
+                "Q1": ["c_top", "c2"],
+            },
+            chunks_by_id={
+                "c1": "D1",
+                "c2": "D2",
+                "c_top": "Top New",
+                "c_after": "After New",
+            },
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1"]},
+            ],
+            max_hops=2,
+            total_doc_limit=10,
+            retrieval_mode="hybrid",
+        )
+
+        await rag.query("Q0", doc_limit=2, fetch_limit=2)
+
+        assert h["fetched_ids"] == ["c1", "c2", "c_top", "c_after"]
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "D1", "D2", "Top New", "After New",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_keyword_mode_excludes_seen_chunks_before_librarian_fetch_without_starvation(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={},
+            kw_matches_by_query={
+                "Q0": ["c1", "c2"],
+                "Q1": ["c1", "c2", "c3", "c4"],
+            },
+            chunks_by_id={"c1": "D1", "c2": "D2", "c3": "D3", "c4": "D4"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1"]},
+                {"status": "sufficient", "follow_up_queries": []},
+            ],
+            max_hops=3,
+            total_doc_limit=10,
+            retrieval_mode="keyword",
+        )
+
+        await rag.query("Q0", doc_limit=2)
+
+        assert h["kw_calls"] == [
+            {"query": "Q0", "limit": 2},
+            {"query": "Q1", "limit": 4},
+        ]
+        assert len(h["reflection_calls"]) == 2
+        assert h["fetched_ids"] == ["c1", "c2", "c3", "c4"]
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "D1", "D2", "D3", "D4",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_vector_followup_does_not_starve_when_seen_chunks_fill_backend_limit(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1", "c2", "c5"],
+                "Q1": ["c1", "c2", "c3", "c4", "c5"],
+            },
+            chunks_by_id={f"c{i}": f"D{i}" for i in range(1, 6)},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1"]},
+                {"status": "sufficient", "follow_up_queries": []},
+            ],
+            max_hops=3,
+            total_doc_limit=10,
+            retrieval_mode="vector",
+        )
+
+        res = await rag._orchestrate_retrieval(
+            query="Q0", workspace="default", collection="default",
+            doc_limit=2, fetch_limit=0, track_usage=lambda _: None,
+        )
+
+        assert res.termination_reason == _TERM_SUFFICIENT
+        assert res.chunk_ids == ["c1", "c2", "c3", "c4"]
+        assert h["fetched_ids"] == ["c1", "c2", "c3", "c4"]
+        assert h["doc_emb_calls"] == [
+            {"query": "Q0", "limit": 2},
+            {"query": "Q1", "limit": 4},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_vector_multiconcept_followup_does_not_starve_when_seen_chunks_fill_top_slots(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1", "c2"],
+                "concept-a": ["c1", "c2", "c3", "c5"],
+                "concept-b": ["c1", "c2", "c4", "c6"],
+            },
+            concepts_by_query={
+                "Q0": ["Q0"],
+                "Q1": ["concept-a", "concept-b"],
+            },
+            chunks_by_id={f"c{i}": f"D{i}" for i in range(1, 7)},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1"]},
+                {"status": "sufficient", "follow_up_queries": []},
+            ],
+            max_hops=3,
+            total_doc_limit=10,
+            retrieval_mode="vector",
+        )
+
+        res = await rag._orchestrate_retrieval(
+            query="Q0", workspace="default", collection="default",
+            doc_limit=2, fetch_limit=0, track_usage=lambda _: None,
+        )
+
+        assert res.termination_reason == _TERM_SUFFICIENT
+        assert res.chunk_ids == ["c1", "c2", "c3", "c4"]
+        assert h["fetched_ids"] == ["c1", "c2", "c3", "c4"]
+        # Base per-concept limit is max(1, 2 // 2) = 1; plus 2 excluded = 3 each
+        assert h["doc_emb_calls"] == [
+            {"query": "Q0", "limit": 2},
+            {"query": "concept-a", "limit": 3},
+            {"query": "concept-b", "limit": 3},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_hybrid_followup_does_not_starve_and_preserves_original_rrf_ranks(self):
+        # Hop 1 accumulates c1 and c2.
+        # On Q1 with doc_limit=2, fetch_limit=2:
+        #   vector ranking:  [c1 (r1, excl), c2 (r2, excl), c_vec3 (r3), c_vec4 (r4)]
+        #   keyword ranking: [c1 (r1, excl), c_kw2 (r2),    c2 (r3, excl), c_kw4 (r4)]
+        # Without over-fetching, limit=2 truncates vector to [c1, c2] (0 new)
+        # and keyword to [c1, c_kw2] (1 new), starving c_vec3!
+        # With over-fetching (limit=2+2=4) and rank-preserving RRF:
+        #   c_kw2 has rank 2 in keyword -> 1/(60+2) = 0.016129
+        #   c_vec3 has rank 3 in vector -> 1/(60+3) = 0.015873
+        #   (If ranks were recalculated from 1 after removing c1/c2, c_vec3 would
+        #    become rank 1 and tie c_kw2 or outrank it; preserving original ranks
+        #    strictly orders c_kw2 ahead of c_vec3.)
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1", "c2"],
+                "Q1": ["c1", "c2", "c_vec3", "c_vec4", "c_extra"],
+            },
+            kw_matches_by_query={
+                "Q0": ["c1", "c2"],
+                "Q1": ["c1", "c_kw2", "c2", "c_kw4", "c_extra"],
+            },
+            chunks_by_id={
+                "c1": "D1",
+                "c2": "D2",
+                "c_kw2": "KW Rank 2",
+                "c_vec3": "Vec Rank 3",
+                "c_vec4": "Vec Rank 4",
+                "c_kw4": "KW Rank 4",
+                "c_extra": "Extra",
+            },
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1"]},
+                {"status": "sufficient", "follow_up_queries": []},
+            ],
+            max_hops=3,
+            total_doc_limit=10,
+            retrieval_mode="hybrid",
+        )
+
+        res = await rag._orchestrate_retrieval(
+            query="Q0", workspace="default", collection="default",
+            doc_limit=2, fetch_limit=2, track_usage=lambda _: None,
+        )
+
+        assert res.termination_reason == _TERM_SUFFICIENT
+        assert res.chunk_ids == ["c1", "c2", "c_kw2", "c_vec3"]
+        assert h["fetched_ids"] == ["c1", "c2", "c_kw2", "c_vec3"]
+        assert h["doc_emb_calls"] == [
+            {"query": "Q0", "limit": 2},
+            {"query": "Q1", "limit": 4},
+        ]
+        assert h["kw_calls"] == [
+            {"query": "Q0", "limit": 2},
+            {"query": "Q1", "limit": 4},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_reranker_non_mmr_followup_does_not_starve_candidate_pool(self):
+        rerank_inputs = []
+        reranker = AsyncMock()
+
+        async def _rerank(queries, documents, limit=None):
+            rerank_inputs.append([d["text"] for d in documents])
+            effective_limit = limit if limit is not None else len(documents)
+            # Prefer later documents to prove the full non-excluded pool was evaluated
+            return [
+                MagicMock(document_id=str(i), score=0.1 * (i + 1))
+                for i in reversed(range(len(documents)))
+            ][:effective_limit]
+
+        reranker.rerank = AsyncMock(side_effect=_rerank)
+
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1", "c2", "c9", "c10"],
+                "Q1": ["c9", "c10", "c3", "c4", "c5", "c6", "c7"],
+            },
+            chunks_by_id={f"c{i}": f"D{i}" for i in range(1, 11)},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1"]},
+            ],
+            max_hops=2,
+            total_doc_limit=10,
+            reranker_client=reranker,
+            rerank_diversity_mode="none",
+        )
+
+        await rag.query("Q0", doc_limit=2, fetch_limit=4)
+
+        # Hop 1 fetched 4 candidates [D1, D2, D9, D10], reranker chose top 2 [D10, D9].
+        # Hop 2 excludes {c9, c10} which occupy top 2 backend slots; over-fetching
+        # limit = 4 + 2 = 6 yields the full 4 fresh candidates [D3, D4, D5, D6]
+        # for reranking, and reranker selects top 2 [D6, D5].
+        assert rerank_inputs == [
+            ["D1", "D2", "D9", "D10"],
+            ["D3", "D4", "D5", "D6"],
+        ]
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "D10", "D9", "D6", "D5",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_remaining_budget_bounds_target_doc_limit_on_each_followup(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1", "c2"],
+                "Q1": ["c3"],
+                "Q2": ["c4", "c5", "c6"],
+            },
+            chunks_by_id={f"c{i}": f"D{i}" for i in range(1, 7)},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1", "Q2"]},
+            ],
+            max_hops=2,
+            total_doc_limit=5,
+        )
+
+        await rag.query("Q0", doc_limit=4)
+
+        # Hop 1: target=min(4, 5)=4, excluded=0 -> backend limit=4; gets c1, c2 (rem=3)
+        # Q1: target=min(4, 3)=3, excluded=2 -> backend limit=5; gets c3 (rem=2)
+        # Q2: target=min(4, 2)=2, excluded=3 -> backend limit=5; candidate cap=2 fetches only c4, c5
+        assert h["doc_emb_calls"] == [
+            {"query": "Q0", "limit": 4},
+            {"query": "Q1", "limit": 5},
+            {"query": "Q2", "limit": 5},
+        ]
+        assert h["fetched_ids"] == ["c1", "c2", "c3", "c4", "c5"]
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "D1", "D2", "D3", "D4", "D5",
+        ]
+
+
+class TestMultiHopBatchExecutionAndSafetyLimit:
+
+    @pytest.mark.asyncio
+    async def test_followup_queries_execute_sequentially_in_order_and_empty_query_does_not_abort_batch(self):
+        in_flight = 0
+        max_in_flight = 0
+        order = []
+
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1"],
+                "Q_empty": [],
+                "Q_second": ["c2"],
+                "Q_third": ["c3"],
+            },
+            chunks_by_id={"c1": "D1", "c2": "D2", "c3": "D3"},
+            reflections=[
+                {
+                    "status": "follow_up",
+                    "follow_up_queries": ["Q_empty", "Q_second", "Q_third"],
+                },
+                {"status": "sufficient", "follow_up_queries": []},
+            ],
+            max_hops=3,
+        )
+
+        orig_retrieve = rag._retrieve_context
+
+        async def _instrumented_retrieve(*args, **kwargs):
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            order.append(kwargs["query"])
+            try:
+                await asyncio.sleep(0.005)
+                return await orig_retrieve(*args, **kwargs)
+            finally:
+                in_flight -= 1
+
+        rag._retrieve_context = _instrumented_retrieve
+
+        await rag.query("Q0", doc_limit=5)
+
+        assert max_in_flight == 1
+        assert order == ["Q0", "Q_empty", "Q_second", "Q_third"]
+        assert h["reflection_calls"][1]["previous_queries"] == [
+            "Q_empty", "Q_second", "Q_third",
+        ]
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "D1", "D2", "D3",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_repeated_and_variant_queries_filtered_across_hops_and_within_batch(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Retention policy": ["c1"],
+                "GDPR deletion": ["c2"],
+                "Legal hold exceptions": ["c3"],
+            },
+            chunks_by_id={"c1": "D1", "c2": "D2", "c3": "D3"},
+            reflections=[
+                {
+                    "status": "follow_up",
+                    "follow_up_queries": [
+                        "RETENTION   policy",
+                        "GDPR deletion",
+                        "gdpr   DELETION",
+                    ],
+                },
+                {
+                    "status": "follow_up",
+                    "follow_up_queries": [
+                        "gdpr deletion",
+                        "Legal hold exceptions",
+                    ],
+                },
+            ],
+            max_hops=3,
+        )
+
+        await rag.query("Retention policy", doc_limit=5)
+
+        assert h["extract_calls"] == [
+            "Retention policy",
+            "GDPR deletion",
+            "Legal hold exceptions",
+        ]
+        assert h["reflection_calls"][1]["previous_queries"] == ["GDPR deletion"]
+
+    @pytest.mark.asyncio
+    async def test_followup_batch_at_exact_safety_limit_succeeds(self):
+        queries = [f"FollowUp {i}" for i in range(_MAX_FOLLOW_UP_QUERIES_PER_HOP)]
+        matches = {"Root": ["c0"]}
+        chunks = {"c0": "D0"}
+        for i, q in enumerate(queries, start=1):
+            matches[q] = [f"c{i}"]
+            chunks[f"c{i}"] = f"D{i}"
+
+        rag, h = _make_orchestration_harness(
+            matches_by_query=matches,
+            chunks_by_id=chunks,
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": queries},
+            ],
+            max_hops=2,
+            total_doc_limit=20,
+        )
+
+        await rag.query("Root", doc_limit=5)
+
+        assert len(h["extract_calls"]) == 1 + _MAX_FOLLOW_UP_QUERIES_PER_HOP
+        assert len(h["prompt_client"].document_prompt.call_args.kwargs["documents"]) == (
+            1 + _MAX_FOLLOW_UP_QUERIES_PER_HOP
+        )
+
+    @pytest.mark.asyncio
+    async def test_followup_batch_exceeding_safety_limit_raises_without_truncating_or_synthesizing(self):
+        too_many = [f"FollowUp {i}" for i in range(_MAX_FOLLOW_UP_QUERIES_PER_HOP + 1)]
+        rag, h = _make_orchestration_harness(
+            matches_by_query={"Root": ["c0"]},
+            chunks_by_id={"c0": "D0"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": too_many},
+            ],
+            max_hops=2,
+        )
+
+        with pytest.raises(ValueError, match="exceeding the maximum allowed per hop"):
+            await rag.query("Root", doc_limit=5)
+
+        assert h["extract_calls"] == ["Root"]
+        h["prompt_client"].document_prompt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_followup_batch_cap_counts_executable_queries_after_deduplication(self):
+        unique_queries = [f"FollowUp {i}" for i in range(_MAX_FOLLOW_UP_QUERIES_PER_HOP)]
+        # 12 raw queries: 1 repeats root query, 1 is case/whitespace duplicate -> 10 executable
+        raw_queries = ["  root  ", *unique_queries, "followup   0"]
+        matches = {"Root": ["c0"]}
+        chunks = {"c0": "D0"}
+        for i, q in enumerate(unique_queries, start=1):
+            matches[q] = [f"c{i}"]
+            chunks[f"c{i}"] = f"D{i}"
+
+        rag, h = _make_orchestration_harness(
+            matches_by_query=matches,
+            chunks_by_id=chunks,
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": raw_queries},
+            ],
+            max_hops=2,
+            total_doc_limit=20,
+        )
+
+        await rag.query("Root", doc_limit=5)
+
+        assert h["extract_calls"] == ["Root", *unique_queries]
+
+
+class TestMultiHopStrictErrorHandlingAndProvenanceBoundary:
+
+    @pytest.mark.asyncio
+    async def test_reflection_failure_propagates_without_synthesis(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"]},
+            chunks_by_id={"c1": "D1"},
+            reflections=[RuntimeError("reflection service down")],
+            max_hops=2,
+        )
+
+        with pytest.raises(RuntimeError, match="reflection service down"):
+            await rag.query("Q0", doc_limit=5)
+
+        h["prompt_client"].document_prompt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_malformed_reflection_propagates_without_synthesis(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"]},
+            chunks_by_id={"c1": "D1"},
+            reflections=[
+                PromptResult(
+                    response_type="text",
+                    text="invalid json",
+                    in_token=30,
+                    out_token=5,
+                    model="reflect-model",
+                ),
+            ],
+            max_hops=2,
+        )
+
+        with pytest.raises(ValueError, match="Malformed reflection JSON"):
+            await rag.query("Q0", doc_limit=5)
+
+        h["prompt_client"].document_prompt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_second_query_in_batch_failure_aborts_without_synthesis(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Q0": ["c1"],
+                "Q1": ["c2"],
+                "Q2": RuntimeError("vector store timeout on Q2"),
+            },
+            chunks_by_id={"c1": "D1", "c2": "D2"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1", "Q2"]},
+            ],
+            max_hops=2,
+        )
+
+        with pytest.raises(RuntimeError, match="vector store timeout on Q2"):
+            await rag.query("Q0", doc_limit=5)
+
+        h["prompt_client"].document_prompt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_followup_keyword_librarian_embedding_and_reranker_failures_abort_without_synthesis(self):
+        # 1. Keyword failure on follow-up
+        rag_kw, h_kw = _make_orchestration_harness(
+            matches_by_query={},
+            kw_matches_by_query={
+                "Q0": ["c1"],
+                "Q1": RuntimeError("keyword backend down"),
+            },
+            chunks_by_id={"c1": "D1"},
+            reflections=[{"status": "follow_up", "follow_up_queries": ["Q1"]}],
+            max_hops=2,
+            retrieval_mode="keyword",
+        )
+        with pytest.raises(RuntimeError, match="keyword backend down"):
+            await rag_kw.query("Q0", doc_limit=5)
+        h_kw["prompt_client"].document_prompt.assert_not_awaited()
+
+        # 2. Librarian fetch failure on follow-up
+        rag_lib, h_lib = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"], "Q1": ["c2"]},
+            chunks_by_id={"c1": "D1", "c2": RuntimeError("librarian 503")},
+            reflections=[{"status": "follow_up", "follow_up_queries": ["Q1"]}],
+            max_hops=2,
+        )
+        with pytest.raises(RuntimeError, match="librarian 503"):
+            await rag_lib.query("Q0", doc_limit=5)
+        h_lib["prompt_client"].document_prompt.assert_not_awaited()
+
+        # 3. Embedding failure on follow-up
+        rag_emb, h_emb = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"]},
+            chunks_by_id={"c1": "D1"},
+            reflections=[{"status": "follow_up", "follow_up_queries": ["Q1"]}],
+            max_hops=2,
+        )
+        orig_embed = h_emb["embeddings_client"].embed.side_effect
+
+        async def _fail_on_q1(texts):
+            if texts == ["Q1"]:
+                raise RuntimeError("embeddings unavailable")
+            return await orig_embed(texts)
+
+        h_emb["embeddings_client"].embed.side_effect = _fail_on_q1
+        with pytest.raises(RuntimeError, match="embeddings unavailable"):
+            await rag_emb.query("Q0", doc_limit=5)
+        h_emb["prompt_client"].document_prompt.assert_not_awaited()
+
+        # 4. Reranker failure on follow-up
+        reranker = AsyncMock()
+        reranker.rerank.side_effect = [
+            [MagicMock(document_id="0", score=0.9)],
+            RuntimeError("reranker timeout"),
+        ]
+        rag_rr, h_rr = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"], "Q1": ["c2"]},
+            chunks_by_id={"c1": "D1", "c2": "D2"},
+            reflections=[{"status": "follow_up", "follow_up_queries": ["Q1"]}],
+            max_hops=2,
+            reranker_client=reranker,
+        )
+        with pytest.raises(RuntimeError, match="reranker timeout"):
+            await rag_rr.query("Q0", doc_limit=5)
+        h_rr["prompt_client"].document_prompt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_cancellation_during_followup_propagates_without_synthesis(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"], "Q1": ["c2"]},
+            chunks_by_id={"c1": "D1", "c2": "D2"},
+            reflections=[{"status": "follow_up", "follow_up_queries": ["Q1"]}],
+            max_hops=2,
+        )
+        orig_doc_query = h["doc_embeddings_client"].query.side_effect
+
+        async def _cancel_on_second(*args, **kwargs):
+            if len(h["doc_emb_calls"]) >= 1:
+                raise asyncio.CancelledError()
+            return await orig_doc_query(*args, **kwargs)
+
+        h["doc_embeddings_client"].query.side_effect = _cancel_on_second
+
+        with pytest.raises(asyncio.CancelledError):
+            await rag.query("Q0", doc_limit=5)
+
+        h["prompt_client"].document_prompt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_external_cancellation_during_hybrid_followup_cleans_up_concurrent_tasks(self):
+        both_started = asyncio.Event()
+        started = 0
+        cancelled_tasks = []
+
+        rag, h = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"]},
+            kw_matches_by_query={"Q0": ["c2"]},
+            chunks_by_id={"c1": "D1", "c2": "D2"},
+            reflections=[{"status": "follow_up", "follow_up_queries": ["Q1"]}],
+            max_hops=2,
+            retrieval_mode="hybrid",
+        )
+
+        orig_doc_query = h["doc_embeddings_client"].query.side_effect
+        orig_kw_query = h["kw_index_client"].query.side_effect
+
+        async def _slow_vec_on_followup(*args, **kwargs):
+            nonlocal started
+            if len(h["doc_emb_calls"]) >= 1:
+                started += 1
+                if started == 2:
+                    both_started.set()
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    cancelled_tasks.append("vector")
+                    raise
+            return await orig_doc_query(*args, **kwargs)
+
+        async def _slow_kw_on_followup(query, *args, **kwargs):
+            nonlocal started
+            if query == "Q1":
+                started += 1
+                if started == 2:
+                    both_started.set()
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    cancelled_tasks.append("keyword")
+                    raise
+            return await orig_kw_query(query, *args, **kwargs)
+
+        h["doc_embeddings_client"].query.side_effect = _slow_vec_on_followup
+        h["kw_index_client"].query.side_effect = _slow_kw_on_followup
+
+        task = asyncio.create_task(rag.query("Q0", doc_limit=5))
+        await asyncio.wait_for(both_started.wait(), timeout=2.0)
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert set(cancelled_tasks) == {"vector", "keyword"}
+        h["prompt_client"].document_prompt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_multihop_provenance_does_not_reuse_hop1_uris_on_followups(self):
+        rag, _ = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"], "Q1": ["c2"]},
+            chunks_by_id={"c1": "D1", "c2": "D2"},
+            reflections=[
+                {"status": "follow_up", "follow_up_queries": ["Q1"]},
+                {"status": "sufficient", "follow_up_queries": []},
+            ],
+            max_hops=3,
+        )
+
+        emitted_ids = []
+
+        async def _explain(triples, uri):
+            emitted_ids.append(uri)
+
+        await rag.query("Q0", doc_limit=5, explain_callback=_explain)
+
+        # Exactly 4 events: Question, Grounding (Hop 1), Exploration (Hop 1), Synthesis
+        # Follow-up Hop 2 must NOT re-emit colliding Grounding/Exploration URIs.
+        assert len(emitted_ids) == 4
+        assert len(set(emitted_ids)) == 4
+
+    @pytest.mark.asyncio
+    async def test_multihop_streaming_and_save_answer_preserve_behavior(self):
+        rag, h = _make_orchestration_harness(
+            matches_by_query={"Q0": ["c1"], "Q1": ["c2"]},
+            chunks_by_id={"c1": "D1", "c2": "D2"},
+            reflections=[{"status": "follow_up", "follow_up_queries": ["Q1"]}],
+            max_hops=2,
+        )
+
+        streamed = []
+        saved = []
+
+        async def _chunk_cb(text, end):
+            streamed.append((text, end))
+
+        async def _save_cb(doc_id, text):
+            saved.append((doc_id, text))
+
+        answer, usage = await rag.query(
+            "Q0",
+            doc_limit=5,
+            streaming=True,
+            chunk_callback=_chunk_cb,
+            save_answer_callback=_save_cb,
+        )
+
+        assert answer == "Stream done."
+        assert streamed == [("Stream ", False), ("done.", True)]
+        assert len(saved) == 1
+        assert saved[0][1] == "Stream done."
+        assert usage["in_token"] == 10 + 25 + 10 + 50
+        assert usage["out_token"] == 4 + 8 + 4 + 12
+        assert h["prompt_client"].document_prompt.call_args.kwargs["documents"] == [
+            "D1", "D2",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_concurrent_multihop_queries_have_isolated_state(self):
+        # Two overlapping multi-hop query() calls on the SAME MultiHopRag instance
+        rag, h = _make_orchestration_harness(
+            matches_by_query={
+                "Alpha": ["a1"],
+                "Alpha-follow": ["a2"],
+                "Beta": ["b1"],
+                "Beta-follow": ["b2"],
+            },
+            chunks_by_id={"a1": "A1", "a2": "A2", "b1": "B1", "b2": "B2"},
+            reflections=[],
+            max_hops=2,
+        )
+
+        async def _per_query_prompt(id, variables=None, timeout=600):
+            if id == "extract-concepts":
+                return PromptResult(
+                    response_type="text",
+                    text=variables["query"],
+                    in_token=1, out_token=1, model="m",
+                )
+            q = variables["query"]
+            await asyncio.sleep(0.01 if q == "Alpha" else 0.002)
+            return PromptResult(
+                response_type="json",
+                object={
+                    "status": "follow_up",
+                    "follow_up_queries": [f"{q}-follow"],
+                },
+                in_token=1, out_token=1, model="m",
+            )
+
+        async def _per_query_synth(query, documents, **kwargs):
+            return PromptResult(
+                response_type="text",
+                text=f"{query}:{'+'.join(documents)}",
+                in_token=1, out_token=1, model="m",
+            )
+
+        h["prompt_client"].prompt.side_effect = _per_query_prompt
+        h["prompt_client"].document_prompt.side_effect = _per_query_synth
+
+        (ans_a, _), (ans_b, _) = await asyncio.gather(
+            rag.query("Alpha", doc_limit=5),
+            rag.query("Beta", doc_limit=5),
+        )
+        assert ans_a == "Alpha:A1+A2"
+        assert ans_b == "Beta:B1+B2"

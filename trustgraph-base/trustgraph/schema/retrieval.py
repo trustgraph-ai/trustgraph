@@ -120,10 +120,10 @@ class DocumentRagResponse:
 class MultiHopRagQuery:
     query: str = ""
     collection: str = ""
-    doc_limit: int = 0            # chunks selected into synthesis prompt (0 = processor default)
+    doc_limit: int = 0            # chunks selected per retrieval operation (0 = processor default)
     fetch_limit: int = 0          # candidate pool fetched before reranking (0 = derive/default)
-    max_hops: int = 0             # max retrieval hops (0 = processor default; Part 1 supports max_hops <= 1)
-    total_doc_limit: int = 0      # overall cap on unique chunks passed to synthesis (0 = processor default)
+    max_hops: int = 0             # max retrieval hops (0 = processor default; >= 2 enables multi-hop)
+    total_doc_limit: int = 0      # strict cap on total unique chunks across all hops (0 = processor default)
     streaming: bool = False
 
 @dataclass

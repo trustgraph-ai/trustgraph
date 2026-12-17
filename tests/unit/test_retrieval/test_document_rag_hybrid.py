@@ -119,6 +119,41 @@ class TestRrfFuse:
         fused = rrf_fuse([[ChunkMatch(""), ChunkMatch("a")]], [1.0], 10)
         assert [m.chunk_id for m in fused] == ["a"]
 
+    def test_exclude_chunk_ids_none_preserves_default_behavior(self):
+        a, b, c = (ChunkMatch(x) for x in "abc")
+        default_fused = rrf_fuse([[a, b, c], [c, b, a]], [1.0, 1.0], 2)
+        explicit_none = rrf_fuse(
+            [[a, b, c], [c, b, a]], [1.0, 1.0], 2, exclude_chunk_ids=None,
+        )
+        assert [m.chunk_id for m in explicit_none] == [
+            m.chunk_id for m in default_fused
+        ]
+
+    def test_exclude_chunk_ids_filters_before_limit_without_starvation(self):
+        matches = [ChunkMatch(f"c{i}") for i in range(5)]
+        fused = rrf_fuse(
+            [matches], [1.0], 2, exclude_chunk_ids={"c0", "c1"},
+        )
+        assert [m.chunk_id for m in fused] == ["c2", "c3"]
+
+    def test_exclude_chunk_ids_preserves_original_rank_positions(self):
+        # In list 1 (weight 1.0), c_ex is rank 1 and c_after is rank 2 ->
+        # c_after keeps rank 2: score = 1/(K+2).
+        # In list 2 (weight 1.0), c_top is rank 1 -> score = 1/(K+1).
+        # If c_ex were removed before ranking, c_after would shift to rank 1
+        # and tie c_top (breaking tie in list-1 order: c_after before c_top).
+        # Preserving original ranks guarantees c_top strictly beats c_after.
+        c_ex = ChunkMatch("ex")
+        c_after = ChunkMatch("after")
+        c_top = ChunkMatch("top")
+        fused = rrf_fuse(
+            [[c_ex, c_after], [c_top]],
+            [1.0, 1.0],
+            10,
+            exclude_chunk_ids={"ex"},
+        )
+        assert [m.chunk_id for m in fused] == ["top", "after"]
+
 
 # ---------------------------------------------------------------------------
 # Mode dispatch through DocumentRag.query()

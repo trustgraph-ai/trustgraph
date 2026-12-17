@@ -52,7 +52,7 @@ class TestMultiHopRagGatewayWiring:
             "collection": "docs",
             "doc-limit": 8,
             "fetch-limit": 24,
-            "max-hops": 1,
+            "max-hops": 3,
             "total-doc-limit": 20,
             "streaming": True,
         })
@@ -61,13 +61,14 @@ class TestMultiHopRagGatewayWiring:
             collection="docs",
             doc_limit=8,
             fetch_limit=24,
-            max_hops=1,
+            max_hops=3,
             total_doc_limit=20,
             streaming=True,
         )
 
-        with pytest.raises(ValueError, match="max-hops"):
-            requestor.to_request({"query": "Bad hops", "max-hops": 3})
+        for bad_hops in (-1, True, "3", 2.5):
+            with pytest.raises(ValueError, match="max-hops"):
+                requestor.to_request({"query": "Bad hops", "max-hops": bad_hops})
 
         chunk_resp, chunk_fin = requestor.from_response(
             MultiHopRagResponse(

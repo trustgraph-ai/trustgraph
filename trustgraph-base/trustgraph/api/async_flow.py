@@ -639,10 +639,11 @@ class AsyncFlowInstance:
         total_doc_limit: int = 0,
     ) -> str:
         """
-        Execute a MultiHop RAG query (non-streaming; single-hop in Part 1).
+        Execute a MultiHop RAG query (non-streaming).
 
-        Numeric overrides default to ``0`` to use processor defaults. Values
-        of ``max_hops > 1`` raise ``ValueError`` in Part 1.
+        Numeric overrides default to ``0`` to use processor defaults; positive
+        integers override the processor defaults (``max_hops >= 2`` enables
+        iterative reflection and follow-up retrieval).
         """
         from .flow import build_multihop_rag_request
 

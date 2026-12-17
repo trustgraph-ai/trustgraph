@@ -1,6 +1,6 @@
 """
-MultiHop RAG service (Part 1: single-hop document retrieval and synthesis
-foundation; multi-hop iteration is deferred to Part 2).
+MultiHop RAG service for single-hop and iterative reflection-driven
+multi-hop document retrieval and synthesis.
 Input is query, output is response.
 
 Limit precedence & overrides:
@@ -10,8 +10,8 @@ Limit precedence & overrides:
 - Per-request numeric overrides equal to ``0`` defer to the processor's
   configured defaults; positive values override the corresponding default for
   that request.
-- Effective document selection is always capped by ``total_doc_limit``:
-  ``effective_doc_limit = min(doc_limit, total_doc_limit)``.
+- Per-retrieval selection is bounded by ``min(doc_limit, remaining_budget)``,
+  and accumulated unique chunks across all hops never exceed ``total_doc_limit``.
 """
 
 from __future__ import annotations
@@ -432,8 +432,9 @@ class Processor(FlowProcessor):
             '--max-hops',
             type=int,
             default=DEFAULT_MAX_HOPS,
-            help=f'Maximum retrieval hops; Part 1 implements single-hop '
-                 f'retrieval only (must be {DEFAULT_MAX_HOPS})',
+            help=f'Maximum retrieval hops (initial retrieval is Hop 1; '
+                 f'values >= 2 enable iterative reflection and follow-up '
+                 f'retrieval; default: {DEFAULT_MAX_HOPS})',
         )
 
         parser.add_argument(
