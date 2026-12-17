@@ -90,9 +90,12 @@ def _session_serving(pages):
     # entity-partition deletes apart from the collection-row deletes.
     session.prepare.side_effect = lambda *a, **k: MagicMock(name='prepared')
     session.execute.return_value = FakePagedResultSet(pages)
-    session.execute_async.side_effect = (
-        lambda *a, **k: FakeResponseFuture(pages[0] if pages else [])
-    )
+    def _execute_async(query, *a, **k):
+        if isinstance(query, str) and 'quads_by_collection' in query:
+            return FakeResponseFuture(pages[0] if pages else [])
+        return FakeResponseFuture([])
+
+    session.execute_async.side_effect = _execute_async
     return session
 
 
