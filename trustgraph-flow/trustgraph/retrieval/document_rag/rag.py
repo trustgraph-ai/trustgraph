@@ -269,6 +269,7 @@ class Processor(FlowProcessor):
                         response=response,
                         end_of_stream=True,
                         end_of_session=True,
+                        message_type="chunk",
                         error=None,
                         in_token=usage.get("in_token"),
                         out_token=usage.get("out_token"),
@@ -292,6 +293,7 @@ class Processor(FlowProcessor):
                     type = "document-rag-error",
                     message = str(e),
                 ),
+                end_of_session = True,
             )
 
             # If streaming was requested, indicate stream end
