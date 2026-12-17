@@ -276,14 +276,12 @@ class TestAgentKgExtractionEdgeCases:
             {"type": "relationship", "subject": "test", "predicate": "test", "object": "", "object-entity": True},
         ]
 
-        triples, contexts, _ = agent_extractor.process_extraction_data(data, metadata)
+        triples, contexts, extracted_triples = agent_extractor.process_extraction_data(data, metadata)
 
-        # Should handle empty strings by creating URIs (even if empty)
-        assert len(contexts) == 3
-
-        # Empty entity should create empty URI after encoding
-        empty_entity_context = next((ec for ec in contexts if ec.entity.iri == TRUSTGRAPH_ENTITIES), None)
-        assert empty_entity_context is not None
+        # Empty and whitespace-only entries should be skipped rather than emitting empty entity URIs
+        assert len(triples) == 0
+        assert len(contexts) == 0
+        assert len(extracted_triples) == 0
 
     def test_process_extraction_data_nested_json_in_strings(self, agent_extractor):
         """Test processing when definitions contain JSON-like strings"""
