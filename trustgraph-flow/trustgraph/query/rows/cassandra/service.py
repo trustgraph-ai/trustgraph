@@ -371,18 +371,20 @@ class Processor(FlowProcessor):
             if filter_value is None:
                 continue
 
-            # Parse filter key for operator
-            if '_' in filter_key:
-                parts = filter_key.rsplit('_', 1)
-                if parts[1] in ['gt', 'gte', 'lt', 'lte', 'contains', 'in', 'not', 'startsWith', 'endsWith', 'not_in']:
-                    field_name = parts[0]
-                    operator = parts[1]
-                else:
-                    field_name = filter_key
-                    operator = 'eq'
-            else:
-                field_name = filter_key
-                operator = 'eq'
+            # Parse filter key for operator (match longest suffixes first so
+            # multi-token operators like 'not_in' are checked before 'in')
+            field_name = filter_key
+            operator = 'eq'
+            for op in (
+                'not_in', 'startsWith', 'endsWith', 'contains',
+                'gte', 'lte', 'gt', 'lt', 'in', 'not',
+            ):
+                suffix = f'_{op}'
+                if filter_key.endswith(suffix):
+                    if len(filter_key) > len(suffix):
+                        field_name = filter_key[:-len(suffix)]
+                        operator = op
+                    break
 
             row_value = row_dict.get(field_name)
             if row_value is None:

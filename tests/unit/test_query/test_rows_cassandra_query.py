@@ -507,6 +507,101 @@ class TestFilterMatching:
         assert processor._matches_filters(row, {"status_in": ["active", "pending"]}, schema) is True
         assert processor._matches_filters(row, {"status_in": ["inactive", "deleted"]}, schema) is False
 
+    def test_matches_filters_not_in(self):
+        """Test not_in filter with simple and multi-underscore field names"""
+        processor = MagicMock()
+        processor._matches_filters = Processor._matches_filters.__get__(processor, Processor)
+
+        schema = RowSchema(
+            name="test",
+            fields=[
+                Field(name="status", type="string"),
+                Field(name="order_status", type="string"),
+            ],
+        )
+
+        row = {"status": "active", "order_status": "shipped"}
+
+        assert processor._matches_filters(row, {"status_not_in": ["inactive", "deleted"]}, schema) is True
+        assert processor._matches_filters(row, {"status_not_in": ["active", "pending"]}, schema) is False
+
+        assert processor._matches_filters(row, {"order_status_not_in": ["cancelled", "refunded"]}, schema) is True
+        assert processor._matches_filters(row, {"order_status_not_in": ["shipped", "delivered"]}, schema) is False
+
+    def test_matches_filters_not_in_from_parse_where_clause(self):
+        """Test end-to-end not_in filter from parse_where_clause into _matches_filters"""
+        from types import SimpleNamespace
+        from trustgraph.query.graphql.filters import parse_where_clause
+        from trustgraph.query.graphql.types import StringFilter
+
+        processor = MagicMock()
+        processor._matches_filters = Processor._matches_filters.__get__(processor, Processor)
+
+        schema = RowSchema(
+            name="orders",
+            fields=[
+                Field(name="status", type="string"),
+                Field(name="order_status", type="string"),
+            ],
+        )
+
+        where = SimpleNamespace(
+            status=StringFilter(not_in=["inactive", "deleted"]),
+            order_status=StringFilter(not_in=["cancelled"]),
+        )
+        filters = parse_where_clause(where)
+        assert filters == {
+            "status_not_in": ["inactive", "deleted"],
+            "order_status_not_in": ["cancelled"],
+        }
+
+        assert processor._matches_filters(
+            {"status": "active", "order_status": "shipped"}, filters, schema
+        ) is True
+        assert processor._matches_filters(
+            {"status": "deleted", "order_status": "shipped"}, filters, schema
+        ) is False
+        assert processor._matches_filters(
+            {"status": "active", "order_status": "cancelled"}, filters, schema
+        ) is False
+
+    def test_matches_filters_not_and_multi_underscore_operators(self):
+        """Test not, startsWith, endsWith, and multi-underscore fields with operators"""
+        processor = MagicMock()
+        processor._matches_filters = Processor._matches_filters.__get__(processor, Processor)
+
+        schema = RowSchema(
+            name="test",
+            fields=[
+                Field(name="status", type="string"),
+                Field(name="item_price", type="float"),
+                Field(name="item_name", type="string"),
+            ],
+        )
+
+        row = {"status": "active", "item_price": "100.0", "item_name": "pro_widget_v2"}
+
+        # not operator
+        assert processor._matches_filters(row, {"status_not": "inactive"}, schema) is True
+        assert processor._matches_filters(row, {"status_not": "active"}, schema) is False
+
+        # startsWith / endsWith / contains on multi-underscore field
+        assert processor._matches_filters(row, {"item_name_startsWith": "pro_"}, schema) is True
+        assert processor._matches_filters(row, {"item_name_startsWith": "basic_"}, schema) is False
+        assert processor._matches_filters(row, {"item_name_endsWith": "_v2"}, schema) is True
+        assert processor._matches_filters(row, {"item_name_endsWith": "_v1"}, schema) is False
+        assert processor._matches_filters(row, {"item_name_contains": "widget"}, schema) is True
+
+        # eq / in / gt / gte on multi-underscore fields
+        assert processor._matches_filters(row, {"item_name": "pro_widget_v2"}, schema) is True
+        assert processor._matches_filters(row, {"item_name_in": ["pro_widget_v2", "other"]}, schema) is True
+        assert processor._matches_filters(row, {"item_price_gt": 50}, schema) is True
+        assert processor._matches_filters(row, {"item_price_gte": 100}, schema) is True
+
+        # Bare operator-shaped key with empty prefix falls back to eq
+        assert processor._matches_filters({"_not_in": "raw"}, {"_not_in": "raw"}, schema) is True
+        assert processor._matches_filters({"_not_in": "raw"}, {"_not_in": "other"}, schema) is False
+
 
 class TestIndexedFieldFiltering:
     """Test that only indexed or primary key fields can be directly filtered"""
