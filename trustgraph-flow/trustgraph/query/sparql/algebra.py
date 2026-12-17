@@ -325,22 +325,80 @@ async def _evaluate_with_bindings(node, bindings, tc, collection, limit,
                                   user_context, graph):
     """Evaluate a node with pre-seeded variable bindings.
 
-    For BGP nodes, the bindings are injected so _resolve_term sees them,
-    turning wildcard queries into selective ones.  For other node types,
-    evaluate normally and merge/filter against the bindings.
+    Pushes bindings down through BGP, Filter, Join, Union, Project, Graph,
+    and Extend so outer variables are visible inside nested patterns (such as
+    EXISTS / NOT EXISTS) and BGP lookups become selective.  For other node
+    types, evaluate normally and merge/filter against the bindings.
     """
-    if isinstance(node, CompValue) and node.name == "BGP":
-        async for sol in _eval_bgp_with_bindings(
-            node, bindings, tc, collection, limit, user_context, graph
-        ):
-            yield sol
-    else:
-        async for sol in evaluate(
-            node, tc, collection, limit, user_context, graph
-        ):
-            merged = _merge_compatible(bindings, sol)
-            if merged is not None:
-                yield merged
+    if isinstance(node, CompValue):
+        name = node.name
+        if name == "BGP":
+            async for sol in _eval_bgp_with_bindings(
+                node, bindings, tc, collection, limit, user_context, graph
+            ):
+                yield sol
+            return
+        if name == "Filter":
+            async for sol in _eval_filter(
+                node, tc, collection, limit, user_context, graph,
+                bindings=bindings,
+            ):
+                yield sol
+            return
+        if name == "Extend":
+            async for sol in _eval_extend(
+                node, tc, collection, limit, user_context, graph,
+                bindings=bindings,
+            ):
+                yield sol
+            return
+        if name == "Join":
+            count = 0
+            async for sol1 in _evaluate_with_bindings(
+                node.p1, bindings, tc, collection, limit, user_context, graph
+            ):
+                async for sol2 in _evaluate_with_bindings(
+                    node.p2, sol1, tc, collection, limit, user_context, graph
+                ):
+                    yield sol2
+                    count += 1
+                    if count >= limit:
+                        return
+            return
+        if name == "Union":
+            async for sol in _evaluate_with_bindings(
+                node.p1, bindings, tc, collection, limit, user_context, graph
+            ):
+                yield sol
+            async for sol in _evaluate_with_bindings(
+                node.p2, bindings, tc, collection, limit, user_context, graph
+            ):
+                yield sol
+            return
+        if name == "Project":
+            variables = [str(v) for v in node.PV]
+            async for sol in _evaluate_with_bindings(
+                node.p, bindings, tc, collection, limit, user_context, graph
+            ):
+                projected = {v: sol[v] for v in variables if v in sol}
+                merged = _merge_compatible(bindings, projected)
+                if merged is not None:
+                    yield merged
+            return
+        if name == "Graph":
+            async for sol in _eval_graph(
+                node, tc, collection, limit, user_context, graph,
+                bindings=bindings,
+            ):
+                yield sol
+            return
+
+    async for sol in evaluate(
+        node, tc, collection, limit, user_context, graph
+    ):
+        merged = _merge_compatible(bindings, sol)
+        if merged is not None:
+            yield merged
 
 
 async def _eval_bgp_with_bindings(node, bindings, tc, collection, limit,
@@ -518,13 +576,15 @@ async def _eval_union(node, tc, collection, limit, user_context, graph):
 async def _check_exists(graph_node, sol, tc, collection, limit,
                         user_context, graph):
     """Evaluate an EXISTS graph pattern against a solution."""
-    async for r in evaluate(graph_node, tc, collection, limit, user_context,
-                            graph):
-        shared = set(sol.keys()) & set(r.keys())
+    seeded = {k: v for k, v in sol.items() if v is not None}
+    async for r in _evaluate_with_bindings(
+        graph_node, seeded, tc, collection, limit, user_context, graph
+    ):
+        shared = set(seeded.keys()) & set(r.keys())
         if all(
-            _term_key(sol[v]) == _term_key(r[v])
+            _term_key(seeded[v]) == _term_key(r[v])
             for v in shared
-            if sol.get(v) is not None and r.get(v) is not None
+            if r.get(v) is not None
         ):
             return True
     return False
@@ -560,7 +620,8 @@ async def _pre_eval_exists(expr, sol, tc, collection, limit, user_context,
                     )
 
 
-async def _eval_filter(node, tc, collection, limit, user_context, graph):
+async def _eval_filter(node, tc, collection, limit, user_context, graph,
+                       bindings=None):
     expr = node.expr
     exists_cache = {}
 
@@ -568,8 +629,14 @@ async def _eval_filter(node, tc, collection, limit, user_context, graph):
         key = id(graph_node), id(sol)
         return exists_cache.get(key, False)
 
-    async for sol in evaluate(node.p, tc, collection, limit, user_context,
-                              graph):
+    source = (
+        _evaluate_with_bindings(
+            node.p, bindings, tc, collection, limit, user_context, graph
+        )
+        if bindings is not None
+        else evaluate(node.p, tc, collection, limit, user_context, graph)
+    )
+    async for sol in source:
         exists_cache.clear()
         await _pre_eval_exists(
             expr, sol, tc, collection, limit, user_context, exists_cache,
@@ -579,7 +646,8 @@ async def _eval_filter(node, tc, collection, limit, user_context, graph):
             yield sol
 
 
-async def _eval_extend(node, tc, collection, limit, user_context, graph):
+async def _eval_extend(node, tc, collection, limit, user_context, graph,
+                       bindings=None):
     var_name = str(node.var)
     expr = node.expr
     exists_cache = {}
@@ -588,8 +656,14 @@ async def _eval_extend(node, tc, collection, limit, user_context, graph):
         key = id(graph_node), id(sol)
         return exists_cache.get(key, False)
 
-    async for sol in evaluate(node.p, tc, collection, limit, user_context,
-                              graph):
+    source = (
+        _evaluate_with_bindings(
+            node.p, bindings, tc, collection, limit, user_context, graph
+        )
+        if bindings is not None
+        else evaluate(node.p, tc, collection, limit, user_context, graph)
+    )
+    async for sol in source:
         exists_cache.clear()
         await _pre_eval_exists(
             expr, sol, tc, collection, limit, user_context, exists_cache,
@@ -598,18 +672,28 @@ async def _eval_extend(node, tc, collection, limit, user_context, graph):
         val = evaluate_expression(expr, sol, exists_cb=exists_cb)
         new_sol = dict(sol)
         if isinstance(val, Term):
-            new_sol[var_name] = val
+            bound_val = val
         elif isinstance(val, bool):
-            new_sol[var_name] = Term(
+            bound_val = Term(
                 type=LITERAL, value=str(val).lower(),
                 datatype="http://www.w3.org/2001/XMLSchema#boolean"
             )
         elif isinstance(val, (int, float)):
-            new_sol[var_name] = Term(type=LITERAL, value=str(val))
+            bound_val = Term(type=LITERAL, value=str(val))
         elif isinstance(val, str):
-            new_sol[var_name] = Term(type=LITERAL, value=val)
+            bound_val = Term(type=LITERAL, value=val)
         elif val is not None:
-            new_sol[var_name] = Term(type=LITERAL, value=str(val))
+            bound_val = Term(type=LITERAL, value=str(val))
+        else:
+            bound_val = None
+        if bound_val is not None:
+            if (
+                bindings is not None
+                and var_name in bindings
+                and _term_key(bindings[var_name]) != _term_key(bound_val)
+            ):
+                continue
+            new_sol[var_name] = bound_val
         yield new_sol
 
 
@@ -670,19 +754,41 @@ async def _eval_aggregate_join(node, tc, collection, limit, user_context,
         yield new_sol
 
 
-async def _eval_graph(node, tc, collection, limit, user_context, graph):
+async def _eval_graph(node, tc, collection, limit, user_context, graph,
+                      bindings=None):
     term = node.term
 
     if isinstance(term, URIRef):
         base_iri, version_str = _parse_graph_version(str(term))
 
         scoped_tc = _GraphScopedClient(tc, graph=base_iri, version=version_str)
-        async for sol in evaluate(node.p, scoped_tc, collection, limit,
-                                  user_context, base_iri):
+        source = (
+            _evaluate_with_bindings(
+                node.p, bindings, scoped_tc, collection, limit,
+                user_context, base_iri
+            )
+            if bindings is not None
+            else evaluate(
+                node.p, scoped_tc, collection, limit, user_context, base_iri
+            )
+        )
+        async for sol in source:
             yield sol
 
     elif isinstance(term, Variable):
         var_name = str(term)
+
+        if bindings is not None and var_name in bindings:
+            g_term = bindings[var_name]
+            g_val = g_term.iri if g_term.type == IRI else g_term.value
+            scoped_tc = _GraphScopedClient(tc, graph=g_val)
+            async for sol in _evaluate_with_bindings(
+                node.p, bindings, scoped_tc, collection, limit,
+                user_context, g_val
+            ):
+                sol[var_name] = g_term
+                yield sol
+            return
 
         version_map = await tc.version_map(collection)
         graphs = set(version_map.keys())
@@ -693,14 +799,30 @@ async def _eval_graph(node, tc, collection, limit, user_context, graph):
                 type=LITERAL, value=""
             )
             scoped_tc = _GraphScopedClient(tc, graph=g_val)
-            async for sol in evaluate(node.p, scoped_tc, collection, limit,
-                                      user_context, g_val):
+            if bindings is not None:
+                g_bindings = dict(bindings)
+                g_bindings[var_name] = g_term
+                source = _evaluate_with_bindings(
+                    node.p, g_bindings, scoped_tc, collection, limit,
+                    user_context, g_val
+                )
+            else:
+                source = evaluate(
+                    node.p, scoped_tc, collection, limit, user_context, g_val
+                )
+            async for sol in source:
                 sol[var_name] = g_term
                 yield sol
 
     else:
-        async for sol in evaluate(node.p, tc, collection, limit,
-                                  user_context, graph):
+        source = (
+            _evaluate_with_bindings(
+                node.p, bindings, tc, collection, limit, user_context, graph
+            )
+            if bindings is not None
+            else evaluate(node.p, tc, collection, limit, user_context, graph)
+        )
+        async for sol in source:
             yield sol
 
 
