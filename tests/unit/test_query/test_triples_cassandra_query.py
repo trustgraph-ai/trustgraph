@@ -798,3 +798,183 @@ class TestCassandraQueryPerformanceOptimizations:
             assert triple.p.type == IRI
             assert triple.o.iri == 'http://example.com/Person'  # URIs use .iri
             assert triple.o.type == IRI
+
+
+class TestCassandraHandleDelete:
+    """Test cases for handle_delete graph scoping in Cassandra query processor"""
+
+    @staticmethod
+    def _make_row(p, o, g):
+        row = MagicMock()
+        row.p = p
+        row.o = o
+        row.g = g
+        row.otype = 'l'
+        row.dtype = ''
+        row.lang = ''
+        return row
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.query.triples.cassandra.service.EntityCentricKnowledgeGraph')
+    async def test_pattern_delete_scopes_to_named_graph_when_g_is_none(self, mock_kg_class):
+        """Pattern deletion with g=None must scope query_triples to request.named_graph."""
+        from trustgraph.schema import TriplesQueryRequest, Term, IRI
+
+        all_rows = [
+            self._make_row('http://example.com/p', 'default_val', ''),
+            self._make_row('http://example.com/p', 'source_val', 'urn:graph:source'),
+            self._make_row('http://example.com/p', 'other_val', 'urn:graph:other'),
+        ]
+
+        async def get_s_side_effect(collection, s, g=None, version=None, limit=0):
+            if g is None:
+                return all_rows
+            return [r for r in all_rows if r.g == g]
+
+        mock_tg = MagicMock()
+        mock_tg.get_s = AsyncMock(side_effect=get_s_side_effect)
+        mock_tg.bootstrap_graph_version = AsyncMock(return_value=1)
+        mock_tg.insert = AsyncMock()
+        mock_kg_class.return_value = mock_tg
+
+        processor = Processor(taskgroup=MagicMock(), cassandra_host='localhost')
+        request = TriplesQueryRequest(
+            collection='test_collection',
+            operation='delete',
+            s=Term(type=IRI, iri='http://example.com/entity'),
+            g=None,
+            named_graph='urn:graph:source',
+            limit=100,
+        )
+
+        await processor.handle_delete('test_user', request)
+
+        mock_tg.get_s.assert_called_once_with(
+            'test_collection',
+            'http://example.com/entity',
+            g='urn:graph:source',
+            version=None,
+            limit=100,
+        )
+        mock_tg.insert.assert_called_once_with(
+            'test_collection',
+            'http://example.com/entity',
+            'http://example.com/p',
+            'source_val',
+            'urn:graph:source',
+            1,
+            True,
+            otype='l',
+            dtype='',
+            lang='',
+        )
+        assert request.g is None
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.query.triples.cassandra.service.EntityCentricKnowledgeGraph')
+    async def test_pattern_delete_scopes_to_default_graph_when_named_graph_empty(self, mock_kg_class):
+        """Pattern deletion with g=None and named_graph='' only deletes from the default graph."""
+        from trustgraph.schema import TriplesQueryRequest, Term, IRI
+
+        all_rows = [
+            self._make_row('http://example.com/p', 'default_val', ''),
+            self._make_row('http://example.com/p', 'source_val', 'urn:graph:source'),
+        ]
+
+        async def get_s_side_effect(collection, s, g=None, version=None, limit=0):
+            if g is None:
+                return all_rows
+            return [r for r in all_rows if r.g == g]
+
+        mock_tg = MagicMock()
+        mock_tg.get_s = AsyncMock(side_effect=get_s_side_effect)
+        mock_tg.bootstrap_graph_version = AsyncMock(return_value=1)
+        mock_tg.insert = AsyncMock()
+        mock_kg_class.return_value = mock_tg
+
+        processor = Processor(taskgroup=MagicMock(), cassandra_host='localhost')
+        request = TriplesQueryRequest(
+            collection='test_collection',
+            operation='delete',
+            s=Term(type=IRI, iri='http://example.com/entity'),
+            g=None,
+            named_graph='',
+            limit=100,
+        )
+
+        await processor.handle_delete('test_user', request)
+
+        mock_tg.get_s.assert_called_once_with(
+            'test_collection',
+            'http://example.com/entity',
+            g='',
+            version=None,
+            limit=100,
+        )
+        mock_tg.insert.assert_called_once_with(
+            'test_collection',
+            'http://example.com/entity',
+            'http://example.com/p',
+            'default_val',
+            '',
+            1,
+            True,
+            otype='l',
+            dtype='',
+            lang='',
+        )
+        assert request.g is None
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.query.triples.cassandra.service.EntityCentricKnowledgeGraph')
+    async def test_pattern_delete_preserves_explicit_g(self, mock_kg_class):
+        """Pattern deletion preserves request.g when explicitly specified."""
+        from trustgraph.schema import TriplesQueryRequest, Term, IRI
+
+        all_rows = [
+            self._make_row('http://example.com/p', 'source_val', 'urn:graph:source'),
+            self._make_row('http://example.com/p', 'explicit_val', 'urn:graph:explicit'),
+        ]
+
+        async def get_s_side_effect(collection, s, g=None, version=None, limit=0):
+            if g is None:
+                return all_rows
+            return [r for r in all_rows if r.g == g]
+
+        mock_tg = MagicMock()
+        mock_tg.get_s = AsyncMock(side_effect=get_s_side_effect)
+        mock_tg.bootstrap_graph_version = AsyncMock(return_value=2)
+        mock_tg.insert = AsyncMock()
+        mock_kg_class.return_value = mock_tg
+
+        processor = Processor(taskgroup=MagicMock(), cassandra_host='localhost')
+        request = TriplesQueryRequest(
+            collection='test_collection',
+            operation='delete',
+            s=Term(type=IRI, iri='http://example.com/entity'),
+            g='urn:graph:explicit',
+            named_graph='urn:graph:source',
+            limit=100,
+        )
+
+        await processor.handle_delete('test_user', request)
+
+        mock_tg.get_s.assert_called_once_with(
+            'test_collection',
+            'http://example.com/entity',
+            g='urn:graph:explicit',
+            version=None,
+            limit=100,
+        )
+        mock_tg.insert.assert_called_once_with(
+            'test_collection',
+            'http://example.com/entity',
+            'http://example.com/p',
+            'explicit_val',
+            'urn:graph:explicit',
+            2,
+            True,
+            otype='l',
+            dtype='',
+            lang='',
+        )
