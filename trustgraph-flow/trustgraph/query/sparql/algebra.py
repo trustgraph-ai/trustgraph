@@ -560,6 +560,7 @@ async def _eval_filter(node, tc, collection, limit, user_context, graph):
 
     async for sol in evaluate(node.p, tc, collection, limit, user_context,
                               graph):
+        exists_cache.clear()
         await _pre_eval_exists(
             expr, sol, tc, collection, limit, user_context, exists_cache,
             graph
@@ -579,6 +580,7 @@ async def _eval_extend(node, tc, collection, limit, user_context, graph):
 
     async for sol in evaluate(node.p, tc, collection, limit, user_context,
                               graph):
+        exists_cache.clear()
         await _pre_eval_exists(
             expr, sol, tc, collection, limit, user_context, exists_cache,
             graph

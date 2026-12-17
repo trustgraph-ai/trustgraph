@@ -903,3 +903,128 @@ class TestGroupConcat:
     @pytest.mark.asyncio
     async def test_empty_separator(self):
         assert await self.concat('GROUP_CONCAT(?v; SEPARATOR="")') == "ab"
+
+
+class TestExistsCachePerSolution:
+    """Regression tests ensuring EXISTS/NOT EXISTS cache is cleared per solution.
+
+    When earlier solutions are discarded (failing FILTER or copied by Extend),
+    CPython's dict free-list reuses their id(sol) for subsequent solutions.
+    Caching by (id(graph), id(sol)) across iterations would return stale
+    results for later unrelated bindings.
+    """
+
+    @staticmethod
+    def _make_exists_tc(items, flags):
+        type_pred = "http://ex/type"
+        flag_pred = "http://ex/flag"
+
+        class FakeTriplesClient:
+            async def query_gen(self, **kwargs):
+                p = kwargs.get("p")
+                s = kwargs.get("s")
+                if p and p.iri == type_pred:
+                    for t in items:
+                        yield t
+                elif p and p.iri == flag_pred:
+                    for t in flags:
+                        if s is None or t.s.iri == s.iri:
+                            yield t
+
+        return FakeTriplesClient()
+
+    @pytest.mark.asyncio
+    async def test_filter_exists_does_not_reuse_stale_cache_across_solutions(self):
+        type_pred = iri("http://ex/type")
+        flag_pred = iri("http://ex/flag")
+        item_cls = iri("http://ex/Item")
+
+        # First 50 items lack the flag (fail FILTER, freeing their solution
+        # dicts); next 50 have the flag and reuse freed dict addresses.
+        items = [
+            make_triple(iri(f"http://ex/item{i}"), type_pred, item_cls)
+            for i in range(100)
+        ]
+        flags = [
+            make_triple(iri(f"http://ex/item{i}"), flag_pred, lit("yes"))
+            for i in range(50, 100)
+        ]
+
+        query = (
+            "SELECT ?s WHERE { "
+            "?s <http://ex/type> <http://ex/Item> . "
+            "FILTER EXISTS { ?s <http://ex/flag> ?f } "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_exists_tc(items, flags),
+            collection="default",
+        )
+        got = [sol["s"].iri for sol in solutions]
+        assert got == [f"http://ex/item{i}" for i in range(50, 100)]
+
+    @pytest.mark.asyncio
+    async def test_filter_not_exists_does_not_reuse_stale_cache_across_solutions(self):
+        type_pred = iri("http://ex/type")
+        flag_pred = iri("http://ex/flag")
+        item_cls = iri("http://ex/Item")
+
+        # First 50 items have the flag (fail NOT EXISTS, freeing their
+        # solution dicts); next 50 lack the flag and reuse freed dict addresses.
+        items = [
+            make_triple(iri(f"http://ex/item{i}"), type_pred, item_cls)
+            for i in range(100)
+        ]
+        flags = [
+            make_triple(iri(f"http://ex/item{i}"), flag_pred, lit("yes"))
+            for i in range(50)
+        ]
+
+        query = (
+            "SELECT ?s WHERE { "
+            "?s <http://ex/type> <http://ex/Item> . "
+            "FILTER NOT EXISTS { ?s <http://ex/flag> ?f } "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_exists_tc(items, flags),
+            collection="default",
+        )
+        got = [sol["s"].iri for sol in solutions]
+        assert got == [f"http://ex/item{i}" for i in range(50, 100)]
+
+    @pytest.mark.asyncio
+    async def test_bind_exists_does_not_reuse_stale_cache_across_solutions(self):
+        type_pred = iri("http://ex/type")
+        flag_pred = iri("http://ex/flag")
+        item_cls = iri("http://ex/Item")
+
+        # Extend copies each sol into new_sol and discards sol; combined with
+        # a downstream FILTER that drops the first 50 false rows, both dicts
+        # are freed so CPython reuses earlier sol dict addresses for later rows.
+        items = [
+            make_triple(iri(f"http://ex/item{i}"), type_pred, item_cls)
+            for i in range(100)
+        ]
+        flags = [
+            make_triple(iri(f"http://ex/item{i}"), flag_pred, lit("yes"))
+            for i in range(50, 100)
+        ]
+
+        query = (
+            "SELECT ?s ?has_flag WHERE { "
+            "?s <http://ex/type> <http://ex/Item> . "
+            "BIND(EXISTS { ?s <http://ex/flag> ?f } AS ?has_flag) . "
+            "FILTER(?has_flag) "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_exists_tc(items, flags),
+            collection="default",
+        )
+        got = [sol["s"].iri for sol in solutions]
+        assert got == [f"http://ex/item{i}" for i in range(50, 100)]
+        assert all(sol["has_flag"].value == "true" for sol in solutions)
