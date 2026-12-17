@@ -1028,3 +1028,146 @@ class TestExistsCachePerSolution:
         got = [sol["s"].iri for sol in solutions]
         assert got == [f"http://ex/item{i}" for i in range(50, 100)]
         assert all(sol["has_flag"].value == "true" for sol in solutions)
+
+
+class TestBgpRepeatedVariables:
+    """Regression tests for repeated variables within a single BGP triple pattern."""
+
+    @pytest.mark.asyncio
+    async def test_single_pattern_subject_equals_object(self):
+        """?x <http://ex/knows> ?x must reject (alice, knows, bob) and accept (alice, knows, alice)."""
+        alice = iri("http://ex/alice")
+        bob = iri("http://ex/bob")
+        knows = iri("http://ex/knows")
+
+        tc = make_tc(query_return=[
+            make_triple(alice, knows, bob),
+            make_triple(alice, knows, alice),
+            make_triple(bob, knows, alice),
+        ])
+
+        bgp = make_bgp(
+            (Variable("x"), URIRef("http://ex/knows"), Variable("x")),
+        )
+
+        solutions = await materialise(bgp, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert solutions[0]["x"].iri == "http://ex/alice"
+
+    @pytest.mark.asyncio
+    async def test_single_pattern_subject_equals_predicate(self):
+        """?x ?x ?y must only match triples where subject == predicate."""
+        pred = iri("http://ex/selfPred")
+        other = iri("http://ex/other")
+
+        tc = make_tc(query_return=[
+            make_triple(other, pred, lit("wrong")),
+            make_triple(pred, pred, lit("right")),
+        ])
+
+        bgp = make_bgp(
+            (Variable("x"), Variable("x"), Variable("y")),
+        )
+
+        solutions = await materialise(bgp, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert solutions[0]["x"].iri == "http://ex/selfPred"
+        assert solutions[0]["y"].value == "right"
+
+    @pytest.mark.asyncio
+    async def test_multi_triple_bgp_with_repeated_variable_in_non_last_pattern(self):
+        """Repeated variable in an intermediate (non-last) BGP pattern must filter mismatches."""
+        alice = iri("http://ex/alice")
+        bob = iri("http://ex/bob")
+        knows = iri("http://ex/knows")
+        label = iri("http://ex/label")
+
+        async def mock_query(**kwargs):
+            p = kwargs.get("p")
+            s = kwargs.get("s")
+            if p and p.iri == "http://ex/knows":
+                return [
+                    make_triple(alice, knows, bob),
+                    make_triple(alice, knows, alice),
+                ]
+            if p and p.iri == "http://ex/label":
+                if s and s.iri == "http://ex/alice":
+                    return [make_triple(alice, label, lit("Alice"))]
+                if s and s.iri == "http://ex/bob":
+                    return [make_triple(bob, label, lit("Bob"))]
+            return []
+
+        tc = make_tc(query_side_effect=mock_query)
+
+        # Both patterns have selectivity 1 (one concrete predicate each), so
+        # pattern 0 (?x knows ?x) runs first as a non-last pattern, then
+        # pattern 1 (?x label ?name) runs as the last pattern.
+        bgp = make_bgp(
+            (Variable("x"), URIRef("http://ex/knows"), Variable("x")),
+            (Variable("x"), URIRef("http://ex/label"), Variable("name")),
+        )
+
+        solutions = await materialise(bgp, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert solutions[0]["x"].iri == "http://ex/alice"
+        assert solutions[0]["name"].value == "Alice"
+
+    @pytest.mark.asyncio
+    async def test_bgp_with_bindings_repeated_variable_single_and_multi_pattern(self):
+        """VALUES bind-join (_eval_bgp_with_bindings) must enforce repeated-variable consistency."""
+        alice = iri("http://ex/alice")
+        bob = iri("http://ex/bob")
+        knows = iri("http://ex/knows")
+        label = iri("http://ex/label")
+
+        async def mock_query(**kwargs):
+            p = kwargs.get("p")
+            s = kwargs.get("s")
+            if p and p.iri == "http://ex/knows":
+                return [
+                    make_triple(alice, knows, bob),
+                    make_triple(alice, knows, alice),
+                ]
+            all_labels = [
+                make_triple(alice, label, lit("Alice")),
+                make_triple(bob, label, lit("Bob")),
+            ]
+            if p is None or p.iri == "http://ex/label":
+                if s is None:
+                    return all_labels
+                return [t for t in all_labels if t.s.iri == s.iri]
+            return []
+
+        tc = make_tc(query_side_effect=mock_query)
+
+        # Single-pattern BGP inside VALUES bind-join (is_last branch)
+        q_single = (
+            "SELECT ?x WHERE { "
+            "VALUES ?p { <http://ex/knows> } "
+            "?x ?p ?x . "
+            "}"
+        )
+        sols_single = await materialise(
+            parse_sparql(q_single).algebra, tc, collection="default",
+        )
+        assert [s["x"].iri for s in sols_single] == ["http://ex/alice"]
+
+        # Multi-pattern BGP inside VALUES bind-join: ?x ?p ?x has selectivity 1
+        # (?p bound by VALUES) while ?x ?q ?name has selectivity 0, so ?x ?p ?x
+        # runs first in the non-last branch of _eval_bgp_with_bindings.
+        q_multi = (
+            "SELECT ?x ?name WHERE { "
+            "VALUES ?p { <http://ex/knows> } "
+            "?x ?p ?x . "
+            "?x ?q ?name . "
+            "}"
+        )
+        sols_multi = await materialise(
+            parse_sparql(q_multi).algebra, tc, collection="default",
+        )
+        assert len(sols_multi) == 1
+        assert sols_multi[0]["x"].iri == "http://ex/alice"
+        assert sols_multi[0]["name"].value == "Alice"
