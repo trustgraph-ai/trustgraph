@@ -769,7 +769,7 @@ class Processor(FlowProcessor):
                     if resp.is_final:
                         outputs_to_finalize = (
                             set(artifacts.keys())
-                            or seen_outputs[step_id]
+                            | seen_outputs[step_id]
                         )
 
                         for output_name in outputs_to_finalize:
@@ -780,6 +780,8 @@ class Processor(FlowProcessor):
                                 (step_id, output_name), [],
                             )
                             for target_sid, _ in targets:
+                                if step_total_final.get(target_sid):
+                                    continue
                                 all_done = all(
                                     (src, out) in finalized
                                     for _, (src, out)
