@@ -299,7 +299,7 @@ class LibraryTableStore:
                 id, workspace, time, kind, title, comments, metadata, tags,
                 object_id, parent_id, document_type
             FROM document
-            WHERE parent_id = ?
+            WHERE workspace = ? AND parent_id = ?
             ALLOW FILTERING
         """)
 
@@ -428,16 +428,16 @@ class LibraryTableStore:
 
         return lst
 
-    async def list_children(self, parent_id):
-        """List all child documents for a given parent document ID."""
+    async def list_children(self, workspace, parent_id):
+        """List all child documents for a given parent document ID in a workspace."""
 
-        logger.debug(f"List children for parent {parent_id}")
+        logger.debug(f"List children for parent {parent_id} in workspace {workspace}")
 
         try:
             rows = await async_execute(
                 self.cassandra,
                 self.list_children_stmt,
-                (parent_id,),
+                (workspace, parent_id),
             )
         except Exception:
             logger.error("Exception occurred", exc_info=True)
