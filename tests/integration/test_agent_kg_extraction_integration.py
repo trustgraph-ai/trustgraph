@@ -276,9 +276,14 @@ class TestAgentKgExtractionIntegration:
         mock_message.value.return_value = sample_chunk
         mock_consumer = MagicMock()
 
-        # Act & Assert
-        with pytest.raises(KeyError):
-            await configured_agent_extractor.on_message(mock_message, mock_consumer, mock_flow_context)
+        # Act - malformed records are skipped gracefully rather than crashing the chunk
+        await configured_agent_extractor.on_message(mock_message, mock_consumer, mock_flow_context)
+
+        # Assert - nothing is emitted when all records are malformed
+        triples_publisher = mock_flow_context("triples")
+        entity_contexts_publisher = mock_flow_context("entity-contexts")
+        triples_publisher.send.assert_not_called()
+        entity_contexts_publisher.send.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_prompt_rendering_integration(self, configured_agent_extractor, mock_flow_context):
