@@ -61,9 +61,8 @@ class Processor(GraphEmbeddingsQueryService):
 
             for r in resp:
                 ent = r["entity"]["entity"]
-                # Milvus returns distance, convert to similarity score
-                distance = r.get("distance", 0.0)
-                score = 1.0 - distance if distance else 0.0
+                # With metric_type="COSINE", Milvus "distance" is already cosine similarity in [-1.0, 1.0]
+                score = float(r.get("distance", 0.0))
 
                 # De-dupe entities, keep highest score
                 if ent not in entity_set:
