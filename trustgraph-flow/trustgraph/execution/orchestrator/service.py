@@ -580,13 +580,16 @@ class Processor(FlowProcessor):
                     )
                 return
 
-            _, real_port, field_name = vp
-            merge_buffers[(target_sid, real_port)][field_name] = (
+            _, real_port, _ = vp
+            merge_buffers[(target_sid, real_port)][target_port] = (
                 artifact_data
             )
 
             transform = input_transforms[(target_sid, real_port)]
-            needed = set(transform.get("fields", {}).keys())
+            needed = {
+                fd["from-port"]
+                for fd in transform.get("fields", {}).values()
+            }
             have = set(merge_buffers[(target_sid, real_port)].keys())
 
             if needed == have:
