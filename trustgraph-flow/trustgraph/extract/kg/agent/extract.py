@@ -168,6 +168,12 @@ class Processor(FlowProcessor):
 
             try:
                 obj = json.loads(line)
+                if not isinstance(obj, dict):
+                    logger.warning(
+                        f"JSONL line {line_num} is not a JSON object "
+                        f"(got {type(obj).__name__}), skipping"
+                    )
+                    continue
                 results.append(obj)
             except json.JSONDecodeError as e:
                 # Log warning but continue - this provides truncation resilience
@@ -265,27 +271,49 @@ class Processor(FlowProcessor):
         extracted_triples = []
         entity_contexts = []
 
-        # Categorize items by type
-        definitions = [item for item in data if item.get("type") == "definition"]
-        relationships = [item for item in data if item.get("type") == "relationship"]
+        # Categorize items by type, skipping non-dict entries
+        definitions = []
+        relationships = []
+        for item in data:
+            if not isinstance(item, dict):
+                logger.warning(
+                    f"Skipping non-dict extraction item: {type(item).__name__}"
+                )
+                continue
+            item_type = item.get("type")
+            if item_type == "definition":
+                definitions.append(item)
+            elif item_type == "relationship":
+                relationships.append(item)
 
         # Process definitions
         for defn in definitions:
+            entity = defn.get("entity")
+            definition = defn.get("definition")
 
-            entity_uri = self.to_uri(defn["entity"])
+            if (
+                not isinstance(entity, str) or not entity.strip()
+                or not isinstance(definition, str) or not definition.strip()
+            ):
+                logger.warning(
+                    f"Skipping malformed definition: {defn}"
+                )
+                continue
+
+            entity_uri = self.to_uri(entity)
 
             # Add entity label
             triples.append(Triple(
                 s = Term(type=IRI, iri=entity_uri),
                 p = Term(type=IRI, iri=RDF_LABEL),
-                o = Term(type=LITERAL, value=defn["entity"]),
+                o = Term(type=LITERAL, value=entity),
             ))
 
             # Add definition
             definition_triple = Triple(
                 s = Term(type=IRI, iri=entity_uri),
                 p = Term(type=IRI, iri=DEFINITION),
-                o = Term(type=LITERAL, value=defn["definition"]),
+                o = Term(type=LITERAL, value=definition),
             )
             triples.append(definition_triple)
             extracted_triples.append(definition_triple)
@@ -293,42 +321,56 @@ class Processor(FlowProcessor):
             # Create entity context for embeddings
             entity_contexts.append(EntityContext(
                 entity=Term(type=IRI, iri=entity_uri),
-                context=defn["definition"]
+                context=definition
             ))
 
         # Process relationships
         for rel in relationships:
+            subject = rel.get("subject")
+            predicate = rel.get("predicate")
+            obj = rel.get("object")
 
-            subject_uri = self.to_uri(rel["subject"])
-            predicate_uri = self.to_uri(rel["predicate"])
+            if (
+                not isinstance(subject, str) or not subject.strip()
+                or not isinstance(predicate, str) or not predicate.strip()
+                or not isinstance(obj, str) or not obj.strip()
+            ):
+                logger.warning(
+                    f"Skipping malformed relationship: {rel}"
+                )
+                continue
+
+            subject_uri = self.to_uri(subject)
+            predicate_uri = self.to_uri(predicate)
 
             subject_value = Term(type=IRI, iri=subject_uri)
             predicate_value = Term(type=IRI, iri=predicate_uri)
-            if rel.get("object-entity", True):
-                object_uri = self.to_uri(rel["object"])
+            is_object_entity = bool(rel.get("object-entity", True))
+            if is_object_entity:
+                object_uri = self.to_uri(obj)
                 object_value = Term(type=IRI, iri=object_uri)
             else:
-                object_value = Term(type=LITERAL, value=rel["object"])
+                object_value = Term(type=LITERAL, value=obj)
 
             # Add subject and predicate labels
             triples.append(Triple(
                 s = subject_value,
                 p = Term(type=IRI, iri=RDF_LABEL),
-                o = Term(type=LITERAL, value=rel["subject"]),
+                o = Term(type=LITERAL, value=subject),
             ))
 
             triples.append(Triple(
                 s = predicate_value,
                 p = Term(type=IRI, iri=RDF_LABEL),
-                o = Term(type=LITERAL, value=rel["predicate"]),
+                o = Term(type=LITERAL, value=predicate),
             ))
 
             # Handle object (entity vs literal)
-            if rel.get("object-entity", True):
+            if is_object_entity:
                 triples.append(Triple(
                     s = object_value,
                     p = Term(type=IRI, iri=RDF_LABEL),
-                    o = Term(type=LITERAL, value=rel["object"]),
+                    o = Term(type=LITERAL, value=obj),
                 ))
 
             # Add the main relationship triple

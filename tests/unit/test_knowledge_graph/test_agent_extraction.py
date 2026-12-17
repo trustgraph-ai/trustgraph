@@ -158,6 +158,24 @@ This is not JSON at all
         assert len(result) == 1
         assert result[0]["entity"] == "Complete"
 
+    def test_parse_jsonl_skips_non_dict_json_values(self, agent_extractor):
+        """Test JSONL parsing skips valid JSON lines that are not objects"""
+        response = '''null
+"just a string"
+123
+true
+["a", "list"]
+{"type": "definition", "entity": "Valid", "definition": "Valid def"}'''
+
+        result = agent_extractor.parse_jsonl(response)
+
+        assert len(result) == 1
+        assert result[0] == {
+            "type": "definition",
+            "entity": "Valid",
+            "definition": "Valid def",
+        }
+
     def test_process_extraction_data_definitions(self, agent_extractor, sample_metadata):
         """Test processing of definition data"""
         data = [
@@ -292,15 +310,96 @@ This is not JSON at all
         assert len(entity_contexts) == 1  # Only the definition creates entity context
 
     def test_process_extraction_data_malformed_entries(self, agent_extractor, sample_metadata):
-        """Test processing data with malformed entries"""
-        # Test items missing required fields - should raise KeyError
+        """Test processing data skips malformed entries missing required fields"""
         data = [
             {"type": "definition", "entity": "Test"},  # Missing definition
+            {"type": "definition", "definition": "Orphan def"},  # Missing entity
+            {"type": "relationship", "subject": "A", "predicate": "rel"},  # Missing object
+            {"type": "relationship", "subject": "A", "object": "B"},  # Missing predicate
+            {"type": "relationship", "predicate": "rel", "object": "B"},  # Missing subject
+            {"type": "definition", "entity": "Valid", "definition": "Valid def"},
         ]
 
-        # Should handle gracefully or raise appropriate errors
-        with pytest.raises(KeyError):
-            agent_extractor.process_extraction_data(data, sample_metadata)
+        triples, entity_contexts, extracted_triples = agent_extractor.process_extraction_data(
+            data, sample_metadata
+        )
+
+        assert len(entity_contexts) == 1
+        assert entity_contexts[0].entity.iri == f"{TRUSTGRAPH_ENTITIES}Valid"
+        assert len(extracted_triples) == 1
+        assert len(triples) == 2
+
+    def test_process_extraction_data_skips_non_dict_items(self, agent_extractor, sample_metadata):
+        """Test processing data skips non-dict items without crashing"""
+        data = [
+            None,
+            "str",
+            123,
+            True,
+            ["nested"],
+            {"type": "definition", "entity": "Valid", "definition": "Valid def"},
+        ]
+
+        triples, entity_contexts, extracted_triples = agent_extractor.process_extraction_data(
+            data, sample_metadata
+        )
+
+        assert len(entity_contexts) == 1
+        assert entity_contexts[0].entity.iri == f"{TRUSTGRAPH_ENTITIES}Valid"
+        assert len(extracted_triples) == 1
+        assert len(triples) == 2
+
+    def test_process_extraction_data_skips_none_empty_and_non_string_fields(
+        self, agent_extractor, sample_metadata
+    ):
+        """Test processing skips definitions and relationships with None, empty, or non-string fields"""
+        data = [
+            # Malformed definitions
+            {"type": "definition", "entity": None, "definition": "def"},
+            {"type": "definition", "entity": "E", "definition": None},
+            {"type": "definition", "entity": "", "definition": "def"},
+            {"type": "definition", "entity": "   ", "definition": "def"},
+            {"type": "definition", "entity": "E", "definition": ""},
+            {"type": "definition", "entity": 123, "definition": "def"},
+            {"type": "definition", "entity": "E", "definition": ["list"]},
+            # Malformed relationships
+            {"type": "relationship", "subject": None, "predicate": "p", "object": "o"},
+            {"type": "relationship", "subject": "s", "predicate": None, "object": "o"},
+            {"type": "relationship", "subject": "s", "predicate": "p", "object": None},
+            {"type": "relationship", "subject": "", "predicate": "p", "object": "o"},
+            {"type": "relationship", "subject": "s", "predicate": "", "object": "o"},
+            {"type": "relationship", "subject": "s", "predicate": "p", "object": ""},
+            {"type": "relationship", "subject": "   ", "predicate": "p", "object": "o"},
+            {"type": "relationship", "subject": 123, "predicate": "p", "object": "o"},
+            {"type": "relationship", "subject": "s", "predicate": ["p"], "object": "o"},
+            {"type": "relationship", "subject": "s", "predicate": "p", "object": 456},
+            # Valid items
+            {"type": "definition", "entity": "ValidEntity", "definition": "Valid definition"},
+            {
+                "type": "relationship",
+                "subject": "Subj",
+                "predicate": "pred",
+                "object": "Obj",
+                "object-entity": True,
+            },
+        ]
+
+        triples, entity_contexts, extracted_triples = agent_extractor.process_extraction_data(
+            data, sample_metadata
+        )
+
+        # Only the 1 valid definition and 1 valid relationship should be emitted
+        assert len(entity_contexts) == 1
+        assert entity_contexts[0].entity.iri == f"{TRUSTGRAPH_ENTITIES}ValidEntity"
+        assert len(extracted_triples) == 2
+        # 2 triples from definition (label + def) + 4 triples from relationship (3 labels + rel)
+        assert len(triples) == 6
+        # Ensure no empty-ID entity URI was emitted
+        for triple in triples:
+            assert triple.s.iri != TRUSTGRAPH_ENTITIES
+            assert triple.p.iri != TRUSTGRAPH_ENTITIES
+            if triple.o.type == IRI:
+                assert triple.o.iri != TRUSTGRAPH_ENTITIES
 
     @pytest.mark.asyncio
     async def test_emit_triples(self, agent_extractor, sample_metadata):
