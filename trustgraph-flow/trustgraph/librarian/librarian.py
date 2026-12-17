@@ -86,7 +86,7 @@ class Librarian:
             raise RuntimeError("Document does not exist")
 
         # First, cascade delete all child documents
-        children = await self.table_store.list_children(request.document_id)
+        children = await self.table_store.list_children(workspace, request.document_id)
         for child in children:
             logger.debug(f"Cascade deleting child document {child.id}")
             try:
@@ -643,7 +643,7 @@ class Librarian:
         """
         logger.debug(f"Listing children for parent {request.document_id}")
 
-        children = await self.table_store.list_children(request.document_id)
+        children = await self.table_store.list_children(workspace, request.document_id)
 
         return LibrarianResponse(
             error=None,
