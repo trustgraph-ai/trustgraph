@@ -13,8 +13,12 @@ from trustgraph.execution.action_worker.remote_handler import (
 )
 from trustgraph.execution.action_worker.invocation import Invocation
 from trustgraph.execution.action_worker.common import HandlerError
+from trustgraph.base.serialization import (
+    dataclass_to_dict, dict_to_dataclass,
+)
 from trustgraph.schema import (
-    ActionResponse, RemoteActionResponse, Error,
+    ActionResponse, RemoteActionRequest, RemoteActionResponse,
+    Error, UserContext,
 )
 
 
@@ -71,11 +75,14 @@ class FakeClient:
 EXPLAIN_PORT = {"explain": {"artifact-type": "SubgraphArtifact"}}
 
 
-def make_invocation(sender=None, run_id="run-1", step_id="step-1"):
+def make_invocation(
+    sender=None, run_id="run-1", step_id="step-1",
+    user_context="test-user",
+):
     return Invocation(
         run_id=run_id,
         step_id=step_id,
-        user_context="test-user",
+        user_context=user_context,
         input_ports={},
         output_ports=EXPLAIN_PORT,
         sender=sender or AsyncMock(),
@@ -136,6 +143,63 @@ class TestOnInput:
 
         assert len(sessions[0].inputs_sent) == 1
         assert len(sessions[1].inputs_sent) == 1
+
+    @pytest.mark.asyncio
+    async def test_serializes_user_context_dataclass_to_json_string(self):
+        session = FakeSession()
+        client = FakeClient(session)
+        handler = RemoteActionHandler(client, "test-cap")
+        uc = UserContext(
+            user_id="alice",
+            roles=["analyst", "reviewer"],
+            organisational_units=["research"],
+            purpose="audit",
+        )
+        inv = make_invocation(user_context=uc)
+
+        await handler.on_input(inv, "query", {"text": "hello"}, True)
+
+        sent = session.inputs_sent[0]
+        assert isinstance(sent["user_context"], str)
+
+        # Simulate wire round-trip (RemoteActionClient -> broker -> RemoteActionService)
+        req = RemoteActionRequest(
+            run_id=sent["run_id"],
+            step_id=sent["step_id"],
+            capability=sent["capability"],
+            port=sent["port"],
+            is_final=sent["is_final"],
+            user_context=sent["user_context"],
+        )
+        wire = json.loads(json.dumps(dataclass_to_dict(req)))
+        received = dict_to_dataclass(wire, RemoteActionRequest)
+
+        parsed = json.loads(received.user_context)
+        reconstructed = dict_to_dataclass(parsed, UserContext)
+        assert reconstructed == uc
+
+    @pytest.mark.asyncio
+    async def test_none_user_context_serializes_to_empty_string(self):
+        session = FakeSession()
+        client = FakeClient(session)
+        handler = RemoteActionHandler(client, "test-cap")
+        inv = make_invocation(user_context=None)
+
+        await handler.on_input(inv, "query", {"text": "hello"}, True)
+
+        assert session.inputs_sent[0]["user_context"] == ""
+
+    @pytest.mark.asyncio
+    async def test_preserialized_str_user_context_passed_through(self):
+        session = FakeSession()
+        client = FakeClient(session)
+        handler = RemoteActionHandler(client, "test-cap")
+        raw = json.dumps({"user_id": "bob", "roles": ["viewer"]})
+        inv = make_invocation(user_context=raw)
+
+        await handler.on_input(inv, "query", {"text": "hello"}, True)
+
+        assert session.inputs_sent[0]["user_context"] == raw
 
 
 class TestOnInputsComplete:
