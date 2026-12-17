@@ -37,19 +37,27 @@ RRF_K = 60
 
 LABEL="http://www.w3.org/2000/01/rdf-schema#label"
 
-def rrf_fuse(ranked_lists, weights, limit):
+def rrf_fuse(ranked_lists, weights, limit, exclude_chunk_ids=None):
     """Fuse ranked ChunkMatch lists by weighted Reciprocal Rank Fusion.
 
     score(chunk) = sum over lists of weight / (RRF_K + rank), so fusion
     needs only each list's ordering, never its native score scale — BM25
     and cosine scores are incomparable. Returns the surviving matches
     (first-seen object per chunk_id) in fused order, truncated to limit.
+
+    When ``exclude_chunk_ids`` is provided, excluded chunk IDs retain their
+    original rank positions in each ranked list (preserving exact RRF scores
+    for non-excluded candidates) and are filtered out before truncating to
+    ``limit``.
     """
+    excluded = set(exclude_chunk_ids) if exclude_chunk_ids else None
     scores = {}
     first_seen = {}
     for matches, weight in zip(ranked_lists, weights):
         for rank, match in enumerate(matches, start=1):
             if not match.chunk_id:
+                continue
+            if excluded and match.chunk_id in excluded:
                 continue
             scores[match.chunk_id] = (
                 scores.get(match.chunk_id, 0.0) + weight / (RRF_K + rank)

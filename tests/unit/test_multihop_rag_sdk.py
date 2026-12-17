@@ -101,8 +101,10 @@ class TestMultiHopRagSyncFlowSdk:
             ({"query": "ok", "doc_limit": -1}, "doc_limit"),
             ({"query": "ok", "doc_limit": True}, "doc_limit"),
             ({"query": "ok", "fetch_limit": -5}, "fetch_limit"),
-            ({"query": "ok", "max_hops": 2}, "max_hops"),
             ({"query": "ok", "max_hops": -1}, "max_hops"),
+            ({"query": "ok", "max_hops": True}, "max_hops"),
+            ({"query": "ok", "max_hops": "2"}, "max_hops"),
+            ({"query": "ok", "max_hops": 2.5}, "max_hops"),
             ({"query": "ok", "total_doc_limit": -1}, "total_doc_limit"),
         ],
     )
@@ -110,6 +112,17 @@ class TestMultiHopRagSyncFlowSdk:
         flow = FlowInstance(MagicMock(), "default")
         with pytest.raises(ValueError, match=match):
             flow.multihop_rag(**kwargs)
+
+    def test_flow_instance_accepts_multi_hop_values(self):
+        parent_flow = MagicMock()
+        parent_flow.request.return_value = {"response": "Multi-hop answer"}
+        flow = FlowInstance(parent_flow, "default")
+
+        result = flow.multihop_rag(query="Q", max_hops=3)
+
+        assert result.text == "Multi-hop answer"
+        payload = parent_flow.request.call_args.kwargs["request"]
+        assert payload["max-hops"] == 3
 
 
 class TestMultiHopRagAsyncFlowSdk:
@@ -124,7 +137,7 @@ class TestMultiHopRagAsyncFlowSdk:
             query="Async question",
             collection="docs",
             doc_limit=7,
-            max_hops=1,
+            max_hops=3,
         )
 
         assert result == "Async answer"
@@ -135,17 +148,18 @@ class TestMultiHopRagAsyncFlowSdk:
                 "collection": "docs",
                 "doc-limit": 7,
                 "fetch-limit": 0,
-                "max-hops": 1,
+                "max-hops": 3,
                 "total-doc-limit": 0,
                 "streaming": False,
             },
         )
 
     @pytest.mark.asyncio
-    async def test_async_flow_rejects_max_hops_gt_1(self):
+    async def test_async_flow_rejects_invalid_max_hops(self):
         instance = AsyncFlowInstance(MagicMock(), "default")
-        with pytest.raises(ValueError, match="max_hops"):
-            await instance.multihop_rag(query="Q", max_hops=3)
+        for bad in (-1, True, "3", 2.5):
+            with pytest.raises(ValueError, match="max_hops"):
+                await instance.multihop_rag(query="Q", max_hops=bad)
 
 
 class TestMultiHopRagSocketSdk:
@@ -343,10 +357,49 @@ class TestMultiHopRagSdkValidationBypassAndCollection:
         with pytest.raises(TypeError):
             flow.multihop_rag_explain(query="Q", **{"max-hops": 3})
         with pytest.raises(ValueError, match="max_hops"):
-            flow.multihop_rag(query="Q", max_hops=2)
+            flow.multihop_rag(query="Q", max_hops=-1)
         with pytest.raises(ValueError, match="max_hops"):
-            flow.multihop_rag_explain(query="Q", max_hops=2)
+            flow.multihop_rag_explain(query="Q", max_hops=-1)
         client._send_request_sync.assert_not_called()
+
+    def test_socket_flow_accepts_multi_hop_values(self):
+        client = MagicMock()
+        client._send_request_sync.return_value = iter([
+            {"response": "ok", "end_of_stream": True, "end_of_session": True},
+        ])
+        flow = SocketFlowInstance(client, "default")
+
+        result = flow.multihop_rag(query="Q", max_hops=3)
+        assert result.text == "ok"
+        sent_req = client._send_request_sync.call_args[0][2]
+        assert sent_req["max-hops"] == 3
+
+        client._send_request_sync.return_value = iter([
+            RAGChunk(content="explained", end_of_stream=True),
+        ])
+        events = list(flow.multihop_rag_explain(query="Q", max_hops=3))
+        assert len(events) == 1
+        explain_req = client._send_request_sync.call_args[0][2]
+        assert explain_req["max-hops"] == 3
+        assert explain_req["explainable"] is True
+
+    @pytest.mark.asyncio
+    async def test_async_socket_flow_accepts_multi_hop_values(self):
+        captured_requests = []
+        client = MagicMock()
+
+        async def fake_stream(service, flow_id, request):
+            captured_requests.append(request)
+            yield {"message_type": "chunk", "response": "ok", "end_of_stream": True}
+            yield {"message_type": "end", "end_of_session": True}
+
+        client._send_request_streaming_raw = fake_stream
+        flow = AsyncSocketFlowInstance(client, "default")
+
+        assert await flow.multihop_rag(query="Q", max_hops=3, streaming=False) == "ok"
+        stream = await flow.multihop_rag(query="Q", max_hops=4, streaming=True)
+        assert [c async for c in stream] == ["ok"]
+        assert [r["max-hops"] for r in captured_requests] == [3, 4]
 
     @pytest.mark.asyncio
     async def test_async_socket_flow_rejects_wire_key_overrides_and_invalid_hops(self):
@@ -359,7 +412,9 @@ class TestMultiHopRagSdkValidationBypassAndCollection:
         with pytest.raises(TypeError):
             await flow.multihop_rag(query="Q", **{"doc-limit": -1})
         with pytest.raises(ValueError, match="max_hops"):
-            await flow.multihop_rag(query="Q", max_hops=2)
+            await flow.multihop_rag(query="Q", max_hops=-1)
+        with pytest.raises(ValueError, match="max_hops"):
+            await flow.multihop_rag(query="Q", max_hops=True)
         client._send_request_streaming_raw.assert_not_called()
 
     @pytest.mark.parametrize("raw_collection,expected", [

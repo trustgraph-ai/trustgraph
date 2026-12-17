@@ -5,8 +5,9 @@ import logging
 import math
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Final, TypeGuard
 
 from trustgraph.provenance import (
     GRAPH_RETRIEVAL,
@@ -27,6 +28,7 @@ from ..document_rag.document_rag import OVERFETCH_FACTOR, Query, rrf_fuse
 from ..document_rag.rerank import RerankCandidate, mmr_select
 from .reflection import (
     REFLECTION_PROMPT_ID,
+    REFLECTION_STATUS_SUFFICIENT,
     ReflectionDecision,
     parse_reflection_response,
 )
@@ -36,9 +38,82 @@ logger = logging.getLogger(__name__)
 VALID_RETRIEVAL_MODES = ("vector", "keyword", "hybrid")
 VALID_RERANK_DIVERSITY_MODES = ("none", "mmr")
 
-MAX_SUPPORTED_HOPS = 1
 DEFAULT_MAX_HOPS = 1
 DEFAULT_TOTAL_DOC_LIMIT = 30
+
+# Internal safety cap on executable follow-up queries returned by a single
+# reflection response to prevent unbounded sequential retrieval loops in one hop.
+_MAX_FOLLOW_UP_QUERIES_PER_HOP: Final[int] = 10
+
+# Internal orchestration termination reasons.
+_TERM_SUFFICIENT: Final[str] = "sufficient"
+_TERM_MAX_HOPS_REACHED: Final[str] = "max_hops_reached"
+_TERM_BUDGET_EXHAUSTED: Final[str] = "budget_exhausted"
+_TERM_NO_NEW_DOCUMENTS: Final[str] = "no_new_documents"
+_TERM_NO_NEW_QUERIES: Final[str] = "no_new_queries"
+
+
+def _normalize_query(query: str) -> str:
+    """Normalize query text for duplicate comparison only."""
+    return " ".join(query.strip().split()).casefold()
+
+
+def _is_valid_chunk_id(chunk_id: Any) -> TypeGuard[str]:
+    """Return True when chunk_id is a non-blank string (without mutating it)."""
+    return isinstance(chunk_id, str) and bool(chunk_id.strip())
+
+
+@dataclass
+class _AccumulatedContext:
+    """Insertion-ordered unique chunk accumulator bounded by total_doc_limit."""
+
+    total_doc_limit: int
+    chunks: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def docs(self) -> list[str]:
+        return list(self.chunks.values())
+
+    @property
+    def chunk_ids(self) -> list[str]:
+        return list(self.chunks.keys())
+
+    @property
+    def remaining_budget(self) -> int:
+        return max(0, self.total_doc_limit - len(self.chunks))
+
+    def add(self, chunk_id: Any, content: str) -> bool:
+        if not _is_valid_chunk_id(chunk_id):
+            return False
+        if chunk_id in self.chunks:
+            return False
+        if self.remaining_budget <= 0:
+            return False
+        self.chunks[chunk_id] = content
+        return True
+
+    def add_many(
+        self,
+        chunk_ids: Sequence[Any],
+        docs: Sequence[str],
+    ) -> int:
+        added = 0
+        for chunk_id, content in zip(chunk_ids, docs):
+            if self.add(chunk_id, content):
+                added += 1
+        return added
+
+
+@dataclass(frozen=True)
+class _OrchestrationResult:
+    """Internal result of iterative MultiHop retrieval orchestration."""
+
+    docs: list[str]
+    chunk_ids: list[str]
+    initial_reranked: bool
+    hops_executed: int
+    termination_reason: str
+    executed_queries: tuple[str, ...]
 
 
 async def _gather_strict(*coroutines: Awaitable[Any]) -> list[Any]:
@@ -138,13 +213,7 @@ def validate_positive_int(name: str, value: Any) -> int:
 
 
 def validate_max_hops(value: Any) -> int:
-    hops = validate_positive_int("max_hops", value)
-    if hops > MAX_SUPPORTED_HOPS:
-        raise ValueError(
-            f"max_hops={hops} is not supported yet: Part 1 implements "
-            f"single-hop retrieval only (max_hops must be {MAX_SUPPORTED_HOPS})"
-        )
-    return hops
+    return validate_positive_int("max_hops", value)
 
 
 def validate_non_negative_int(name: str, value: Any) -> int:
@@ -221,22 +290,25 @@ def validate_retrieval_config(
 
 class MultiHopRag:
     """
-    Document RAG engine structured for iterative multi-hop retrieval.
+    Document RAG engine with iterative multi-hop retrieval orchestration.
 
-    Part 1 implements functional single-hop retrieval with strict error
-    propagation (``max_hops=1`` only). Part 2 will extend ``_retrieve_context``
-    with LLM reflection, follow-up retrieval queries, bounded multi-hop
-    orchestration, and cross-hop chunk accumulation.
+    Supports single-hop retrieval (``max_hops=1``, default) and reflection-driven
+    multi-hop retrieval (``max_hops >= 2``) with sequential follow-up execution,
+    pre-selection duplicate exclusion, strict unique-document budgeting, and
+    strict error propagation.
 
     Limit semantics and precedence:
-      - ``doc_limit``: target number of chunks passed to synthesis (post-rerank).
-      - ``total_doc_limit``: safety cap on total unique chunks passed to
-        synthesis. Effective synthesis limit is ``min(doc_limit, total_doc_limit)``.
-      - ``fetch_limit``: candidate pool fetched before reranking. When ``0``
-        and a reranker is wired, derives ``OVERFETCH_FACTOR * effective_doc_limit``;
-        always raised to at least ``effective_doc_limit``. Without a reranker,
-        candidates are truncated to ``effective_doc_limit`` after deduplication.
-      - ``max_hops``: must be ``1`` in Part 1; values ``> 1`` fail fast.
+      - ``doc_limit``: target number of chunks selected per retrieval operation,
+        bounded by the remaining overall budget (``min(doc_limit, remaining_budget)``).
+      - ``total_doc_limit``: strict request-wide cap on accumulated unique chunks
+        passed to synthesis.
+      - ``fetch_limit``: candidate pool fetched before reranking (or hybrid RRF
+        fusion). When ``0`` and a reranker is wired, derives
+        ``OVERFETCH_FACTOR * effective_doc_limit``; always raised to at least
+        ``effective_doc_limit``. Without a reranker, candidates are truncated to
+        ``effective_doc_limit`` after deduplication.
+      - ``max_hops``: maximum total retrieval hops (initial retrieval = Hop 1;
+        each reflection follow-up batch counts as 1 logical hop; default ``1``).
     """
 
     def __init__(
@@ -331,13 +403,21 @@ class MultiHopRag:
         self,
         q: Query,
         concepts: list[str],
+        *,
+        base_fetch_limit: int | None = None,
+        exclude_count: int = 0,
     ) -> list[Any]:
         """Dense retrieval with strict error propagation and task cleanup."""
         vectors = await q.get_vectors(concepts)
         if not vectors:
             return []
 
-        per_concept_limit = max(1, q.fetch_limit // len(vectors))
+        effective_base_limit = (
+            q.fetch_limit if base_fetch_limit is None else base_fetch_limit
+        )
+        per_concept_limit = (
+            max(1, effective_base_limit // len(vectors)) + exclude_count
+        )
 
         async def query_concept(vec: Any) -> list[Any]:
             return await self.doc_embeddings_client.query(
@@ -352,18 +432,28 @@ class MultiHopRag:
         chunk_matches: list[Any] = []
         for matches in results:
             for match in matches:
-                if match.chunk_id and match.chunk_id not in seen:
-                    seen.add(match.chunk_id)
+                chunk_id = getattr(match, "chunk_id", None)
+                if _is_valid_chunk_id(chunk_id) and chunk_id not in seen:
+                    seen.add(chunk_id)
                     chunk_matches.append(match)
         return chunk_matches
 
     @staticmethod
-    def _deduplicate_matches(matches: list[Any], limit: int) -> list[Any]:
+    def _deduplicate_matches(
+        matches: list[Any],
+        limit: int,
+        exclude_chunk_ids: set[str] | frozenset[str] | None = None,
+    ) -> list[Any]:
         seen: set[str] = set()
+        excluded = exclude_chunk_ids or ()
         deduped: list[Any] = []
         for match in matches:
             chunk_id = getattr(match, "chunk_id", None)
-            if chunk_id and chunk_id not in seen:
+            if (
+                _is_valid_chunk_id(chunk_id)
+                and chunk_id not in seen
+                and chunk_id not in excluded
+            ):
                 seen.add(chunk_id)
                 deduped.append(match)
                 if len(deduped) >= limit:
@@ -385,14 +475,17 @@ class MultiHopRag:
         gnd_uri: str | None = None,
         exp_uri: str | None = None,
         foc_uri: str | None = None,
+        exclude_chunk_ids: set[str] | frozenset[str] | None = None,
     ) -> tuple[list[str], list[str], bool]:
         """
-        Execute single-hop document retrieval with strict error propagation.
+        Execute a single document retrieval operation with strict error propagation.
 
         Reuses ``Query`` lower-level methods (``extract_concepts``,
         ``get_vectors``, ``get_keyword_matches``), ``rrf_fuse``, and
         ``mmr_select`` from ``document_rag`` without swallowing retrieval or
-        chunk-fetch exceptions.
+        chunk-fetch exceptions. When ``exclude_chunk_ids`` is supplied, already
+        accumulated chunks are filtered out prior to candidate truncation,
+        Librarian chunk fetching, reranking, and MMR selection.
 
         Returns:
             tuple: ``(docs, chunk_ids, reranked)`` where ``reranked`` is True
@@ -413,10 +506,24 @@ class MultiHopRag:
         else:
             fetch_count = effective_doc_limit
 
+        excluded_ids = (
+            frozenset(
+                cid for cid in exclude_chunk_ids if _is_valid_chunk_id(cid)
+            )
+            if exclude_chunk_ids
+            else frozenset()
+        )
+        excluded_count = len(excluded_ids)
+        # Neither vector stores nor the keyword index support native chunk-ID
+        # exclusion or pagination, so pad backend query limits by excluded_count
+        # (naturally bounded by < total_doc_limit during orchestration) so
+        # previously accumulated chunks cannot starve new candidates.
+        backend_fetch_limit = fetch_count + excluded_count
+
         q = self._create_query(
             workspace=workspace,
             collection=collection,
-            fetch_limit=fetch_count,
+            fetch_limit=backend_fetch_limit,
             track_usage=track_usage,
         )
 
@@ -446,27 +553,41 @@ class MultiHopRag:
             raw_matches = await q.get_keyword_matches(query)
         elif self.retrieval_mode == "hybrid":
             vector_matches, keyword_matches = await _gather_strict(
-                self._get_vector_matches_strict(q, concepts),
+                self._get_vector_matches_strict(
+                    q,
+                    concepts,
+                    base_fetch_limit=fetch_count,
+                    exclude_count=excluded_count,
+                ),
                 q.get_keyword_matches(query),
             )
             raw_matches = rrf_fuse(
                 [vector_matches, keyword_matches],
                 [self.vector_weight, self.keyword_weight],
                 fetch_count,
+                exclude_chunk_ids=excluded_ids or None,
             )
         else:
-            raw_matches = await self._get_vector_matches_strict(q, concepts)
+            raw_matches = await self._get_vector_matches_strict(
+                q,
+                concepts,
+                base_fetch_limit=fetch_count,
+                exclude_count=excluded_count,
+            )
 
         candidate_limit = (
             fetch_count
             if self.reranker_client is not None
             else effective_doc_limit
         )
-        chunk_matches = self._deduplicate_matches(raw_matches, candidate_limit)
+        chunk_matches = self._deduplicate_matches(
+            raw_matches,
+            candidate_limit,
+            exclude_chunk_ids=excluded_ids or None,
+        )
 
-        # Strict sequential chunk content fetch (matches Document RAG in Part 1;
-        # bounded-concurrency fetching is deferred to Part 2 where multiple hops
-        # may multiply librarian round-trips). Propagates any librarian error.
+        # Strict sequential chunk content fetch matching Document RAG.
+        # Propagates any librarian error without swallowing failures.
         docs: list[str] = []
         chunk_ids: list[str] = []
         for match in chunk_matches:
@@ -653,6 +774,158 @@ class MultiHopRag:
         text = synthesis_result.text if synthesis_result and synthesis_result.text else ""
         return text, synthesis_result
 
+    async def _orchestrate_retrieval(
+        self,
+        query: str,
+        workspace: str,
+        collection: str,
+        doc_limit: int,
+        fetch_limit: int,
+        track_usage: Callable[[Any], None],
+        explain_callback: Callable[[Any, str], Awaitable[None]] | None = None,
+        *,
+        session_id: str | None = None,
+        q_uri: str | None = None,
+        gnd_uri: str | None = None,
+        exp_uri: str | None = None,
+        foc_uri: str | None = None,
+    ) -> _OrchestrationResult:
+        """
+        Execute bounded iterative retrieval orchestration.
+
+        Hop 1 runs the initial retrieval for the original user query. When
+        ``max_hops > 1`` and document budget remains, invokes ``_reflect()``
+        to decide whether to synthesize immediately or execute a sequential
+        batch of follow-up queries belonging to the next logical hop.
+
+        Multi-hop provenance is intentionally deferred to a future design;
+        follow-up retrievals omit ``explain_callback`` and session-level URIs
+        to avoid emitting misleading provenance or colliding with Hop 1 nodes.
+        """
+        acc = _AccumulatedContext(total_doc_limit=self.total_doc_limit)
+        executed_query_keys: set[str] = {_normalize_query(query)}
+        previous_queries: list[str] = []
+
+        initial_doc_limit = min(doc_limit, acc.remaining_budget)
+        hop1_docs, hop1_ids, initial_reranked = await self._retrieve_context(
+            query=query,
+            workspace=workspace,
+            collection=collection,
+            doc_limit=initial_doc_limit,
+            fetch_limit=fetch_limit,
+            track_usage=track_usage,
+            explain_callback=explain_callback,
+            session_id=session_id,
+            q_uri=q_uri,
+            gnd_uri=gnd_uri,
+            exp_uri=exp_uri,
+            foc_uri=foc_uri,
+        )
+        acc.add_many(hop1_ids, hop1_docs)
+        hops_executed = 1
+
+        if acc.remaining_budget <= 0:
+            return _OrchestrationResult(
+                docs=acc.docs,
+                chunk_ids=acc.chunk_ids,
+                initial_reranked=initial_reranked,
+                hops_executed=hops_executed,
+                termination_reason=_TERM_BUDGET_EXHAUSTED,
+                executed_queries=(),
+            )
+
+        if self.max_hops == 1:
+            return _OrchestrationResult(
+                docs=acc.docs,
+                chunk_ids=acc.chunk_ids,
+                initial_reranked=initial_reranked,
+                hops_executed=hops_executed,
+                termination_reason=_TERM_MAX_HOPS_REACHED,
+                executed_queries=(),
+            )
+
+        termination_reason = _TERM_MAX_HOPS_REACHED
+
+        while hops_executed < self.max_hops:
+            if acc.remaining_budget <= 0:
+                termination_reason = _TERM_BUDGET_EXHAUSTED
+                break
+
+            decision = await self._reflect(
+                query=query,
+                documents=acc.docs,
+                previous_queries=previous_queries,
+                track_usage=track_usage,
+            )
+
+            if decision.status == REFLECTION_STATUS_SUFFICIENT:
+                termination_reason = _TERM_SUFFICIENT
+                break
+
+            executable_queries: list[str] = []
+            batch_keys: set[str] = set()
+            for raw_fq in decision.follow_up_queries:
+                fq = raw_fq.strip()
+                if not fq:
+                    continue
+                norm_fq = _normalize_query(fq)
+                if norm_fq in executed_query_keys or norm_fq in batch_keys:
+                    continue
+                batch_keys.add(norm_fq)
+                executable_queries.append(fq)
+
+            if not executable_queries:
+                termination_reason = _TERM_NO_NEW_QUERIES
+                break
+
+            if len(executable_queries) > _MAX_FOLLOW_UP_QUERIES_PER_HOP:
+                raise ValueError(
+                    f"Reflection returned {len(executable_queries)} executable "
+                    f"follow-up queries, exceeding the maximum allowed per hop "
+                    f"({_MAX_FOLLOW_UP_QUERIES_PER_HOP})"
+                )
+
+            hops_executed += 1
+            added_in_batch = 0
+
+            for fq in executable_queries:
+                remaining = acc.remaining_budget
+                if remaining <= 0:
+                    break
+
+                executed_query_keys.add(_normalize_query(fq))
+                previous_queries.append(fq)
+
+                target_doc_limit = min(doc_limit, remaining)
+                fq_docs, fq_ids, _ = await self._retrieve_context(
+                    query=fq,
+                    workspace=workspace,
+                    collection=collection,
+                    doc_limit=target_doc_limit,
+                    fetch_limit=fetch_limit,
+                    track_usage=track_usage,
+                    explain_callback=None,
+                    exclude_chunk_ids=frozenset(acc.chunks.keys()),
+                )
+                added_in_batch += acc.add_many(fq_ids, fq_docs)
+
+            if acc.remaining_budget <= 0:
+                termination_reason = _TERM_BUDGET_EXHAUSTED
+                break
+
+            if added_in_batch == 0:
+                termination_reason = _TERM_NO_NEW_DOCUMENTS
+                break
+
+        return _OrchestrationResult(
+            docs=acc.docs,
+            chunk_ids=acc.chunk_ids,
+            initial_reranked=initial_reranked,
+            hops_executed=hops_executed,
+            termination_reason=termination_reason,
+            executed_queries=tuple(previous_queries),
+        )
+
     async def query(
         self,
         query: str,
@@ -666,7 +939,13 @@ class MultiHopRag:
         save_answer_callback: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """
-        Execute a MultiHop RAG query (single-hop in Part 1).
+        Execute a MultiHop RAG query.
+
+        When ``max_hops == 1``, executes initial retrieval and synthesis only
+        without invoking reflection. When ``max_hops > 1``, iteratively reflects
+        on accumulated documents and executes sequential follow-up queries until
+        a stopping condition is reached, then synthesizes once from all
+        accumulated unique documents.
 
         Returns:
             tuple: (answer_text, usage) where usage is a dict with
@@ -717,7 +996,7 @@ class MultiHopRag:
             )
             await explain_callback(q_triples, q_uri)
 
-        docs, _chunk_ids, reranked = await self._retrieve_context(
+        orchestration = await self._orchestrate_retrieval(
             query=query,
             workspace=workspace,
             collection=collection,
@@ -734,7 +1013,7 @@ class MultiHopRag:
 
         resp, synthesis_result = await self._synthesize(
             query=query,
-            documents=docs,
+            documents=orchestration.docs,
             track_usage=track_usage,
             streaming=streaming,
             chunk_callback=chunk_callback,
@@ -754,7 +1033,7 @@ class MultiHopRag:
                 synthesis_doc_id = None
 
         if explain_callback:
-            syn_parent = foc_uri if reranked else exp_uri
+            syn_parent = foc_uri if orchestration.initial_reranked else exp_uri
             syn_triples = set_graph(
                 docrag_synthesis_triples(
                     syn_uri,

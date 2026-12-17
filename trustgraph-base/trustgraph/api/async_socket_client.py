@@ -492,7 +492,7 @@ class AsyncSocketFlowInstance:
         total_doc_limit: int = 0,
         streaming: bool = False,
     ):
-        """Execute a MultiHop RAG query with optional streaming (single-hop in Part 1)."""
+        """Execute a MultiHop RAG query with optional streaming."""
         from .flow import build_multihop_rag_request
 
         request = build_multihop_rag_request(

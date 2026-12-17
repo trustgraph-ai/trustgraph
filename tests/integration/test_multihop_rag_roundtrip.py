@@ -1,5 +1,5 @@
 """
-In-process component round-trip integration test for MultiHop RAG (Part 1).
+In-process component round-trip integration test for MultiHop RAG.
 
 SCOPE NOTICE:
 This test exercises the real TrustGraph MultiHop RAG component chain IN-PROCESS:
@@ -69,6 +69,8 @@ class _InMemoryFlowContext:
         *,
         chunks_by_id,
         doc_matches,
+        doc_matches_by_query=None,
+        reflection_responses=None,
         prompt_answer="Synthesized single-hop answer.",
         prompt_answer_fn=None,
         prompt_stream_chunks=None,
@@ -76,24 +78,53 @@ class _InMemoryFlowContext:
         explain_store=None,
         enable_reranker=False,
         response_router=None,
+        trace=None,
     ):
         self.workspace = "default"
         self.response_queue = asyncio.Queue()
         self.explain_store = explain_store or _InMemoryExplainStore()
         self.saved_answers = {}
 
+        query_to_vec = {}
+        vec_to_query = {}
+
         embeddings_client = AsyncMock()
-        embeddings_client.embed = AsyncMock(return_value=[[0.1, 0.2, 0.3]])
+
+        async def _embed(texts):
+            if doc_matches_by_query is None:
+                return [[0.1, 0.2, 0.3]]
+            out = []
+            for t in texts:
+                if t not in query_to_vec:
+                    idx = float(len(query_to_vec) + 1)
+                    vec = [idx, 0.2, 0.3]
+                    query_to_vec[t] = vec
+                    vec_to_query[tuple(vec)] = t
+                out.append(query_to_vec[t])
+            return out
+
+        embeddings_client.embed = AsyncMock(side_effect=_embed)
 
         doc_embeddings_client = AsyncMock()
         if vector_error is not None:
             doc_embeddings_client.query = AsyncMock(side_effect=vector_error)
+        elif doc_matches_by_query is not None:
+            async def _doc_query(vector, limit=20, workspace="default", collection="default"):
+                q = vec_to_query[tuple(vector)]
+                return doc_matches_by_query.get(q, [])[:max(0, limit)]
+
+            doc_embeddings_client.query = AsyncMock(side_effect=_doc_query)
         else:
-            doc_embeddings_client.query = AsyncMock(return_value=doc_matches)
+            async def _default_doc_query(vector, limit=20, workspace="default", collection="default"):
+                return doc_matches[:max(0, limit)]
+
+            doc_embeddings_client.query = AsyncMock(side_effect=_default_doc_query)
 
         librarian_client = AsyncMock()
 
         async def _fetch_document_text(document_id, timeout=120):
+            if trace is not None:
+                trace.setdefault("fetched_ids", []).append(document_id)
             return chunks_by_id[document_id]
 
         async def _save_document(doc_id, content, title, document_type):
@@ -104,20 +135,43 @@ class _InMemoryFlowContext:
         self.librarian = librarian_client
 
         prompt_client = AsyncMock()
+        reflection_iter = iter(reflection_responses or [])
 
-        async def _prompt(prompt_id, variables=None, timeout=600):
-            assert prompt_id == "extract-concepts"
-            return PromptResult(
-                response_type="text",
-                text="TrustGraph\nMultiHop",
-                in_token=10,
-                out_token=4,
-                model="roundtrip-model",
-            )
+        async def _prompt(id, variables=None, timeout=600):
+            if id == "extract-concepts":
+                q = (variables or {}).get("query", "")
+                if trace is not None:
+                    trace.setdefault("extract_queries", []).append(q)
+                return PromptResult(
+                    response_type="text",
+                    text=q if doc_matches_by_query is not None else "TrustGraph\nMultiHop",
+                    in_token=10,
+                    out_token=4,
+                    model="roundtrip-model",
+                )
+            if id == "multihop-reflect":
+                if trace is not None:
+                    trace.setdefault("reflections", []).append({
+                        "query": variables["query"],
+                        "documents": list(variables["documents"]),
+                        "previous_queries": list(variables["previous_queries"]),
+                    })
+                payload = next(reflection_iter)
+                return PromptResult(
+                    response_type="json",
+                    object=payload,
+                    in_token=20,
+                    out_token=6,
+                    model="roundtrip-model",
+                )
+            raise AssertionError(f"Unexpected prompt id: {id}")
 
         async def _document_prompt(
             query, documents, timeout=600, streaming=False, chunk_callback=None,
         ):
+            if trace is not None:
+                trace["synthesis_query"] = query
+                trace["synthesis_documents"] = list(documents)
             if streaming and chunk_callback is not None:
                 parts = prompt_stream_chunks or ["Synthesized ", "streamed ", "answer."]
                 for idx, part in enumerate(parts):
@@ -236,14 +290,19 @@ def _build_in_process_stack(
     prompt_stream_chunks=None,
     vector_error=None,
     enable_reranker=False,
+    chunks_by_id=None,
+    doc_matches_by_query=None,
+    reflection_responses=None,
+    trace=None,
 ):
     _init_gateway_metrics()
 
     explain_store = _InMemoryExplainStore()
-    chunks_by_id = {
-        "chunk-1": "TrustGraph supports modular RAG microservices.",
-        "chunk-2": "MultiHop RAG Part 1 executes single-hop retrieval.",
-    }
+    if chunks_by_id is None:
+        chunks_by_id = {
+            "chunk-1": "TrustGraph supports modular RAG microservices.",
+            "chunk-2": "MultiHop RAG Part 1 executes single-hop retrieval.",
+        }
     doc_matches = [
         ChunkMatch(chunk_id="chunk-1", score=0.95),
         ChunkMatch(chunk_id="chunk-2", score=0.88),
@@ -273,6 +332,8 @@ def _build_in_process_stack(
         return _InMemoryFlowContext(
             chunks_by_id=chunks_by_id,
             doc_matches=doc_matches,
+            doc_matches_by_query=doc_matches_by_query,
+            reflection_responses=reflection_responses,
             prompt_answer=prompt_answer,
             prompt_answer_fn=prompt_answer_fn,
             prompt_stream_chunks=prompt_stream_chunks,
@@ -280,6 +341,7 @@ def _build_in_process_stack(
             explain_store=explain_store,
             enable_reranker=enable_reranker,
             response_router=response_router,
+            trace=trace,
         )
 
     requestor.client = _InMemoryRequestResponseClient(processor, _flow_factory)
@@ -539,4 +601,237 @@ class TestMultiHopRagInProcessRoundTrip:
 
         assert slow_res["response"] == "Answer for slow-query"
         assert fast_res["response"] == "Answer for fast-query"
+
+    def test_multihop_iterative_orchestration_roundtrip_via_cli_rest_and_ws(self, capsys):
+        trace = {}
+        chunks_by_id = {
+            "chunk-1": "Data is retained for 7 years under standard policy.",
+            "chunk-2": "GDPR Article 17 grants right to erasure.",
+            "chunk-3": "Legal holds override GDPR erasure during litigation.",
+        }
+        doc_matches_by_query = {
+            "How do retention and GDPR interact?": [
+                ChunkMatch(chunk_id="chunk-1", score=0.95),
+            ],
+            "GDPR deletion exceptions": [
+                # Duplicate chunk-1 should be excluded before Librarian fetch
+                ChunkMatch(chunk_id="chunk-1", score=0.99),
+                ChunkMatch(chunk_id="chunk-2", score=0.91),
+                ChunkMatch(chunk_id="chunk-3", score=0.87),
+            ],
+        }
+        reflections = [
+            {
+                "status": "follow_up",
+                "follow_up_queries": ["GDPR deletion exceptions"],
+            },
+            {
+                "status": "sufficient",
+                "follow_up_queries": [],
+            },
+        ]
+
+        requestor, _ = _build_in_process_stack(
+            chunks_by_id=chunks_by_id,
+            doc_matches_by_query=doc_matches_by_query,
+            reflection_responses=reflections,
+            prompt_answer="Multi-hop synthesized GDPR and retention answer.",
+            trace=trace,
+        )
+
+        def _fake_rest_post(url, json=None, headers=None, timeout=None):
+            async def _run():
+                async def _noop_responder(result, fin):
+                    pass
+
+                return await requestor.process(json, responder=_noop_responder)
+
+            final_result = asyncio.run(_run())
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = final_result
+            return resp
+
+        with patch("trustgraph.api.api.requests.post", side_effect=_fake_rest_post):
+            invoke_multihop_rag.main([
+                "--query", "How do retention and GDPR interact?",
+                "--max-hops", "3",
+                "--doc-limit", "5",
+                "--total-doc-limit", "10",
+                "--no-streaming",
+                "--show-usage",
+            ])
+
+        captured = capsys.readouterr()
+        assert captured.out == "Multi-hop synthesized GDPR and retention answer.\n"
+        # Token accounting:
+        # 2 concept extractions (2 * 10 = 20 in, 2 * 4 = 8 out)
+        # + 2 reflections (2 * 20 = 40 in, 2 * 6 = 12 out)
+        # + 1 synthesis (40 in, 8 out)
+        # => 100 in, 28 out
+        assert "Input tokens: 100" in captured.err
+        assert "Output tokens: 28" in captured.err
+        assert "Model: roundtrip-model" in captured.err
+
+        assert trace["extract_queries"] == [
+            "How do retention and GDPR interact?",
+            "GDPR deletion exceptions",
+        ]
+        assert trace["fetched_ids"] == ["chunk-1", "chunk-2", "chunk-3"]
+        assert len(trace["reflections"]) == 2
+        assert trace["reflections"][0]["previous_queries"] == []
+        assert trace["reflections"][1]["previous_queries"] == [
+            "GDPR deletion exceptions",
+        ]
+        assert trace["synthesis_query"] == "How do retention and GDPR interact?"
+        assert trace["synthesis_documents"] == [
+            chunks_by_id["chunk-1"],
+            chunks_by_id["chunk-2"],
+            chunks_by_id["chunk-3"],
+        ]
+
+        # WebSocket streaming round-trip with max_hops=3
+        ws_trace = {}
+        ws_requestor, ws_explain_store = _build_in_process_stack(
+            chunks_by_id=chunks_by_id,
+            doc_matches_by_query=doc_matches_by_query,
+            reflection_responses=reflections,
+            prompt_stream_chunks=["Multi-hop ", "WS ", "answer."],
+            trace=ws_trace,
+        )
+
+        with patch(
+            "trustgraph.api.socket_client.websockets.connect",
+            side_effect=_fake_ws_connect_factory(ws_requestor, ws_explain_store),
+        ):
+            invoke_multihop_rag.main([
+                "--query", "How do retention and GDPR interact?",
+                "--max-hops", "3",
+                "--doc-limit", "5",
+                "--total-doc-limit", "10",
+                "--show-usage",
+            ])
+
+        ws_captured = capsys.readouterr()
+        assert ws_captured.out == "Multi-hop WS answer.\n"
+        # Streaming synthesis uses 54 in, 14 out:
+        # 2 * (10, 4) + 2 * (20, 6) + (54, 14) = (114, 34)
+        assert "Input tokens: 114" in ws_captured.err
+        assert "Output tokens: 34" in ws_captured.err
+        assert ws_trace["extract_queries"] == [
+            "How do retention and GDPR interact?",
+            "GDPR deletion exceptions",
+        ]
+        assert ws_trace["fetched_ids"] == ["chunk-1", "chunk-2", "chunk-3"]
+        assert ws_trace["synthesis_documents"] == [
+            chunks_by_id["chunk-1"],
+            chunks_by_id["chunk-2"],
+            chunks_by_id["chunk-3"],
+        ]
+
+        # WebSocket explainable round-trip with max_hops=3 preserves Hop 1 + Synthesis
+        # provenance without emitting duplicate/colliding Hop 2 provenance nodes.
+        exp_trace = {}
+        exp_requestor, exp_explain_store = _build_in_process_stack(
+            chunks_by_id=chunks_by_id,
+            doc_matches_by_query=doc_matches_by_query,
+            reflection_responses=reflections,
+            prompt_stream_chunks=["Explained ", "multi-hop."],
+            trace=exp_trace,
+        )
+
+        with patch(
+            "trustgraph.api.socket_client.websockets.connect",
+            side_effect=_fake_ws_connect_factory(exp_requestor, exp_explain_store),
+        ):
+            invoke_multihop_rag.main([
+                "--query", "How do retention and GDPR interact?",
+                "--max-hops", "3",
+                "--doc-limit", "5",
+                "--total-doc-limit", "10",
+                "--explainable",
+            ])
+
+        exp_captured = capsys.readouterr()
+        assert exp_captured.out == "Explained multi-hop.\n"
+        assert exp_captured.err.count("[question]") == 1
+        assert exp_captured.err.count("[grounding]") == 1
+        assert exp_captured.err.count("[exploration]") == 1
+        assert exp_captured.err.count("[synthesis]") == 1
+        assert exp_trace["fetched_ids"] == ["chunk-1", "chunk-2", "chunk-3"]
+
+    def test_multihop_roundtrip_does_not_starve_when_seen_chunks_fill_backend_limit(
+        self, capsys,
+    ):
+        trace = {}
+        chunks_by_id = {
+            "chunk-1": "Initial policy chunk 1.",
+            "chunk-2": "Initial policy chunk 2.",
+            "chunk-3": "Follow-up exception chunk 3.",
+            "chunk-4": "Follow-up exception chunk 4.",
+        }
+        doc_matches_by_query = {
+            "Initial question": [
+                ChunkMatch(chunk_id="chunk-1", score=0.95),
+                ChunkMatch(chunk_id="chunk-2", score=0.90),
+                ChunkMatch(chunk_id="chunk-3", score=0.80),
+            ],
+            "Follow-up question": [
+                # Both Hop 1 chunks occupy the top 2 backend slots (equal to doc-limit=2)
+                ChunkMatch(chunk_id="chunk-1", score=0.99),
+                ChunkMatch(chunk_id="chunk-2", score=0.98),
+                ChunkMatch(chunk_id="chunk-3", score=0.91),
+                ChunkMatch(chunk_id="chunk-4", score=0.87),
+            ],
+        }
+        reflections = [
+            {
+                "status": "follow_up",
+                "follow_up_queries": ["Follow-up question"],
+            },
+            {
+                "status": "sufficient",
+                "follow_up_queries": [],
+            },
+        ]
+
+        requestor, _ = _build_in_process_stack(
+            chunks_by_id=chunks_by_id,
+            doc_matches_by_query=doc_matches_by_query,
+            reflection_responses=reflections,
+            prompt_answer="Complete non-starved multi-hop answer.",
+            trace=trace,
+        )
+
+        def _fake_rest_post(url, json=None, headers=None, timeout=None):
+            async def _run():
+                async def _noop_responder(result, fin):
+                    pass
+
+                return await requestor.process(json, responder=_noop_responder)
+
+            final_result = asyncio.run(_run())
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = final_result
+            return resp
+
+        with patch("trustgraph.api.api.requests.post", side_effect=_fake_rest_post):
+            invoke_multihop_rag.main([
+                "--query", "Initial question",
+                "--max-hops", "3",
+                "--doc-limit", "2",
+                "--total-doc-limit", "10",
+                "--no-streaming",
+            ])
+
+        captured = capsys.readouterr()
+        assert captured.out == "Complete non-starved multi-hop answer.\n"
+        assert trace["fetched_ids"] == ["chunk-1", "chunk-2", "chunk-3", "chunk-4"]
+        assert trace["synthesis_documents"] == [
+            chunks_by_id["chunk-1"],
+            chunks_by_id["chunk-2"],
+            chunks_by_id["chunk-3"],
+            chunks_by_id["chunk-4"],
+        ]
 
