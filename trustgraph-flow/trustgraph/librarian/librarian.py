@@ -676,6 +676,20 @@ class Librarian:
 
         # Get size via stat (no content download)
         total_size = await self.blob_store.get_size(object_id)
+
+        if total_size == 0:
+            yield LibrarianResponse(
+                error=None,
+                content=b"",
+                chunk_index=0,
+                chunks_received=0,
+                total_chunks=0,
+                bytes_received=0,
+                total_bytes=0,
+                is_final=True,
+            )
+            return
+
         total_chunks = math.ceil(total_size / chunk_size)
 
         # Stream all chunks

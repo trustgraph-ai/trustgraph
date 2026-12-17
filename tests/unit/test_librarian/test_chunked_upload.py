@@ -654,6 +654,32 @@ class TestStreamDocument:
             async for _ in lib.stream_document(req, "alice"):
                 pass
 
+    @pytest.mark.asyncio
+    async def test_empty_document_yields_single_final_chunk(self):
+        lib = _make_librarian()
+        lib.table_store.get_document_object_id.return_value = "obj-1"
+        lib.blob_store.get_size = AsyncMock(return_value=0)
+        lib.blob_store.get_range = AsyncMock()
+
+        req = MagicMock()
+        req.document_id = "doc-empty"
+        req.chunk_size = 2000
+
+        chunks = []
+        async for resp in lib.stream_document(req, "alice"):
+            chunks.append(resp)
+
+        assert len(chunks) == 1
+        assert chunks[0].error is None
+        assert chunks[0].content == b""
+        assert chunks[0].chunk_index == 0
+        assert chunks[0].chunks_received == 0
+        assert chunks[0].total_chunks == 0
+        assert chunks[0].bytes_received == 0
+        assert chunks[0].total_bytes == 0
+        assert chunks[0].is_final is True
+        lib.blob_store.get_range.assert_not_awaited()
+
 
 # ---------------------------------------------------------------------------
 # list_uploads
