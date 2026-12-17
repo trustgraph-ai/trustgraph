@@ -237,6 +237,69 @@ class TestTokenChunkerSimple(IsolatedAsyncioTestCase):
         assert processor.default_chunk_size == 250   # Token chunker default
         assert processor.default_chunk_overlap == 15  # Token chunker default
 
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    async def test_on_message_chunks_and_offsets_match_source_text(self):
+        """Test chunks are slices of the document and char_offset points at them"""
+        # Arrange
+        config = {
+            'id': 'test-chunker',
+            'chunk_size': 10,
+            'chunk_overlap': 2,
+            'concurrency': 1,
+            'taskgroup': AsyncMock()
+        }
+
+        processor = Processor(**config)
+
+        text = (
+            "The café in Zürich serves crème brûlée 🍮 with coffee ☕. "
+            "Visitors from 東京 and मुंबई often stop by after the museum closes."
+        )
+
+        mock_message = MagicMock()
+        mock_text_doc = MagicMock()
+        mock_text_doc.metadata = Metadata(
+            id="test-doc-789",
+            collection="test-collection"
+        )
+        mock_text_doc.text = text.encode("utf-8")
+        mock_text_doc.document_id = ""
+        mock_message.value.return_value = mock_text_doc
+
+        mock_producer = AsyncMock()
+        mock_triples_producer = AsyncMock()
+        mock_flow = MagicMock()
+        mock_flow.side_effect = lambda key: {
+            "output": mock_producer,
+            "triples": mock_triples_producer,
+        }.get(key)
+
+        saved = []
+
+        async def save_child_document(doc_id, content, **kwargs):
+            saved.append(content.decode("utf-8"))
+
+        mock_flow.librarian.save_child_document = save_child_document
+
+        offsets = []
+
+        def capture_triples(**kwargs):
+            offsets.append(kwargs["char_offset"])
+            return []
+
+        # Act
+        with patch(
+            'trustgraph.chunking.token.chunker.derived_entity_triples',
+            side_effect=capture_triples,
+        ):
+            await processor.on_message(mock_message, MagicMock(), mock_flow)
+
+        # Assert
+        assert len(saved) > 2
+        for offset, chunk in zip(offsets, saved):
+            assert "\ufffd" not in chunk
+            assert text[offset:offset + len(chunk)] == chunk
+
 
 if __name__ == '__main__':
     pytest.main([__file__])
