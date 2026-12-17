@@ -14,8 +14,8 @@ class ChunkReference:
 
 
 class ChunkerClient:
-    async def chunk(self, document_id, chunk_size=0, chunk_overlap=0,
-                    timeout=300):
+    async def chunk(self, document_id="", chunk_size=0, chunk_overlap=0,
+                    timeout=300, text=""):
 
         chunks = []
 
@@ -36,6 +36,7 @@ class ChunkerClient:
                 document_id=document_id,
                 chunk_size=chunk_size,
                 chunk_overlap=chunk_overlap,
+                text=text,
             ),
             timeout=timeout,
             recipient=recipient,
@@ -43,9 +44,9 @@ class ChunkerClient:
 
         return chunks
 
-    async def chunk_stream(self, document_id, chunk_size=0,
+    async def chunk_stream(self, document_id="", chunk_size=0,
                            chunk_overlap=0, timeout=300,
-                           chunk_callback=None):
+                           chunk_callback=None, text=""):
 
         async def recipient(resp):
             if resp.error:
@@ -69,6 +70,7 @@ class ChunkerClient:
                 document_id=document_id,
                 chunk_size=chunk_size,
                 chunk_overlap=chunk_overlap,
+                text=text,
             ),
             timeout=timeout,
             recipient=recipient,
