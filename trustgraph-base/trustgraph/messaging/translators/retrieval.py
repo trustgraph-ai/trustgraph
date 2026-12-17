@@ -130,11 +130,6 @@ class MultiHopRagRequestTranslator(MessageTranslator):
             raise ValueError(f"streaming must be a boolean, got {streaming!r}")
 
         max_hops = _decode_non_negative_int(data, "max-hops", 0)
-        if max_hops > 1:
-            raise ValueError(
-                f"max-hops={max_hops} is not supported yet: Part 1 implements "
-                "single-hop retrieval only (max-hops must be 0 or 1)"
-            )
 
         return MultiHopRagQuery(
             query=query,

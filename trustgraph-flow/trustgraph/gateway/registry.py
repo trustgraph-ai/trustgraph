@@ -650,6 +650,8 @@ _FLOW_SERVICES: dict[str, str | Callable[[dict], str]] = {
     "extract-ontology": "extraction",
     "orchestrator": "orchestrator",
     "query-formulation": "query-formulation",
+    "text-load": "documents:write",
+    "document-load": "documents:write",
 }
 for _kind, _cap in _FLOW_SERVICES.items():
     _register_flow_kind("flow-service", _kind, _cap, _flow_from_body)

@@ -5,6 +5,7 @@ null.  Output is a list of quads.
 """
 
 import asyncio
+import copy
 import logging
 import json
 
@@ -697,7 +698,9 @@ class Processor(TriplesQueryService):
 
         else:
             # Pattern-based deletion — query then mark deleted
-            query = request
+            query = copy.copy(request)
+            if query.g is None:
+                query.g = named_graph
             triples = await self.query_triples(workspace, query)
             count = 0
             for triple in triples:

@@ -40,7 +40,7 @@ def build_multihop_rag_request(
     total_doc_limit: int = 0,
     streaming: bool = False,
 ) -> dict:
-    """Validate and build a MultiHop RAG wire request payload (Part 1)."""
+    """Validate and build a MultiHop RAG wire request payload."""
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query must be a non-empty string")
     collection = _validate_collection(collection)
@@ -50,11 +50,6 @@ def build_multihop_rag_request(
     doc_limit = _validate_non_negative_int("doc_limit", doc_limit)
     fetch_limit = _validate_non_negative_int("fetch_limit", fetch_limit)
     max_hops = _validate_non_negative_int("max_hops", max_hops)
-    if max_hops > 1:
-        raise ValueError(
-            f"max_hops={max_hops} is not supported yet: Part 1 implements "
-            "single-hop retrieval only (max_hops must be 0 or 1)"
-        )
     total_doc_limit = _validate_non_negative_int(
         "total_doc_limit", total_doc_limit,
     )
@@ -635,20 +630,20 @@ class FlowInstance:
             total_doc_limit=0,
     ):
         """
-        Execute a MultiHop RAG query (single-hop in Part 1).
+        Execute a MultiHop RAG query.
 
         Optional numeric limits default to ``0`` to defer to the processor's
-        configured defaults. Effective synthesis limit is
-        ``min(doc_limit, total_doc_limit)``. In Part 1, ``max_hops`` must be
-        ``0`` (use default ``1``) or ``1``; values ``> 1`` raise ``ValueError``.
+        configured defaults. Per-retrieval selection is bounded by
+        ``min(doc_limit, remaining_budget)`` and total accumulated unique chunks
+        across all hops never exceed ``total_doc_limit``.
 
         Args:
             query: Natural language query
             collection: Collection identifier (default: "default")
-            doc_limit: Target chunks selected into the prompt (0 = processor default)
+            doc_limit: Target chunks selected per retrieval (0 = processor default)
             fetch_limit: Candidate chunks fetched before reranking (0 = derive/default)
-            max_hops: Maximum retrieval hops (0 or 1 in Part 1)
-            total_doc_limit: Safety cap on total unique chunks (0 = processor default)
+            max_hops: Maximum retrieval hops (0 = processor default; >= 2 enables multi-hop)
+            total_doc_limit: Strict cap on total unique chunks (0 = processor default)
 
         Returns:
             TextCompletionResult: Result with text, in_token, out_token, model
@@ -705,6 +700,15 @@ class FlowInstance:
             input
         )["vectors"]
 
+    def _embed_single(self, text: str):
+        """Embed a single text string and return its first vector."""
+        emb_result = self.embeddings(texts=[text])
+        if isinstance(emb_result, dict):
+            vectors = emb_result.get("vectors", [])
+        else:
+            vectors = emb_result
+        return vectors[0] if vectors else []
+
     def rerank(self, queries, documents, limit=10):
 
         input = {
@@ -750,8 +754,7 @@ class FlowInstance:
         """
 
         # First convert text to embedding vector
-        emb_result = self.embeddings(texts=[text])
-        vector = emb_result.get("vectors", [[]])[0]
+        vector = self._embed_single(text)
 
         # Query graph embeddings for semantic search
         input = {
@@ -800,8 +803,7 @@ class FlowInstance:
         """
 
         # First convert text to embedding vector
-        emb_result = self.embeddings(texts=[text])
-        vector = emb_result.get("vectors", [[]])[0]
+        vector = self._embed_single(text)
 
         # Query document embeddings for semantic search
         input = {
@@ -1547,8 +1549,7 @@ class FlowInstance:
         """
 
         # First convert text to embedding vector
-        emb_result = self.embeddings(texts=[text])
-        vector = emb_result.get("vectors", [[]])[0]
+        vector = self._embed_single(text)
 
         # Query row embeddings for semantic search
         input = {

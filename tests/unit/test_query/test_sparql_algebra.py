@@ -903,3 +903,271 @@ class TestGroupConcat:
     @pytest.mark.asyncio
     async def test_empty_separator(self):
         assert await self.concat('GROUP_CONCAT(?v; SEPARATOR="")') == "ab"
+
+
+class TestExistsCachePerSolution:
+    """Regression tests ensuring EXISTS/NOT EXISTS cache is cleared per solution.
+
+    When earlier solutions are discarded (failing FILTER or copied by Extend),
+    CPython's dict free-list reuses their id(sol) for subsequent solutions.
+    Caching by (id(graph), id(sol)) across iterations would return stale
+    results for later unrelated bindings.
+    """
+
+    @staticmethod
+    def _make_exists_tc(items, flags):
+        type_pred = "http://ex/type"
+        flag_pred = "http://ex/flag"
+
+        class FakeTriplesClient:
+            async def query_gen(self, **kwargs):
+                p = kwargs.get("p")
+                s = kwargs.get("s")
+                if p and p.iri == type_pred:
+                    for t in items:
+                        yield t
+                elif p and p.iri == flag_pred:
+                    for t in flags:
+                        if s is None or t.s.iri == s.iri:
+                            yield t
+
+        return FakeTriplesClient()
+
+    @pytest.mark.asyncio
+    async def test_filter_exists_does_not_reuse_stale_cache_across_solutions(self):
+        type_pred = iri("http://ex/type")
+        flag_pred = iri("http://ex/flag")
+        item_cls = iri("http://ex/Item")
+
+        # First 50 items lack the flag (fail FILTER, freeing their solution
+        # dicts); next 50 have the flag and reuse freed dict addresses.
+        items = [
+            make_triple(iri(f"http://ex/item{i}"), type_pred, item_cls)
+            for i in range(100)
+        ]
+        flags = [
+            make_triple(iri(f"http://ex/item{i}"), flag_pred, lit("yes"))
+            for i in range(50, 100)
+        ]
+
+        query = (
+            "SELECT ?s WHERE { "
+            "?s <http://ex/type> <http://ex/Item> . "
+            "FILTER EXISTS { ?s <http://ex/flag> ?f } "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_exists_tc(items, flags),
+            collection="default",
+        )
+        got = [sol["s"].iri for sol in solutions]
+        assert got == [f"http://ex/item{i}" for i in range(50, 100)]
+
+    @pytest.mark.asyncio
+    async def test_filter_not_exists_does_not_reuse_stale_cache_across_solutions(self):
+        type_pred = iri("http://ex/type")
+        flag_pred = iri("http://ex/flag")
+        item_cls = iri("http://ex/Item")
+
+        # First 50 items have the flag (fail NOT EXISTS, freeing their
+        # solution dicts); next 50 lack the flag and reuse freed dict addresses.
+        items = [
+            make_triple(iri(f"http://ex/item{i}"), type_pred, item_cls)
+            for i in range(100)
+        ]
+        flags = [
+            make_triple(iri(f"http://ex/item{i}"), flag_pred, lit("yes"))
+            for i in range(50)
+        ]
+
+        query = (
+            "SELECT ?s WHERE { "
+            "?s <http://ex/type> <http://ex/Item> . "
+            "FILTER NOT EXISTS { ?s <http://ex/flag> ?f } "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_exists_tc(items, flags),
+            collection="default",
+        )
+        got = [sol["s"].iri for sol in solutions]
+        assert got == [f"http://ex/item{i}" for i in range(50, 100)]
+
+    @pytest.mark.asyncio
+    async def test_bind_exists_does_not_reuse_stale_cache_across_solutions(self):
+        type_pred = iri("http://ex/type")
+        flag_pred = iri("http://ex/flag")
+        item_cls = iri("http://ex/Item")
+
+        # Extend copies each sol into new_sol and discards sol; combined with
+        # a downstream FILTER that drops the first 50 false rows, both dicts
+        # are freed so CPython reuses earlier sol dict addresses for later rows.
+        items = [
+            make_triple(iri(f"http://ex/item{i}"), type_pred, item_cls)
+            for i in range(100)
+        ]
+        flags = [
+            make_triple(iri(f"http://ex/item{i}"), flag_pred, lit("yes"))
+            for i in range(50, 100)
+        ]
+
+        query = (
+            "SELECT ?s ?has_flag WHERE { "
+            "?s <http://ex/type> <http://ex/Item> . "
+            "BIND(EXISTS { ?s <http://ex/flag> ?f } AS ?has_flag) . "
+            "FILTER(?has_flag) "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_exists_tc(items, flags),
+            collection="default",
+        )
+        got = [sol["s"].iri for sol in solutions]
+        assert got == [f"http://ex/item{i}" for i in range(50, 100)]
+        assert all(sol["has_flag"].value == "true" for sol in solutions)
+
+
+class TestBgpRepeatedVariables:
+    """Regression tests for repeated variables within a single BGP triple pattern."""
+
+    @pytest.mark.asyncio
+    async def test_single_pattern_subject_equals_object(self):
+        """?x <http://ex/knows> ?x must reject (alice, knows, bob) and accept (alice, knows, alice)."""
+        alice = iri("http://ex/alice")
+        bob = iri("http://ex/bob")
+        knows = iri("http://ex/knows")
+
+        tc = make_tc(query_return=[
+            make_triple(alice, knows, bob),
+            make_triple(alice, knows, alice),
+            make_triple(bob, knows, alice),
+        ])
+
+        bgp = make_bgp(
+            (Variable("x"), URIRef("http://ex/knows"), Variable("x")),
+        )
+
+        solutions = await materialise(bgp, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert solutions[0]["x"].iri == "http://ex/alice"
+
+    @pytest.mark.asyncio
+    async def test_single_pattern_subject_equals_predicate(self):
+        """?x ?x ?y must only match triples where subject == predicate."""
+        pred = iri("http://ex/selfPred")
+        other = iri("http://ex/other")
+
+        tc = make_tc(query_return=[
+            make_triple(other, pred, lit("wrong")),
+            make_triple(pred, pred, lit("right")),
+        ])
+
+        bgp = make_bgp(
+            (Variable("x"), Variable("x"), Variable("y")),
+        )
+
+        solutions = await materialise(bgp, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert solutions[0]["x"].iri == "http://ex/selfPred"
+        assert solutions[0]["y"].value == "right"
+
+    @pytest.mark.asyncio
+    async def test_multi_triple_bgp_with_repeated_variable_in_non_last_pattern(self):
+        """Repeated variable in an intermediate (non-last) BGP pattern must filter mismatches."""
+        alice = iri("http://ex/alice")
+        bob = iri("http://ex/bob")
+        knows = iri("http://ex/knows")
+        label = iri("http://ex/label")
+
+        async def mock_query(**kwargs):
+            p = kwargs.get("p")
+            s = kwargs.get("s")
+            if p and p.iri == "http://ex/knows":
+                return [
+                    make_triple(alice, knows, bob),
+                    make_triple(alice, knows, alice),
+                ]
+            if p and p.iri == "http://ex/label":
+                if s and s.iri == "http://ex/alice":
+                    return [make_triple(alice, label, lit("Alice"))]
+                if s and s.iri == "http://ex/bob":
+                    return [make_triple(bob, label, lit("Bob"))]
+            return []
+
+        tc = make_tc(query_side_effect=mock_query)
+
+        # Both patterns have selectivity 1 (one concrete predicate each), so
+        # pattern 0 (?x knows ?x) runs first as a non-last pattern, then
+        # pattern 1 (?x label ?name) runs as the last pattern.
+        bgp = make_bgp(
+            (Variable("x"), URIRef("http://ex/knows"), Variable("x")),
+            (Variable("x"), URIRef("http://ex/label"), Variable("name")),
+        )
+
+        solutions = await materialise(bgp, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert solutions[0]["x"].iri == "http://ex/alice"
+        assert solutions[0]["name"].value == "Alice"
+
+    @pytest.mark.asyncio
+    async def test_bgp_with_bindings_repeated_variable_single_and_multi_pattern(self):
+        """VALUES bind-join (_eval_bgp_with_bindings) must enforce repeated-variable consistency."""
+        alice = iri("http://ex/alice")
+        bob = iri("http://ex/bob")
+        knows = iri("http://ex/knows")
+        label = iri("http://ex/label")
+
+        async def mock_query(**kwargs):
+            p = kwargs.get("p")
+            s = kwargs.get("s")
+            if p and p.iri == "http://ex/knows":
+                return [
+                    make_triple(alice, knows, bob),
+                    make_triple(alice, knows, alice),
+                ]
+            all_labels = [
+                make_triple(alice, label, lit("Alice")),
+                make_triple(bob, label, lit("Bob")),
+            ]
+            if p is None or p.iri == "http://ex/label":
+                if s is None:
+                    return all_labels
+                return [t for t in all_labels if t.s.iri == s.iri]
+            return []
+
+        tc = make_tc(query_side_effect=mock_query)
+
+        # Single-pattern BGP inside VALUES bind-join (is_last branch)
+        q_single = (
+            "SELECT ?x WHERE { "
+            "VALUES ?p { <http://ex/knows> } "
+            "?x ?p ?x . "
+            "}"
+        )
+        sols_single = await materialise(
+            parse_sparql(q_single).algebra, tc, collection="default",
+        )
+        assert [s["x"].iri for s in sols_single] == ["http://ex/alice"]
+
+        # Multi-pattern BGP inside VALUES bind-join: ?x ?p ?x has selectivity 1
+        # (?p bound by VALUES) while ?x ?q ?name has selectivity 0, so ?x ?p ?x
+        # runs first in the non-last branch of _eval_bgp_with_bindings.
+        q_multi = (
+            "SELECT ?x ?name WHERE { "
+            "VALUES ?p { <http://ex/knows> } "
+            "?x ?p ?x . "
+            "?x ?q ?name . "
+            "}"
+        )
+        sols_multi = await materialise(
+            parse_sparql(q_multi).algebra, tc, collection="default",
+        )
+        assert len(sols_multi) == 1
+        assert sols_multi[0]["x"].iri == "http://ex/alice"
+        assert sols_multi[0]["name"].value == "Alice"

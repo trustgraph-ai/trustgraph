@@ -52,7 +52,7 @@ class TestMultiHopRagRequestTranslator:
             "collection": "legal",
             "doc-limit": 12,
             "fetch-limit": 36,
-            "max-hops": 1,
+            "max-hops": 3,
             "total-doc-limit": 25,
             "streaming": True,
         }
@@ -63,7 +63,7 @@ class TestMultiHopRagRequestTranslator:
             collection="legal",
             doc_limit=12,
             fetch_limit=36,
-            max_hops=1,
+            max_hops=3,
             total_doc_limit=25,
             streaming=True,
         )
@@ -82,7 +82,9 @@ class TestMultiHopRagRequestTranslator:
             ({"query": "ok", "doc-limit": True}, "doc-limit"),
             ({"query": "ok", "fetch-limit": "10"}, "fetch-limit"),
             ({"query": "ok", "max-hops": -2}, "max-hops"),
-            ({"query": "ok", "max-hops": 2}, "max-hops"),
+            ({"query": "ok", "max-hops": True}, "max-hops"),
+            ({"query": "ok", "max-hops": "2"}, "max-hops"),
+            ({"query": "ok", "max-hops": 2.5}, "max-hops"),
             ({"query": "ok", "total-doc-limit": False}, "total-doc-limit"),
         ],
     )
@@ -219,6 +221,20 @@ class TestMultiHopRagClientSpec:
         result = await client.rag(query="test", doc_limit=7, max_hops=1)
         assert result == "Part 1 Part 2"
 
+        async def multihop_request(req, timeout=600, recipient=None):
+            assert req.max_hops == 3
+            await recipient(
+                MultiHopRagResponse(
+                    response="Multi-hop response",
+                    message_type="chunk",
+                    end_of_stream=True,
+                    end_of_session=True,
+                )
+            )
+
+        client.request = multihop_request
+        assert await client.rag(query="test", max_hops=3) == "Multi-hop response"
+
         async def failing_request(req, timeout=600, recipient=None):
             await recipient(
                 MultiHopRagResponse(
@@ -248,8 +264,9 @@ class TestMultiHopRagClientSpec:
             ({"query": "ok", "fetch_limit": -1}, "fetch_limit"),
             ({"query": "ok", "fetch_limit": False}, "fetch_limit"),
             ({"query": "ok", "max_hops": -1}, "max_hops"),
-            ({"query": "ok", "max_hops": 2}, "max_hops"),
             ({"query": "ok", "max_hops": True}, "max_hops"),
+            ({"query": "ok", "max_hops": "2"}, "max_hops"),
+            ({"query": "ok", "max_hops": 2.5}, "max_hops"),
             ({"query": "ok", "total_doc_limit": -1}, "total_doc_limit"),
             ({"query": "ok", "total_doc_limit": True}, "total_doc_limit"),
         ],

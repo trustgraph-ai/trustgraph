@@ -53,9 +53,8 @@ class Processor(DocumentEmbeddingsQueryService):
             chunks = []
             for r in resp:
                 chunk_id = r["entity"]["chunk_id"]
-                # Milvus returns distance, convert to similarity score
-                distance = r.get("distance", 0.0)
-                score = 1.0 - distance if distance else 0.0
+                # With metric_type="COSINE", Milvus "distance" is already cosine similarity in [-1.0, 1.0]
+                score = float(r.get("distance", 0.0))
                 chunks.append(ChunkMatch(
                     chunk_id=chunk_id,
                     score=score,

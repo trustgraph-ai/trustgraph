@@ -220,7 +220,7 @@ class Processor(CollectionConfigHandler, FlowProcessor):
             )
             matching_collections = [
                 coll.name for coll in all_collections
-                if coll.name.startswith(prefix)
+                if coll.name.startswith(prefix) and coll.name[len(prefix):].isdecimal()
             ]
 
             if not matching_collections:
@@ -260,7 +260,7 @@ class Processor(CollectionConfigHandler, FlowProcessor):
             )
             matching_collections = [
                 coll.name for coll in all_collections
-                if coll.name.startswith(prefix)
+                if coll.name.startswith(prefix) and coll.name[len(prefix):].isdecimal()
             ]
 
             if not matching_collections:

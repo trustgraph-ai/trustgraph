@@ -34,11 +34,6 @@ class MultiHopRagClient:
         doc_limit = _validate_non_negative_int("doc_limit", doc_limit)
         fetch_limit = _validate_non_negative_int("fetch_limit", fetch_limit)
         max_hops = _validate_non_negative_int("max_hops", max_hops)
-        if max_hops > 1:
-            raise ValueError(
-                f"max_hops={max_hops} is not supported yet: Part 1 implements "
-                "single-hop retrieval only (max_hops must be 0 or 1)"
-            )
         total_doc_limit = _validate_non_negative_int(
             "total_doc_limit", total_doc_limit,
         )

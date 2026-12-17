@@ -150,8 +150,14 @@ class Processor(FlowProcessor):
 
             logger.debug(f"Handling prompt kind {kind}... (streaming={streaming})")
 
-            # If streaming, we need to handle it differently
-            if streaming:
+            resp_type = (
+                manager.prompts[kind].response_type
+                if kind in manager.prompts
+                else "text"
+            )
+
+            # If streaming a text prompt, forward chunks as they arrive
+            if streaming and resp_type == "text":
                 # For streaming, we need to intercept LLM responses
                 # and forward them as they arrive
 
@@ -197,33 +203,79 @@ class Processor(FlowProcessor):
 
                 return
 
-            # Non-streaming path (original behavior)
+            # Non-streaming path, or streaming with structured (json/jsonl)
+            # output where chunks must be collected before parsing
             usage = {}
 
-            async def llm(
-                system, prompt,
-                response_format=None, schema=None,
-            ):
+            if streaming:
 
-                logger.debug(f"System prompt: {system}")
-                logger.debug(f"User prompt: {prompt}")
+                async def llm_streaming_structured(
+                    system, prompt,
+                    response_format=None, schema=None,
+                ):
+                    logger.debug(f"System prompt: {system}")
+                    logger.debug(f"User prompt: {prompt}")
 
-                try:
-                    result = await flow("text-completion-request").text_completion(
+                    chunks = []
+
+                    async def collect_chunks(resp):
+                        if resp.response:
+                            chunks.append(resp.response)
+                        if getattr(resp, "in_token", None) is not None:
+                            usage["in_token"] = resp.in_token
+                        if getattr(resp, "out_token", None) is not None:
+                            usage["out_token"] = resp.out_token
+                        if getattr(resp, "model", None):
+                            usage["model"] = resp.model
+
+                    result = await flow("text-completion-request").text_completion_stream(
                         system=system, prompt=prompt,
+                        handler=collect_chunks,
+                        timeout=600,
                         response_format=response_format,
                         schema=schema,
                     )
-                    usage["in_token"] = result.in_token
-                    usage["out_token"] = result.out_token
-                    usage["model"] = result.model
-                    return result.text
-                except Exception as e:
-                    logger.error(f"LLM Exception: {e}", exc_info=True)
-                    return None
+
+                    if result is not None:
+                        if getattr(result, "in_token", None) is not None:
+                            usage["in_token"] = result.in_token
+                        if getattr(result, "out_token", None) is not None:
+                            usage["out_token"] = result.out_token
+                        if getattr(result, "model", None):
+                            usage["model"] = result.model
+
+                    return "".join(chunks)
+
+                llm_fn = llm_streaming_structured
+
+            else:
+
+                async def llm(
+                    system, prompt,
+                    response_format=None, schema=None,
+                ):
+
+                    logger.debug(f"System prompt: {system}")
+                    logger.debug(f"User prompt: {prompt}")
+
+                    try:
+                        result = await flow("text-completion-request").text_completion(
+                            system=system, prompt=prompt,
+                            response_format=response_format,
+                            schema=schema,
+                        )
+                        usage["in_token"] = result.in_token
+                        usage["out_token"] = result.out_token
+                        usage["model"] = result.model
+                        return result.text
+                    except Exception as e:
+                        logger.error(f"LLM Exception: {e}", exc_info=True)
+                        return None
+
+                llm_fn = llm
 
             try:
-                resp = await manager.invoke(kind, input, llm)
+                resp = await manager.invoke(kind, input, llm_fn)
             except Exception as e:
                 logger.error(f"Prompt invocation exception: {e}", exc_info=True)
                 raise e

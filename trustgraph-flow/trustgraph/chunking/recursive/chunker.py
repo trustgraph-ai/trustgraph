@@ -178,7 +178,7 @@ class Processor(ChunkingService):
         parent_doc_id = v.document_id or v.metadata.id
 
         # Track character offset for provenance
-        char_offset = 0
+        search_from = 0
 
         for ix, chunk_text in enumerate(chunks):
             chunk_index = ix + 1  # 1-indexed
@@ -192,6 +192,11 @@ class Processor(ChunkingService):
 
             chunk_content = chunk_text.encode("utf-8")
             chunk_length = len(chunk_text)
+
+            char_offset = text.find(chunk_text, search_from)
+            if char_offset < 0:
+                char_offset = search_from
+            search_from = char_offset + 1
 
             # Save chunk to librarian as child document
             await flow.librarian.save_child_document(
@@ -241,9 +246,6 @@ class Processor(ChunkingService):
             ).observe(chunk_length)
 
             await flow("output").send(r)
-
-            # Update character offset (approximate, doesn't account for overlap)
-            char_offset += chunk_length - chunk_overlap
 
         logger.debug("Document chunking complete")
 

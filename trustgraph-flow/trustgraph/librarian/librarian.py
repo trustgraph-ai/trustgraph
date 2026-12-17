@@ -86,7 +86,7 @@ class Librarian:
             raise RuntimeError("Document does not exist")
 
         # First, cascade delete all child documents
-        children = await self.table_store.list_children(request.document_id)
+        children = await self.table_store.list_children(workspace, request.document_id)
         for child in children:
             logger.debug(f"Cascade deleting child document {child.id}")
             try:
@@ -643,7 +643,7 @@ class Librarian:
         """
         logger.debug(f"Listing children for parent {request.document_id}")
 
-        children = await self.table_store.list_children(request.document_id)
+        children = await self.table_store.list_children(workspace, request.document_id)
 
         return LibrarianResponse(
             error=None,
@@ -676,6 +676,20 @@ class Librarian:
 
         # Get size via stat (no content download)
         total_size = await self.blob_store.get_size(object_id)
+
+        if total_size == 0:
+            yield LibrarianResponse(
+                error=None,
+                content=b"",
+                chunk_index=0,
+                chunks_received=0,
+                total_chunks=0,
+                bytes_received=0,
+                total_bytes=0,
+                is_final=True,
+            )
+            return
+
         total_chunks = math.ceil(total_size / chunk_size)
 
         # Stream all chunks

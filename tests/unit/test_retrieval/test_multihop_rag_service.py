@@ -243,7 +243,10 @@ class TestMultiHopRagProcessorConfigValidation:
         ({"fetch_chunk_timeout": float("nan")}, "fetch_chunk_timeout"),
         ({"fetch_chunk_timeout": float("inf")}, "fetch_chunk_timeout"),
         ({"max_hops": 0}, "max_hops"),
-        ({"max_hops": 2}, "max_hops"),
+        ({"max_hops": -1}, "max_hops"),
+        ({"max_hops": True}, "max_hops"),
+        ({"max_hops": "2"}, "max_hops"),
+        ({"max_hops": 2.5}, "max_hops"),
         ({"total_doc_limit": 0}, "total_doc_limit"),
         ({"retrieval_mode": "invalid"}, "retrieval_mode"),
         ({"vector_weight": -1.0}, "vector_weight"),
@@ -259,6 +262,17 @@ class TestMultiHopRagProcessorConfigValidation:
             with pytest.raises(ValueError, match=match):
                 Processor(taskgroup=MagicMock(), **bad_kwargs)
             mock_pubsub.assert_not_called()
+
+
+    def test_processor_accepts_multi_hop_config_and_cli_arg(self):
+        with patch("trustgraph.base.async_processor.get_async_pubsub"):
+            processor = Processor(taskgroup=MagicMock(), max_hops=3)
+        assert processor.max_hops == 3
+
+        parser = argparse.ArgumentParser()
+        Processor.add_args(parser)
+        args = parser.parse_args(["--max-hops", "3"])
+        assert args.max_hops == 3
 
 
 class TestMultiHopRagProcessorRequestHandling:
@@ -392,6 +406,36 @@ class TestMultiHopRagProcessorRequestHandling:
 
     @patch("trustgraph.retrieval.multihop_rag.rag.MultiHopRag")
     @pytest.mark.asyncio
+    async def test_request_max_hops_zero_uses_configured_multi_hop_default_and_positive_overrides(
+        self, mock_rag_class,
+    ):
+        mock_rag = AsyncMock()
+        mock_rag_class.return_value = mock_rag
+        mock_rag.query.return_value = (
+            "Answer",
+            {"in_token": None, "out_token": None, "model": None},
+        )
+
+        # Processor configured with max_hops=3; request specifies 0 -> uses 3
+        processor_multi = Processor(taskgroup=MagicMock(), max_hops=3)
+        msg_zero = MagicMock()
+        msg_zero.value.return_value = MultiHopRagQuery(query="Q", max_hops=0)
+        msg_zero.properties.return_value = {"id": "req-zero"}
+        flow, _ = _make_flow()
+        await processor_multi.on_request(msg_zero, MagicMock(), flow)
+        assert mock_rag_class.call_args.kwargs["max_hops"] == 3
+
+        # Processor configured with default max_hops=1; request specifies 3 -> overrides to 3
+        processor_single = Processor(taskgroup=MagicMock(), max_hops=1)
+        msg_override = MagicMock()
+        msg_override.value.return_value = MultiHopRagQuery(query="Q", max_hops=3)
+        msg_override.properties.return_value = {"id": "req-override"}
+        flow2, _ = _make_flow()
+        await processor_single.on_request(msg_override, MagicMock(), flow2)
+        assert mock_rag_class.call_args.kwargs["max_hops"] == 3
+
+    @patch("trustgraph.retrieval.multihop_rag.rag.MultiHopRag")
+    @pytest.mark.asyncio
     async def test_streaming_request_emits_chunks_and_end_message(
         self, mock_rag_class,
     ):
@@ -486,8 +530,10 @@ class TestMultiHopRagProcessorRequestHandling:
         (MultiHopRagQuery(query="   "), "query must be a non-empty string"),
         (MultiHopRagQuery(query="q", doc_limit=-1), "doc_limit must be an integer >= 0"),
         (MultiHopRagQuery(query="q", fetch_limit=-5), "fetch_limit must be an integer >= 0"),
-        (MultiHopRagQuery(query="q", max_hops=2), "max_hops=2 is not supported yet"),
         (MultiHopRagQuery(query="q", max_hops=-1), "max_hops must be an integer >= 0"),
+        (MultiHopRagQuery(query="q", max_hops=True), "max_hops must be an integer >= 0"),
+        (MultiHopRagQuery(query="q", max_hops="2"), "max_hops must be an integer >= 0"),
+        (MultiHopRagQuery(query="q", max_hops=2.5), "max_hops must be an integer >= 0"),
         (MultiHopRagQuery(query="q", total_doc_limit=-1), "total_doc_limit"),
     ])
     async def test_invalid_request_sends_error_response(

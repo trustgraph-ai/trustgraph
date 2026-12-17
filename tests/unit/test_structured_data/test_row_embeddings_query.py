@@ -124,6 +124,80 @@ class TestFindCollection:
         result = await proc.find_collection("workspace", "col")
         assert result is None
 
+    @pytest.mark.asyncio
+    async def test_ignores_longer_collection_name_with_shared_prefix(self):
+        proc = _make_processor()
+        mock_coll = MagicMock()
+        mock_coll.name = "rows_ws_my_collection_384"
+
+        mock_collections = MagicMock()
+        mock_collections.collections = [mock_coll]
+        proc.qdrant.get_collections.return_value = mock_collections
+
+        result = await proc.find_collection("ws", "my")
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_selects_exact_collection_over_longer_shared_prefix(self):
+        proc = _make_processor()
+        longer = MagicMock()
+        longer.name = "rows_ws_my_collection_384"
+        exact = MagicMock()
+        exact.name = "rows_ws_my_384"
+
+        mock_collections = MagicMock()
+        mock_collections.collections = [longer, exact]
+        proc.qdrant.get_collections.return_value = mock_collections
+
+        result = await proc.find_collection("ws", "my")
+        assert result == "rows_ws_my_384"
+
+    @pytest.mark.asyncio
+    async def test_ignores_non_decimal_suffixes(self):
+        proc = _make_processor()
+        colls = []
+        for name in ("rows_ws_my_", "rows_ws_my_abc", "rows_ws_my_384_extra"):
+            c = MagicMock()
+            c.name = name
+            colls.append(c)
+
+        mock_collections = MagicMock()
+        mock_collections.collections = colls
+        proc.qdrant.get_collections.return_value = mock_collections
+
+        result = await proc.find_collection("ws", "my")
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_selects_matching_dimension_when_multiple_exist(self):
+        proc = _make_processor()
+        c384 = MagicMock()
+        c384.name = "rows_ws_my_384"
+        c768 = MagicMock()
+        c768.name = "rows_ws_my_768"
+
+        mock_collections = MagicMock()
+        mock_collections.collections = [c384, c768]
+        proc.qdrant.get_collections.return_value = mock_collections
+
+        result = await proc.find_collection("ws", "my", dimension=768)
+        assert result == "rows_ws_my_768"
+
+    @pytest.mark.asyncio
+    async def test_returns_none_when_requested_dimension_missing(self):
+        proc = _make_processor()
+        c384 = MagicMock()
+        c384.name = "rows_ws_my_384"
+        longer = MagicMock()
+        longer.name = "rows_ws_my_collection_768"
+
+        mock_collections = MagicMock()
+        mock_collections.collections = [c384, longer]
+        proc.qdrant.get_collections.return_value = mock_collections
+
+        result = await proc.find_collection("ws", "my", dimension=768)
+        assert result is None
+
 
 # ---------------------------------------------------------------------------
 # query_row_embeddings
@@ -238,6 +312,29 @@ class TestQueryRowEmbeddings:
 
         with pytest.raises(Exception, match="qdrant down"):
             await proc.query_row_embeddings("test-workspace", request)
+
+    @pytest.mark.asyncio
+    async def test_query_selects_exact_collection_and_dimension(self):
+        proc = _make_processor()
+        colls = []
+        for name in ("rows_ws_my_collection_3", "rows_ws_my_768", "rows_ws_my_3"):
+            c = MagicMock()
+            c.name = name
+            colls.append(c)
+
+        mock_collections = MagicMock()
+        mock_collections.collections = colls
+        proc.qdrant.get_collections.return_value = mock_collections
+
+        mock_result = MagicMock()
+        mock_result.points = []
+        proc.qdrant.query_points.return_value = mock_result
+
+        request = _make_request(vector=[0.1, 0.2, 0.3], collection="my")
+        await proc.query_row_embeddings("ws", request)
+
+        call_kwargs = proc.qdrant.query_points.call_args[1]
+        assert call_kwargs["collection_name"] == "rows_ws_my_3"
 
 
 # ---------------------------------------------------------------------------

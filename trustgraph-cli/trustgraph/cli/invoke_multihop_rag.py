@@ -1,5 +1,5 @@
 """
-Uses the MultiHop RAG service to answer a question (Part 1: single-hop execution).
+Uses the MultiHop RAG service to answer a question.
 """
 
 import argparse
@@ -26,8 +26,6 @@ default_fetch_limit = 0
 default_max_hops = 0
 default_total_doc_limit = 0
 
-MAX_SUPPORTED_HOPS = 1
-
 
 def _non_negative_int(value: str) -> int:
     try:
@@ -44,14 +42,7 @@ def _non_negative_int(value: str) -> int:
 
 
 def _max_hops_arg(value: str) -> int:
-    parsed = _non_negative_int(value)
-    if parsed > MAX_SUPPORTED_HOPS:
-        raise argparse.ArgumentTypeError(
-            f"max-hops={parsed} is not supported in Part 1 "
-            f"(maximum supported value is {MAX_SUPPORTED_HOPS}; "
-            "use 0 for the processor default)"
-        )
-    return parsed
+    return _non_negative_int(value)
 
 
 def question_explainable(
@@ -312,8 +303,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-hops",
         type=_max_hops_arg,
         default=default_max_hops,
-        help="Maximum retrieval hops; Part 1 supports 0 (processor default) or 1 "
-             "(default: 0)",
+        help="Maximum retrieval hops (0 = processor default; >= 2 enables "
+             "iterative reflection and follow-up retrieval; default: 0)",
     )
 
     parser.add_argument(

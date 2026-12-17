@@ -386,6 +386,153 @@ class TestRowEmbeddingsProcessor(IsolatedAsyncioTestCase):
         # Should have sent output
         mock_output.send.assert_called()
 
+    async def test_on_message_preserves_shared_value_across_indexed_fields_single_row(self):
+        """Test that identical values in different indexed fields within one row are both emitted while embed is deduplicated"""
+        from trustgraph.embeddings.row_embeddings.embeddings import Processor
+        from trustgraph.schema import ExtractedObject, RowSchema, Field
+
+        processor = Processor(
+            taskgroup=AsyncMock(),
+            id='test-processor',
+            config_type='schema',
+        )
+        processor.known_collections[('default', 'test_collection')] = {}
+        processor.schemas["default"] = {
+            'people': RowSchema(
+                name='people',
+                description='People records',
+                fields=[
+                    Field(name='id', type='text', primary=True),
+                    Field(name='city', type='text', indexed=True),
+                    Field(name='birth_city', type='text', indexed=True),
+                ]
+            )
+        }
+
+        metadata = MagicMock()
+        metadata.user = 'test_user'
+        metadata.collection = 'test_collection'
+        metadata.id = 'doc-123'
+
+        obj = ExtractedObject(
+            metadata=metadata,
+            schema_name='people',
+            values=[
+                {'id': 'P1', 'city': 'London', 'birth_city': 'London'},
+            ]
+        )
+
+        mock_msg = MagicMock()
+        mock_msg.value.return_value = obj
+
+        london_vec = [0.1, 0.2, 0.3]
+        mock_embeddings_request = AsyncMock()
+        mock_embeddings_request.embed.return_value = [london_vec]
+        mock_output = AsyncMock()
+
+        def flow_factory(name):
+            if name == 'embeddings-request':
+                return mock_embeddings_request
+            elif name == 'output':
+                return mock_output
+            return MagicMock()
+
+        mock_flow = MagicMock(side_effect=flow_factory)
+        mock_flow.workspace = "default"
+
+        await processor.on_message(mock_msg, MagicMock(), mock_flow)
+
+        # Embedding RPC should still be deduplicated to a single text
+        mock_embeddings_request.embed.assert_awaited_once_with(texts=['London'])
+
+        # Both indexed fields must receive a RowIndexEmbedding entry
+        mock_output.send.assert_awaited_once()
+        sent = mock_output.send.call_args.args[0]
+        emitted = [
+            (e.index_name, e.index_value, e.text, e.vector)
+            for e in sent.embeddings
+        ]
+        assert emitted == [
+            ('city', ['London'], 'London', london_vec),
+            ('birth_city', ['London'], 'London', london_vec),
+        ]
+
+    async def test_on_message_preserves_shared_value_across_indexed_fields_multi_row_batch(self):
+        """Test that identical values shared across indexed fields and rows in a batch are emitted per (index_name, text)"""
+        from trustgraph.embeddings.row_embeddings.embeddings import Processor
+        from trustgraph.schema import ExtractedObject, RowSchema, Field
+
+        processor = Processor(
+            taskgroup=AsyncMock(),
+            id='test-processor',
+            config_type='schema',
+        )
+        processor.known_collections[('default', 'test_collection')] = {}
+        processor.schemas["default"] = {
+            'people': RowSchema(
+                name='people',
+                description='People records',
+                fields=[
+                    Field(name='id', type='text', primary=True),
+                    Field(name='city', type='text', indexed=True),
+                    Field(name='birth_city', type='text', indexed=True),
+                ]
+            )
+        }
+
+        metadata = MagicMock()
+        metadata.user = 'test_user'
+        metadata.collection = 'test_collection'
+        metadata.id = 'doc-456'
+
+        obj = ExtractedObject(
+            metadata=metadata,
+            schema_name='people',
+            values=[
+                {'id': 'P1', 'city': 'London', 'birth_city': 'Paris'},
+                {'id': 'P2', 'city': 'Paris', 'birth_city': 'London'},
+                {'id': 'P3', 'city': 'London', 'birth_city': 'London'},
+            ]
+        )
+
+        mock_msg = MagicMock()
+        mock_msg.value.return_value = obj
+
+        london_vec = [0.1, 0.2, 0.3]
+        paris_vec = [0.4, 0.5, 0.6]
+        mock_embeddings_request = AsyncMock()
+        mock_embeddings_request.embed.return_value = [london_vec, paris_vec]
+        mock_output = AsyncMock()
+
+        def flow_factory(name):
+            if name == 'embeddings-request':
+                return mock_embeddings_request
+            elif name == 'output':
+                return mock_output
+            return MagicMock()
+
+        mock_flow = MagicMock(side_effect=flow_factory)
+        mock_flow.workspace = "default"
+
+        await processor.on_message(mock_msg, MagicMock(), mock_flow)
+
+        # Embed should be called once with deduplicated texts only
+        mock_embeddings_request.embed.assert_awaited_once_with(texts=['London', 'Paris'])
+
+        # All 4 unique (index_name, text) combinations must be emitted, with duplicates collapsed
+        mock_output.send.assert_awaited_once()
+        sent = mock_output.send.call_args.args[0]
+        emitted = [
+            (e.index_name, e.index_value, e.text, e.vector)
+            for e in sent.embeddings
+        ]
+        assert emitted == [
+            ('city', ['London'], 'London', london_vec),
+            ('birth_city', ['Paris'], 'Paris', paris_vec),
+            ('city', ['Paris'], 'Paris', paris_vec),
+            ('birth_city', ['London'], 'London', london_vec),
+        ]
+
 
 if __name__ == '__main__':
     pytest.main([__file__])

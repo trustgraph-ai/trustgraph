@@ -276,19 +276,30 @@ class AgentManager:
                         await think(answer_chunks[i])
 
             client = context("prompt-request")
+            self._last_prompt_result = None
 
-            # Get streaming response
-            prompt_result = await client.agent_react(
-                variables=variables,
-                streaming=True,
-                chunk_callback=on_chunk
-            )
-            self._last_prompt_result = prompt_result
-            if usage:
-                usage.track(prompt_result)
+            try:
+                # Get streaming response
+                prompt_result = await client.agent_react(
+                    variables=variables,
+                    streaming=True,
+                    chunk_callback=on_chunk
+                )
+                self._last_prompt_result = prompt_result
+                if usage:
+                    usage.track(prompt_result)
 
-            # Finalize parser
-            parser.finalize()
+                # Finalize parser
+                parser.finalize()
+            except ValueError as e:
+                logger.error(f"Failed to parse streaming response: {e}")
+                return Action(
+                    thought="",
+                    name="__parse_error__",
+                    arguments={},
+                    observation="",
+                    tool_error=f"LLM parse error: {e}",
+                )
 
             # Get result
             result = parser.get_result()

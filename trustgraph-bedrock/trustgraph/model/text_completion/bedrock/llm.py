@@ -41,7 +41,7 @@ class ModelHandler:
         self.temperature = temperature
     def set_max_output(self, max_output):
         self.max_output = max_output
-    def encode_request(self, system, prompt):
+    def encode_request(self, system, prompt, response_format=None, schema=None):
         raise RuntimeError("format_request not implemented")
     def decode_response(self, response):
         raise RuntimeError("format_request not implemented")
@@ -51,7 +51,7 @@ class ModelHandler:
 class Mistral(ModelHandler):
     def __init__(self):
         pass
-    def encode_request(self, system, prompt):
+    def encode_request(self, system, prompt, response_format=None, schema=None):
         return json.dumps({
             "prompt": f"{system}\n\n{prompt}",
             "max_tokens": self.max_output,
@@ -70,7 +70,7 @@ class Mistral(ModelHandler):
 class Meta(ModelHandler):
     def __init__(self):
         pass
-    def encode_request(self, system, prompt):
+    def encode_request(self, system, prompt, response_format=None, schema=None):
         return json.dumps({
             "prompt": f"{system}\n\n{prompt}",
             "max_gen_len": self.max_output,
@@ -86,8 +86,8 @@ class Meta(ModelHandler):
 class Anthropic(ModelHandler):
     def __init__(self):
         pass
-    def encode_request(self, system, prompt):
-        return json.dumps({
+    def encode_request(self, system, prompt, response_format=None, schema=None):
+        body = {
             "anthropic_version": "bedrock-2023-05-31",
             "max_tokens": self.max_output,
             "temperature": self.temperature,
@@ -102,21 +102,38 @@ class Anthropic(ModelHandler):
                     ]
                 }
             ]
-        })
+        }
+        if response_format == "json" and schema is not None:
+            body["tools"] = [{
+                "name": "structured_response",
+                "description": "Return the structured response",
+                "input_schema": schema,
+            }]
+            body["tool_choice"] = {
+                "type": "tool",
+                "name": "structured_response",
+            }
+        return json.dumps(body)
     def decode_response(self, response):
         model_response = json.loads(response["body"].read())
+        for block in model_response.get("content", []):
+            if block.get("type") == "tool_use":
+                return json.dumps(block["input"])
         return model_response['content'][0]['text']
     def decode_stream_chunk(self, chunk):
         chunk_obj = json.loads(chunk.get('chunk').get('bytes').decode())
         if chunk_obj.get('type') == 'content_block_delta':
-            if 'delta' in chunk_obj and 'text' in chunk_obj['delta']:
-                return chunk_obj['delta']['text']
+            delta = chunk_obj.get('delta', {})
+            if delta.get('type') == 'input_json_delta':
+                return delta.get('partial_json', '')
+            if 'text' in delta:
+                return delta['text']
         return ''
 
 class Ai21(ModelHandler):
     def __init__(self):
         pass
-    def encode_request(self, system, prompt):
+    def encode_request(self, system, prompt, response_format=None, schema=None):
         return json.dumps({
             "max_tokens": self.max_output,
             "temperature": self.temperature,
@@ -140,7 +157,7 @@ class Ai21(ModelHandler):
         return ''
 
 class Cohere(ModelHandler):
-    def encode_request(self, system, prompt):
+    def encode_request(self, system, prompt, response_format=None, schema=None):
         return json.dumps({
             "max_tokens": self.max_output,
             "temperature": self.temperature,
@@ -265,7 +282,10 @@ class Processor(LlmService):
             # Get the appropriate variant for this model
             variant = self._get_or_create_variant(model_name, effective_temperature)
 
-            promptbody = variant.encode_request(system, prompt)
+            promptbody = variant.encode_request(
+                system, prompt,
+                response_format=response_format, schema=schema,
+            )
 
             accept = 'application/json'
             contentType = 'application/json'
@@ -343,7 +363,10 @@ class Processor(LlmService):
 
         try:
             variant = self._get_or_create_variant(model_name, effective_temperature)
-            promptbody = variant.encode_request(system, prompt)
+            promptbody = variant.encode_request(
+                system, prompt,
+                response_format=response_format, schema=schema,
+            )
 
             accept = 'application/json'
             contentType = 'application/json'

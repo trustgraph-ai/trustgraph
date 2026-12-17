@@ -80,7 +80,9 @@ class Processor(FlowProcessor):
             safe_name = 'r_' + safe_name
         return safe_name.lower()
 
-    async def find_collection(self, workspace: str, collection: str) -> Optional[str]:
+    async def find_collection(
+        self, workspace: str, collection: str, dimension: Optional[int] = None
+    ) -> Optional[str]:
         """Find the Qdrant collection for a given workspace/collection"""
         prefix = (
             f"rows_{self.sanitize_name(workspace)}_"
@@ -93,8 +95,12 @@ class Processor(FlowProcessor):
             )
             matching = [
                 coll.name for coll in all_collections
-                if coll.name.startswith(prefix)
+                if coll.name.startswith(prefix) and coll.name[len(prefix):].isdecimal()
             ]
+
+            if dimension is not None:
+                target = f"{prefix}{dimension}"
+                return target if target in matching else None
 
             if matching:
                 return matching[0]
@@ -153,7 +159,7 @@ class Processor(FlowProcessor):
             return []
 
         qdrant_collection = await self.find_collection(
-            workspace, request.collection
+            workspace, request.collection, dimension=len(vec)
         )
 
         if not qdrant_collection:

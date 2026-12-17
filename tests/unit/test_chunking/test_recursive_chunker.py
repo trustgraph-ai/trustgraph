@@ -9,6 +9,7 @@ from unittest import IsolatedAsyncioTestCase
 
 # Import the service under test
 from trustgraph.chunking.recursive.chunker import Processor
+from trustgraph.provenance import TG_CHAR_OFFSET, TG_CHAR_LENGTH
 from trustgraph.schema import TextDocument, Chunk, Metadata, ChunkerRequest
 
 
@@ -265,6 +266,121 @@ class TestRecursiveChunkerSimple(IsolatedAsyncioTestCase):
         for r in responses:
             chunk = saved[r.document_id]
             assert text[r.char_offset:r.char_offset + r.char_length] == chunk
+
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    async def test_on_message_reports_offsets_into_source_text(self):
+        """Test on_message provenance char_offset points at each chunk in the document"""
+        # Arrange
+        config = {
+            'id': 'test-chunker',
+            'chunk_size': 60,
+            'chunk_overlap': 20,
+            'concurrency': 1,
+            'taskgroup': AsyncMock()
+        }
+
+        processor = Processor(**config)
+
+        text = (
+            "Intro section.\n\n"
+            + " ".join(f"word{i:02d}" for i in range(40))
+        )
+
+        mock_message = MagicMock()
+        mock_text_doc = MagicMock()
+        mock_text_doc.metadata = Metadata(
+            id="doc-1",
+            collection="test-collection",
+        )
+        mock_text_doc.text = text.encode("utf-8")
+        mock_text_doc.document_id = ""
+        mock_message.value.return_value = mock_text_doc
+
+        mock_output = AsyncMock()
+        mock_triples = AsyncMock()
+        mock_flow = MagicMock()
+        mock_flow.side_effect = lambda key: {
+            "chunk-size": 60,
+            "chunk-overlap": 20,
+            "output": mock_output,
+            "triples": mock_triples,
+        }.get(key)
+        mock_flow.librarian.save_child_document = AsyncMock()
+
+        # Act
+        await processor.on_message(mock_message, MagicMock(), mock_flow)
+
+        # Assert
+        sent_chunks = [c[0][0] for c in mock_output.send.call_args_list]
+        sent_triples = [c[0][0] for c in mock_triples.send.call_args_list]
+        assert len(sent_chunks) > 2
+        assert len(sent_triples) == len(sent_chunks)
+
+        for chunk_msg, triples_msg in zip(sent_chunks, sent_triples):
+            chunk_text = chunk_msg.chunk.decode("utf-8")
+            preds = {t.p.iri: t.o.value for t in triples_msg.triples}
+            offset = int(preds[TG_CHAR_OFFSET])
+            length = int(preds[TG_CHAR_LENGTH])
+            assert offset >= 0
+            assert text[offset:offset + length] == chunk_text
+
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    async def test_on_message_short_section_non_negative_offsets(self):
+        """Test on_message never produces negative char_offset when chunk_length < chunk_overlap"""
+        # Arrange
+        config = {
+            'id': 'test-chunker',
+            'chunk_size': 100,
+            'chunk_overlap': 50,
+            'concurrency': 1,
+            'taskgroup': AsyncMock()
+        }
+
+        processor = Processor(**config)
+
+        text = "Short.\n\n" + "a" * 100
+
+        mock_message = MagicMock()
+        mock_text_doc = MagicMock()
+        mock_text_doc.metadata = Metadata(
+            id="doc-short",
+            collection="test-collection",
+        )
+        mock_text_doc.text = text.encode("utf-8")
+        mock_text_doc.document_id = ""
+        mock_message.value.return_value = mock_text_doc
+
+        mock_output = AsyncMock()
+        mock_triples = AsyncMock()
+        mock_flow = MagicMock()
+        mock_flow.side_effect = lambda key: {
+            "chunk-size": 100,
+            "chunk-overlap": 50,
+            "output": mock_output,
+            "triples": mock_triples,
+        }.get(key)
+        mock_flow.librarian.save_child_document = AsyncMock()
+
+        # Act
+        await processor.on_message(mock_message, MagicMock(), mock_flow)
+
+        # Assert
+        sent_chunks = [c[0][0] for c in mock_output.send.call_args_list]
+        sent_triples = [c[0][0] for c in mock_triples.send.call_args_list]
+        assert len(sent_chunks) == 2
+        assert len(sent_triples) == 2
+
+        offsets = []
+        for chunk_msg, triples_msg in zip(sent_chunks, sent_triples):
+            chunk_text = chunk_msg.chunk.decode("utf-8")
+            preds = {t.p.iri: t.o.value for t in triples_msg.triples}
+            offset = int(preds[TG_CHAR_OFFSET])
+            length = int(preds[TG_CHAR_LENGTH])
+            assert offset >= 0
+            assert text[offset:offset + length] == chunk_text
+            offsets.append(offset)
+
+        assert offsets == [0, 8]
 
 
 if __name__ == '__main__':

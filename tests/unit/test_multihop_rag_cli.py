@@ -53,17 +53,13 @@ class TestMultiHopRagCliParsing:
             parser.parse_args(["-q", "Q", flag, bad_value])
         assert exc_info.value.code == 2
 
-    def test_max_hops_accepts_zero_and_one_rejects_greater_than_one(self, capsys):
+    def test_max_hops_accepts_non_negative_integers(self):
         parser = invoke_multihop_rag.build_parser()
         assert parser.parse_args(["-q", "Q", "--max-hops", "0"]).max_hops == 0
         assert parser.parse_args(["-q", "Q", "--max-hops", "1"]).max_hops == 1
-
-        with pytest.raises(SystemExit) as exc_info:
-            parser.parse_args(["-q", "Q", "--max-hops", "2"])
-        assert exc_info.value.code == 2
-        stderr = capsys.readouterr().err
-        assert "Part 1" in stderr
-        assert "max-hops=2" in stderr
+        assert parser.parse_args(["-q", "Q", "--max-hops", "2"]).max_hops == 2
+        assert parser.parse_args(["-q", "Q", "--max-hops", "3"]).max_hops == 3
+        assert parser.parse_args(["-q", "Q", "--max-hops", "10"]).max_hops == 10
 
     def test_rejects_blank_question(self, capsys):
         with pytest.raises(SystemExit) as exc_info:

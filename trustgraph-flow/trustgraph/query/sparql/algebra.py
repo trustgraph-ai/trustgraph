@@ -155,6 +155,26 @@ async def _cached_query(cache, tc, s_val, p_val, o_val, limit, collection,
     return results
 
 
+def _bind_triple_pattern(sol, s_tmpl, p_tmpl, o_tmpl, triple):
+    """Bind variables from a triple pattern against a matched triple.
+
+    Enforces consistency when the same variable appears in multiple positions
+    of a triple pattern (e.g. ``?x <p> ?x``) or is already bound in ``sol``.
+    Returns the extended solution dict, or None if any variable conflicts.
+    """
+    binding = dict(sol)
+    for tmpl, raw in ((s_tmpl, triple.s), (p_tmpl, triple.p), (o_tmpl, triple.o)):
+        if isinstance(tmpl, Variable):
+            var_name = str(tmpl)
+            term = _to_term(raw)
+            if var_name in binding:
+                if _term_key(binding[var_name]) != _term_key(term):
+                    return None
+            else:
+                binding[var_name] = term
+    return binding
+
+
 async def _eval_bgp(node, tc, collection, limit, user_context, graph):
     """
     Evaluate a Basic Graph Pattern.
@@ -195,13 +215,11 @@ async def _eval_bgp(node, tc, collection, limit, user_context, graph):
                     cache, tc, s_val, p_val, o_val,
                     limit, collection, user_context, graph,
                 ):
-                    binding = dict(sol)
-                    if isinstance(s_tmpl, Variable):
-                        binding[str(s_tmpl)] = _to_term(triple.s)
-                    if isinstance(p_tmpl, Variable):
-                        binding[str(p_tmpl)] = _to_term(triple.p)
-                    if isinstance(o_tmpl, Variable):
-                        binding[str(o_tmpl)] = _to_term(triple.o)
+                    binding = _bind_triple_pattern(
+                        sol, s_tmpl, p_tmpl, o_tmpl, triple
+                    )
+                    if binding is None:
+                        continue
                     yield binding
                     count += 1
                     if count >= limit:
@@ -217,14 +235,11 @@ async def _eval_bgp(node, tc, collection, limit, user_context, graph):
                     cache, tc, s_val, p_val, o_val,
                     limit, collection, user_context, graph,
                 ):
-                    binding = dict(sol)
-                    if isinstance(s_tmpl, Variable):
-                        binding[str(s_tmpl)] = _to_term(triple.s)
-                    if isinstance(p_tmpl, Variable):
-                        binding[str(p_tmpl)] = _to_term(triple.p)
-                    if isinstance(o_tmpl, Variable):
-                        binding[str(o_tmpl)] = _to_term(triple.o)
-                    new_solutions.append(binding)
+                    binding = _bind_triple_pattern(
+                        sol, s_tmpl, p_tmpl, o_tmpl, triple
+                    )
+                    if binding is not None:
+                        new_solutions.append(binding)
 
             solutions = new_solutions
             if not solutions:
@@ -367,13 +382,11 @@ async def _eval_bgp_with_bindings(node, bindings, tc, collection, limit,
                     cache, tc, s_val, p_val, o_val,
                     limit, collection, user_context, graph,
                 ):
-                    binding = dict(sol)
-                    if isinstance(s_tmpl, Variable):
-                        binding[str(s_tmpl)] = _to_term(triple.s)
-                    if isinstance(p_tmpl, Variable):
-                        binding[str(p_tmpl)] = _to_term(triple.p)
-                    if isinstance(o_tmpl, Variable):
-                        binding[str(o_tmpl)] = _to_term(triple.o)
+                    binding = _bind_triple_pattern(
+                        sol, s_tmpl, p_tmpl, o_tmpl, triple
+                    )
+                    if binding is None:
+                        continue
                     yield binding
                     count += 1
                     if count >= limit:
@@ -389,14 +402,11 @@ async def _eval_bgp_with_bindings(node, bindings, tc, collection, limit,
                     cache, tc, s_val, p_val, o_val,
                     limit, collection, user_context, graph,
                 ):
-                    binding = dict(sol)
-                    if isinstance(s_tmpl, Variable):
-                        binding[str(s_tmpl)] = _to_term(triple.s)
-                    if isinstance(p_tmpl, Variable):
-                        binding[str(p_tmpl)] = _to_term(triple.p)
-                    if isinstance(o_tmpl, Variable):
-                        binding[str(o_tmpl)] = _to_term(triple.o)
-                    new_solutions.append(binding)
+                    binding = _bind_triple_pattern(
+                        sol, s_tmpl, p_tmpl, o_tmpl, triple
+                    )
+                    if binding is not None:
+                        new_solutions.append(binding)
 
             solutions = new_solutions
             if not solutions:
@@ -560,6 +570,7 @@ async def _eval_filter(node, tc, collection, limit, user_context, graph):
 
     async for sol in evaluate(node.p, tc, collection, limit, user_context,
                               graph):
+        exists_cache.clear()
         await _pre_eval_exists(
             expr, sol, tc, collection, limit, user_context, exists_cache,
             graph
@@ -579,6 +590,7 @@ async def _eval_extend(node, tc, collection, limit, user_context, graph):
 
     async for sol in evaluate(node.p, tc, collection, limit, user_context,
                               graph):
+        exists_cache.clear()
         await _pre_eval_exists(
             expr, sol, tc, collection, limit, user_context, exists_cache,
             graph

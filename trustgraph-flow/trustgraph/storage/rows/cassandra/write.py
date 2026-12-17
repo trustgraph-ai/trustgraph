@@ -89,8 +89,8 @@ class Processor(CollectionConfigHandler, FlowProcessor):
         self.known_keyspaces: Set[str] = set()
         self.tables_initialized: Set[str] = set()
 
-        # Cache of registered (collection, schema_name) pairs
-        self.registered_partitions: Set[Tuple[str, str]] = set()
+        # Cache of registered (workspace, collection, schema_name) triples
+        self.registered_partitions: Set[Tuple[str, str, str]] = set()
 
         # Schema storage: name -> RowSchema
         self.schemas: Dict[str, RowSchema] = {}
@@ -211,8 +211,8 @@ class Processor(CollectionConfigHandler, FlowProcessor):
         changed_schemas = old_schema_names.symmetric_difference(new_schema_names)
         if changed_schemas:
             self.registered_partitions = {
-                (col, sch) for col, sch in self.registered_partitions
-                if sch not in changed_schemas
+                (ws, col, sch) for ws, col, sch in self.registered_partitions
+                if not (ws == workspace and sch in changed_schemas)
             }
             logger.info(
                 f"Cleared partition cache for changed schemas "
@@ -327,10 +327,10 @@ class Processor(CollectionConfigHandler, FlowProcessor):
         workspace: str,
     ):
         """
-        Register partition entries for a (collection, schema_name) pair.
-        Called once on first row for each pair.
+        Register partition entries for a (workspace, collection, schema_name) triple.
+        Called once on first row for each triple.
         """
-        cache_key = (collection, schema_name)
+        cache_key = (workspace, collection, schema_name)
         if cache_key in self.registered_partitions:
             return
 
@@ -563,8 +563,8 @@ class Processor(CollectionConfigHandler, FlowProcessor):
 
         async with self._setup_lock:
             self.registered_partitions = {
-                (col, sch) for col, sch in self.registered_partitions
-                if col != collection
+                (ws, col, sch) for ws, col, sch in self.registered_partitions
+                if not (ws == workspace and col == collection)
             }
 
         logger.info(
@@ -637,7 +637,7 @@ class Processor(CollectionConfigHandler, FlowProcessor):
             raise
 
         async with self._setup_lock:
-            self.registered_partitions.discard((collection, schema_name))
+            self.registered_partitions.discard((workspace, collection, schema_name))
 
         logger.info(
             f"Deleted {collection}/{schema_name}: {partitions_deleted} partitions "

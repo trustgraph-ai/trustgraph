@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from trustgraph.retrieval.nl_sparql.service import Processor
 from trustgraph.schema import (
     OntologyRequest, OntologyResponse, Error,
-    QuestionToSparqlRequest, IRI, LITERAL, Term,
+    QuestionToSparqlRequest, QuestionToSparqlResponse,
+    IRI, LITERAL, Term,
 )
 
 
@@ -713,3 +714,120 @@ class TestTranslate:
         assert "SELECT" in result.sparql
         assert len(result.resolved_entities) == 1
         assert result.resolved_entities[0].uri == "http://example.org/farage"
+
+
+# ---------------------------------------------------------------------------
+# on_message
+# ---------------------------------------------------------------------------
+
+class TestOnMessage:
+
+    @pytest.mark.asyncio
+    async def test_sends_error_response_when_translate_raises(self, processor):
+        msg = MagicMock()
+        msg.properties.return_value = {"id": "req-123"}
+        msg.value.return_value = QuestionToSparqlRequest(
+            question="What?", collection="default", limit=10,
+        )
+
+        processor._translate = AsyncMock(
+            side_effect=RuntimeError("unexpected failure")
+        )
+
+        response_producer = AsyncMock()
+        flow = MagicMock(return_value=response_producer)
+
+        await processor.on_message(msg, MagicMock(), flow)
+
+        flow.assert_called_with("response")
+        response_producer.send.assert_awaited_once()
+        sent_resp = response_producer.send.call_args[0][0]
+        sent_kwargs = response_producer.send.call_args[1]
+        assert isinstance(sent_resp, QuestionToSparqlResponse)
+        assert sent_resp.error is not None
+        assert sent_resp.error.type == "nl-sparql-error"
+        assert sent_resp.error.message == "unexpected failure"
+        assert sent_kwargs["properties"] == {"id": "req-123"}
+
+    @pytest.mark.asyncio
+    async def test_sends_error_response_when_msg_value_raises(self, processor):
+        msg = MagicMock()
+        msg.properties.return_value = {"id": "req-456"}
+        msg.value.side_effect = ValueError("bad payload")
+
+        response_producer = AsyncMock()
+        flow = MagicMock(return_value=response_producer)
+
+        await processor.on_message(msg, MagicMock(), flow)
+
+        flow.assert_called_with("response")
+        response_producer.send.assert_awaited_once()
+        sent_resp = response_producer.send.call_args[0][0]
+        sent_kwargs = response_producer.send.call_args[1]
+        assert isinstance(sent_resp, QuestionToSparqlResponse)
+        assert sent_resp.error is not None
+        assert sent_resp.error.type == "nl-sparql-error"
+        assert sent_resp.error.message == "bad payload"
+        assert sent_kwargs["properties"] == {"id": "req-456"}
+
+    @pytest.mark.asyncio
+    async def test_uses_exception_type_when_message_is_empty(self, processor):
+        msg = MagicMock()
+        msg.properties.return_value = {"id": "req-789"}
+        msg.value.return_value = QuestionToSparqlRequest(
+            question="What?", collection="default", limit=10,
+        )
+
+        processor._translate = AsyncMock(side_effect=RuntimeError())
+
+        response_producer = AsyncMock()
+        flow = MagicMock(return_value=response_producer)
+
+        await processor.on_message(msg, MagicMock(), flow)
+
+        response_producer.send.assert_awaited_once()
+        sent_resp = response_producer.send.call_args[0][0]
+        sent_kwargs = response_producer.send.call_args[1]
+        assert sent_resp.error is not None
+        assert sent_resp.error.type == "nl-sparql-error"
+        assert sent_resp.error.message == "RuntimeError"
+        assert sent_kwargs["properties"] == {"id": "req-789"}
+
+    @pytest.mark.asyncio
+    async def test_skips_error_response_when_id_missing(self, processor):
+        msg = MagicMock()
+        msg.properties.return_value = {}
+        msg.value.return_value = QuestionToSparqlRequest(
+            question="What?", collection="default", limit=10,
+        )
+
+        processor._translate = AsyncMock(side_effect=RuntimeError("boom"))
+
+        response_producer = AsyncMock()
+        flow = MagicMock(return_value=response_producer)
+
+        await processor.on_message(msg, MagicMock(), flow)
+
+        response_producer.send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_handles_nested_error_when_sending_error_response(self, processor):
+        msg = MagicMock()
+        msg.properties.return_value = {"id": "req-999"}
+        msg.value.return_value = QuestionToSparqlRequest(
+            question="What?", collection="default", limit=10,
+        )
+
+        processor._translate = AsyncMock(
+            side_effect=RuntimeError("primary failure")
+        )
+
+        response_producer = AsyncMock()
+        response_producer.send = AsyncMock(
+            side_effect=RuntimeError("broker down")
+        )
+        flow = MagicMock(return_value=response_producer)
+
+        await processor.on_message(msg, MagicMock(), flow)
+
+        response_producer.send.assert_awaited_once()
