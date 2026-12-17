@@ -43,13 +43,13 @@ async def load_de(running, queue, url):
                 msg = {
                     "metadata": {
                         "id": msg["m"]["i"],
-                        "metadata": msg["m"]["m"],
+                        "root": msg["m"]["m"],
                         "collection": msg["m"]["c"],
                     },
                     "chunks": [
                         {
                             "chunk_id": chunk["c"],
-                            "vectors": chunk["v"],
+                            "vector": chunk["v"],
                         }
                         for chunk in msg["c"]
                     ],
@@ -95,7 +95,7 @@ async def loader(running, de_queue, path, format, collection):
                     break
 
                 if collection:
-                    unpacked["metadata"]["collection"] = collection
+                    unpacked[1]["m"]["c"] = collection
 
                 if unpacked[0] == "de":
                     qtype = de_queue
@@ -161,7 +161,7 @@ async def run(running, **args):
     await load_task
     await stats_task
 
-async def main(running):
+async def main_async(running):
     
     parser = argparse.ArgumentParser(
         prog='tg-load-doc-embeds',
@@ -212,7 +212,10 @@ def interrupt(sig, frame):
     running.stop()
     print('Interrupt')
 
-signal.signal(signal.SIGINT, interrupt)
+def main():
+    signal.signal(signal.SIGINT, interrupt)
+    asyncio.run(main_async(running))
 
-asyncio.run(main(running))
+if __name__ == "__main__":
+    main()
 
