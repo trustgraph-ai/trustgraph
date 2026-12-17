@@ -7,6 +7,7 @@ passed to the DocumentRag.query() method.
 import pytest
 from unittest.mock import MagicMock, AsyncMock, patch, ANY
 
+from trustgraph.base.document_rag_client import DocumentRagClient
 from trustgraph.retrieval.document_rag.rag import Processor
 from trustgraph.schema import DocumentRagQuery, DocumentRagResponse
 
@@ -201,3 +202,123 @@ class TestDocumentRagService:
         flow.librarian.fetch_document_text.assert_called_once_with(
             document_id="some-chunk-id", timeout=45,
         )
+
+    @patch('trustgraph.retrieval.document_rag.rag.DocumentRag')
+    @pytest.mark.asyncio
+    async def test_non_streaming_response_sets_message_type_chunk_and_roundtrips_client(
+        self, mock_document_rag_class
+    ):
+        """
+        Regression test: non-streaming DocumentRagResponse must set
+        message_type="chunk" so DocumentRagClient.rag() collects the answer
+        instead of silently dropping it and returning "".
+        """
+        processor = Processor(
+            taskgroup=MagicMock(),
+            id="test-processor",
+            doc_limit=10,
+        )
+
+        mock_rag_instance = AsyncMock()
+        mock_document_rag_class.return_value = mock_rag_instance
+        mock_rag_instance.query.return_value = (
+            "A document about cats.",
+            {"in_token": 10, "out_token": 5, "model": "test-model"},
+        )
+
+        msg = MagicMock()
+        msg.value.return_value = DocumentRagQuery(
+            query="What is a cat?",
+            collection="default",
+            doc_limit=10,
+            streaming=False,
+        )
+        msg.properties.return_value = {"id": "test-id"}
+
+        consumer = MagicMock()
+        flow = MagicMock()
+        mock_producer = AsyncMock()
+
+        def flow_router(service_name):
+            if service_name == "response":
+                return mock_producer
+            return AsyncMock()
+
+        flow.side_effect = flow_router
+
+        await processor.on_request(msg, consumer, flow)
+
+        mock_producer.send.assert_called_once()
+        sent_response = mock_producer.send.call_args[0][0]
+        assert isinstance(sent_response, DocumentRagResponse)
+        assert sent_response.message_type == "chunk"
+        assert sent_response.end_of_stream is True
+        assert sent_response.end_of_session is True
+
+        # Round-trip through DocumentRagClient.rag() to verify the client
+        # actually accumulates the response and terminates on end_of_session.
+        client = DocumentRagClient()
+        recipient_done = None
+
+        async def fake_request(req, timeout=600, recipient=None):
+            nonlocal recipient_done
+            recipient_done = await recipient(sent_response)
+
+        client.request = fake_request
+
+        answer = await client.rag("What is a cat?")
+        assert answer == "A document about cats."
+        assert recipient_done is True
+
+    @pytest.mark.parametrize("streaming", [False, True])
+    @patch('trustgraph.retrieval.document_rag.rag.DocumentRag')
+    @pytest.mark.asyncio
+    async def test_error_response_sets_end_of_session_true(
+        self, mock_document_rag_class, streaming
+    ):
+        """
+        Regression test: error responses must set end_of_session=True in both
+        streaming and non-streaming modes so callers do not hang waiting for
+        session completion.
+        """
+        processor = Processor(
+            taskgroup=MagicMock(),
+            id="test-processor",
+            doc_limit=10,
+        )
+
+        mock_rag_instance = AsyncMock()
+        mock_document_rag_class.return_value = mock_rag_instance
+        mock_rag_instance.query.side_effect = RuntimeError("retrieval failed")
+
+        msg = MagicMock()
+        msg.value.return_value = DocumentRagQuery(
+            query="What is a cat?",
+            collection="default",
+            doc_limit=10,
+            streaming=streaming,
+        )
+        msg.properties.return_value = {"id": "test-id"}
+
+        consumer = MagicMock()
+        flow = MagicMock()
+        mock_producer = AsyncMock()
+
+        def flow_router(service_name):
+            if service_name == "response":
+                return mock_producer
+            return AsyncMock()
+
+        flow.side_effect = flow_router
+
+        await processor.on_request(msg, consumer, flow)
+
+        mock_producer.send.assert_called_once()
+        sent_response = mock_producer.send.call_args[0][0]
+        assert isinstance(sent_response, DocumentRagResponse)
+        assert sent_response.response is None
+        assert sent_response.error is not None
+        assert sent_response.error.type == "document-rag-error"
+        assert sent_response.error.message == "retrieval failed"
+        assert sent_response.end_of_session is True
+        assert sent_response.end_of_stream is streaming
