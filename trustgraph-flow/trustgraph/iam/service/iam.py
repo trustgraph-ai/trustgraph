@@ -1004,7 +1004,10 @@ class IamService:
             await self.table_store.put_workspace(
                 id=v.workspace_record.id,
                 name=v.workspace_record.name or v.workspace_record.id,
-                enabled=v.workspace_record.enabled,
+                enabled=(
+                    True if v.workspace_record.enabled is None
+                    else v.workspace_record.enabled
+                ),
                 created=now,
             )
 
@@ -1242,8 +1245,13 @@ class IamService:
             email=v.user.email or "",
             password_hash=_hash_password(v.user.password),
             roles=list(v.user.roles or []),
-            enabled=v.user.enabled,
-            must_change_password=v.user.must_change_password,
+            enabled=(
+                True if v.user.enabled is None else v.user.enabled
+            ),
+            must_change_password=(
+                False if v.user.must_change_password is None
+                else v.user.must_change_password
+            ),
             created=now,
         )
 
