@@ -13,6 +13,7 @@ Rules use sh:SPARQLRule (sh:construct) to produce results with
 tg-exec-pol vocabulary terms for verdict, disclosure, etc.
 """
 
+import json
 import logging
 from datetime import datetime, timezone
 from rdflib import Graph, Namespace, URIRef, BNode, Literal, RDF, RDFS, XSD
@@ -51,6 +52,7 @@ VERDICT_MAP = {
     str(TG_EXEC_POL.Allow): "ALLOW",
     str(TG_EXEC_POL.Filter): "FILTER",
     str(TG_EXEC_POL.RequireApproval): "REQUIRE_APPROVAL",
+    str(TG_EXEC_POL.InlinePolicy): "INLINE_POLICY",
     str(TG_EXEC_POL.Deny): "DENY",
 }
 
@@ -250,6 +252,71 @@ def _build_step_subject(g, step):
         _add_param_value(g, SUBJECT_IRI, key, value)
 
 
+def _build_artifact_content(g, artifacts_json):
+    """Build RDF triples for buffered artifact content (phase 2)."""
+    if not artifacts_json:
+        return
+
+    try:
+        artifacts = json.loads(artifacts_json)
+    except (json.JSONDecodeError, TypeError):
+        return
+
+    for port_name, chunks in artifacts.items():
+        if not chunks:
+            continue
+
+        port_node = BNode()
+        g.add((SUBJECT_IRI, TG_EXEC.outputArtifact, port_node))
+        g.add((port_node, TG_EXEC.outputPort, Literal(port_name)))
+
+        first = chunks[0] if isinstance(chunks, list) else chunks
+        art_type = (
+            first.get("artifact-type", "")
+            if isinstance(first, dict) else ""
+        )
+
+        if art_type:
+            art_iri = ARTIFACT_TYPE_MAP.get(art_type)
+            if art_iri:
+                g.add((port_node, RDF.type, art_iri))
+            else:
+                g.add((
+                    port_node, TG_EXEC.outputArtifactType,
+                    Literal(art_type),
+                ))
+
+        if art_type == "TabularArtifact":
+            _build_tabular_metadata(g, port_node, chunks)
+
+
+def _build_tabular_metadata(g, port_node, chunks):
+    """Extract column names and row count from TabularArtifact chunks."""
+    column_names = set()
+    row_count = 0
+
+    for chunk in (chunks if isinstance(chunks, list) else [chunks]):
+        if not isinstance(chunk, dict):
+            continue
+        artifact = chunk.get("artifact", chunk)
+        if not isinstance(artifact, dict):
+            continue
+        for col in artifact.get("columns", []):
+            if isinstance(col, dict) and "name" in col:
+                column_names.add(col["name"])
+        rows = artifact.get("rows", [])
+        if isinstance(rows, list):
+            row_count += len(rows)
+
+    for name in sorted(column_names):
+        g.add((port_node, TG_EXEC.columnName, Literal(name)))
+
+    g.add((
+        port_node, TG_EXEC.rowCount,
+        Literal(row_count, datatype=XSD.integer),
+    ))
+
+
 def _build_user_context(g, user_context):
     """Build RDF triples for the user context."""
     g.add((CONTEXT_IRI, RDF.type, TG_UC.UserContext))
@@ -321,7 +388,9 @@ def _build_user_context(g, user_context):
             ))
 
 
-def build_eval_graph(evaluation_type, plan, step, user_context):
+def build_eval_graph(
+    evaluation_type, plan, step, user_context, artifacts=None,
+):
 
     g = Graph()
 
@@ -340,6 +409,9 @@ def build_eval_graph(evaluation_type, plan, step, user_context):
 
     if step:
         _build_step_subject(g, step)
+
+    if artifacts:
+        _build_artifact_content(g, artifacts)
 
     g.add((
         CONTEXT_IRI, TG_UC.evaluationTime,
@@ -450,9 +522,13 @@ def extract_attestation(result_graph):
     }
 
 
-def evaluate_rules(rules, evaluation_type, plan, step, user_context):
+def evaluate_rules(
+    rules, evaluation_type, plan, step, user_context, artifacts=None,
+):
 
-    eval_graph = build_eval_graph(evaluation_type, plan, step, user_context)
+    eval_graph = build_eval_graph(
+        evaluation_type, plan, step, user_context, artifacts=artifacts,
+    )
 
     for rule in rules:
 

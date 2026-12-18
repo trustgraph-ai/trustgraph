@@ -100,6 +100,7 @@ class Processor(PolicyEngineService):
             request.plan,
             request.step,
             request.user_context,
+            artifacts=request.artifacts,
         )
 
         matched_rules = []

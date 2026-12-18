@@ -7,6 +7,8 @@ from trustgraph.schema import (
     UserContext, Assignment, Entitlement, OverrideAuthority,
     ExecutionPlanStep,
 )
+import json
+
 from trustgraph.execution.policy.evaluator import (
     TG_UC, TG_EXEC, CONTEXT_IRI, SUBJECT_IRI,
     build_eval_graph, parse_rules, evaluate_rules,
@@ -211,5 +213,219 @@ class TestStepEgressRules:
         result = evaluate_rules(
             parse_rules(EGRESS_RULES), "step-egress",
             None, step, None,
+        )
+        assert result["verdict"] == "ALLOW"
+
+
+ARTIFACT_EGRESS_RULES = """
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tg-exec: <https://trustgraph.ai/ontology/exec/> .
+@prefix tg-exec-pol: <https://trustgraph.ai/ontology/exec-pol/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex: <http://example.org/> .
+
+ex:deny-ssn-column a sh:NodeShape ;
+    sh:target [ a sh:SPARQLTarget ; sh:select "SELECT $this WHERE { }" ] ;
+    sh:rule [ a sh:SPARQLRule ; sh:construct '''
+        CONSTRUCT {
+            [ a sh:ValidationResult ;
+              tg-exec-pol:verdict tg-exec-pol:Deny ;
+              sh:resultMessage "output contains sensitive column: ssn" ]
+        }
+        WHERE {
+            eval:subject tg-exec:outputArtifact ?art .
+            ?art tg-exec:columnName "ssn" .
+        }
+    ''' ] .
+
+ex:deny-large-output a sh:NodeShape ;
+    sh:target [ a sh:SPARQLTarget ; sh:select "SELECT $this WHERE { }" ] ;
+    sh:rule [ a sh:SPARQLRule ; sh:construct '''
+        CONSTRUCT {
+            [ a sh:ValidationResult ;
+              tg-exec-pol:verdict tg-exec-pol:Deny ;
+              sh:resultMessage "output exceeds row limit" ]
+        }
+        WHERE {
+            eval:subject tg-exec:outputArtifact ?art .
+            ?art tg-exec:rowCount ?count .
+            FILTER (?count > 100)
+        }
+    ''' ] .
+"""
+
+
+class TestArtifactEgressGraph:
+
+    def _make_artifacts(self, port, chunks):
+        return json.dumps({port: chunks})
+
+    def test_tabular_column_names_in_graph(self):
+        artifacts = self._make_artifacts("data", [
+            {
+                "artifact-type": "TabularArtifact",
+                "artifact": {
+                    "columns": [
+                        {"name": "id", "type": "integer"},
+                        {"name": "name", "type": "string"},
+                        {"name": "ssn", "type": "string"},
+                    ],
+                    "rows": [{"id": 1, "name": "Alice", "ssn": "123"}],
+                },
+            },
+        ])
+        g = build_eval_graph(
+            "artifact-egress", None, ExecutionPlanStep(), None,
+            artifacts=artifacts,
+        )
+        art_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.outputArtifact))
+        assert len(art_nodes) == 1
+        col_names = sorted(
+            str(n) for n in g.objects(art_nodes[0], TG_EXEC.columnName)
+        )
+        assert col_names == ["id", "name", "ssn"]
+
+    def test_tabular_row_count_across_chunks(self):
+        artifacts = self._make_artifacts("data", [
+            {
+                "artifact-type": "TabularArtifact",
+                "artifact": {
+                    "columns": [{"name": "x"}],
+                    "rows": [{"x": 1}, {"x": 2}],
+                },
+            },
+            {
+                "artifact-type": "TabularArtifact",
+                "artifact": {
+                    "columns": [{"name": "x"}],
+                    "rows": [{"x": 3}],
+                },
+            },
+        ])
+        g = build_eval_graph(
+            "artifact-egress", None, ExecutionPlanStep(), None,
+            artifacts=artifacts,
+        )
+        art_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.outputArtifact))
+        row_counts = list(g.objects(art_nodes[0], TG_EXEC.rowCount))
+        assert len(row_counts) == 1
+        assert row_counts[0].toPython() == 3
+
+    def test_artifact_type_as_iri(self):
+        artifacts = self._make_artifacts("data", [
+            {"artifact-type": "TabularArtifact", "artifact": {
+                "columns": [], "rows": [],
+            }},
+        ])
+        g = build_eval_graph(
+            "artifact-egress", None, ExecutionPlanStep(), None,
+            artifacts=artifacts,
+        )
+        from rdflib import RDF
+        art_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.outputArtifact))
+        types = list(g.objects(art_nodes[0], RDF.type))
+        assert TG_EXEC.TabularArtifact in types
+
+    def test_unknown_type_as_literal(self):
+        artifacts = self._make_artifacts("out", [
+            {"artifact-type": "CustomThing", "artifact": {}},
+        ])
+        g = build_eval_graph(
+            "artifact-egress", None, ExecutionPlanStep(), None,
+            artifacts=artifacts,
+        )
+        art_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.outputArtifact))
+        types = list(
+            g.objects(art_nodes[0], TG_EXEC.outputArtifactType),
+        )
+        assert len(types) == 1
+        assert str(types[0]) == "CustomThing"
+
+    def test_empty_artifacts_adds_nothing(self):
+        g = build_eval_graph(
+            "artifact-egress", None, ExecutionPlanStep(), None,
+            artifacts="",
+        )
+        assert len(list(
+            g.objects(SUBJECT_IRI, TG_EXEC.outputArtifact),
+        )) == 0
+
+
+class TestArtifactEgressRules:
+
+    def _make_artifacts(self, port, chunks):
+        return json.dumps({port: chunks})
+
+    def test_deny_ssn_column(self):
+        artifacts = self._make_artifacts("data", [
+            {
+                "artifact-type": "TabularArtifact",
+                "artifact": {
+                    "columns": [
+                        {"name": "id"}, {"name": "ssn"},
+                    ],
+                    "rows": [{"id": 1, "ssn": "123-45-6789"}],
+                },
+            },
+        ])
+        step = ExecutionPlanStep(step_id="s1", capability="duckdb-query")
+        result = evaluate_rules(
+            parse_rules(ARTIFACT_EGRESS_RULES), "artifact-egress",
+            None, step, None, artifacts=artifacts,
+        )
+        assert result["verdict"] == "DENY"
+        assert "ssn" in result["message"]
+
+    def test_allow_no_ssn_column(self):
+        artifacts = self._make_artifacts("data", [
+            {
+                "artifact-type": "TabularArtifact",
+                "artifact": {
+                    "columns": [{"name": "id"}, {"name": "name"}],
+                    "rows": [{"id": 1, "name": "Alice"}],
+                },
+            },
+        ])
+        step = ExecutionPlanStep(step_id="s1", capability="duckdb-query")
+        result = evaluate_rules(
+            parse_rules(ARTIFACT_EGRESS_RULES), "artifact-egress",
+            None, step, None, artifacts=artifacts,
+        )
+        assert result["verdict"] == "ALLOW"
+
+    def test_deny_large_output(self):
+        rows = [{"x": i} for i in range(150)]
+        artifacts = self._make_artifacts("data", [
+            {
+                "artifact-type": "TabularArtifact",
+                "artifact": {
+                    "columns": [{"name": "x"}],
+                    "rows": rows,
+                },
+            },
+        ])
+        step = ExecutionPlanStep(step_id="s1", capability="duckdb-query")
+        result = evaluate_rules(
+            parse_rules(ARTIFACT_EGRESS_RULES), "artifact-egress",
+            None, step, None, artifacts=artifacts,
+        )
+        assert result["verdict"] == "DENY"
+        assert "row limit" in result["message"]
+
+    def test_allow_small_output(self):
+        rows = [{"x": i} for i in range(50)]
+        artifacts = self._make_artifacts("data", [
+            {
+                "artifact-type": "TabularArtifact",
+                "artifact": {
+                    "columns": [{"name": "x"}],
+                    "rows": rows,
+                },
+            },
+        ])
+        step = ExecutionPlanStep(step_id="s1", capability="duckdb-query")
+        result = evaluate_rules(
+            parse_rules(ARTIFACT_EGRESS_RULES), "artifact-egress",
+            None, step, None, artifacts=artifacts,
         )
         assert result["verdict"] == "ALLOW"

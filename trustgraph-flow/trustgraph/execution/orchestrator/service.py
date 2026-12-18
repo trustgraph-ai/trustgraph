@@ -519,6 +519,7 @@ class Processor(FlowProcessor):
         finalized = set()
         seen_outputs = defaultdict(set)
         egress_verdicts = {}
+        egress_buffers = defaultdict(list)
         terminal_done = set()
         sessions = {}
         policy = flow("policy-request")
@@ -745,6 +746,11 @@ class Processor(FlowProcessor):
                                     "Step output denied by egress policy"
                                 )
 
+                        egress_key = (step_id, output_name)
+                        if egress_verdicts.get(egress_key) == "INLINE_POLICY":
+                            egress_buffers[egress_key].append(entry)
+                            continue
+
                         transform = output_transforms.get(
                             (step_id, output_name),
                         )
@@ -798,6 +804,59 @@ class Processor(FlowProcessor):
                             await send_orch_response(
                                 step_id, artifacts, is_plan_final,
                             )
+
+                    if resp.is_final and policy:
+                        buffered_ports = {
+                            k: v for k, v in egress_buffers.items()
+                            if k[0] == step_id and v
+                        }
+                        for egress_key, chunks in buffered_ports.items():
+                            _, port_name = egress_key
+                            art_egress = await policy.evaluate(
+                                run_id=run_id,
+                                step_id=step_id,
+                                evaluation_type="artifact-egress",
+                                step=ExecutionPlanStep(
+                                    step_id=step_id,
+                                    capability=capability,
+                                    output_port=port_name,
+                                ),
+                                user_context=user_context,
+                                artifacts=json.dumps(
+                                    {port_name: chunks},
+                                ),
+                            )
+                            if art_egress.verdict == "DENY":
+                                raise RuntimeError(
+                                    f"Step output denied by artifact "
+                                    f"egress policy: "
+                                    f"{art_egress.message}"
+                                )
+                            last_idx = len(chunks) - 1
+                            for i, entry in enumerate(chunks):
+                                transform = output_transforms.get(
+                                    egress_key,
+                                )
+                                if transform:
+                                    entry = apply_output_transform(
+                                        entry, transform,
+                                    )
+                                is_last = (i == last_idx)
+                                targets = ref_edges.get(
+                                    egress_key, [],
+                                )
+                                for target_sid, target_port in targets:
+                                    artifact_data = entry.get(
+                                        "artifact", entry,
+                                    )
+                                    await deliver_to_port(
+                                        target_sid, target_port,
+                                        artifact_data, is_last,
+                                        artifact_type=entry.get(
+                                            "artifact-type",
+                                        ),
+                                    )
+                            del egress_buffers[egress_key]
 
                     if resp.is_final:
                         outputs_to_finalize = (

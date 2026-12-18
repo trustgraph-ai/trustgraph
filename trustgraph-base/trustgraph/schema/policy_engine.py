@@ -29,6 +29,7 @@ class PolicyEngineRequest:
     plan: ExecutionPlan | None = None
     step: ExecutionPlanStep | None = None
     user_context: UserContext | None = None
+    artifacts: str = ""  # JSON-serialized buffered output for artifact-egress
 
 @dataclass
 class PolicyEngineResponse:
