@@ -563,6 +563,9 @@ class Processor(FlowProcessor):
         egress_verdicts = {}
         egress_directives = {}
         egress_buffers = defaultdict(list)
+        ingress_inline_ports = {}
+        ingress_buffers = defaultdict(list)
+        ingress_port_done = defaultdict(set)
         terminal_done = set()
         sessions = {}
         policy = flow("policy-request")
@@ -606,6 +609,19 @@ class Processor(FlowProcessor):
             step_dispatched[target_sid] += 1
 
             exec_uri = step_exec_uris.get(target_sid, "")
+
+            inline_ports = ingress_inline_ports.get(target_sid)
+            if inline_ports and target_port in inline_ports:
+                entry = {
+                    "artifact-type": artifact_type or "",
+                    "artifact": artifact_data,
+                }
+                ingress_buffers[(target_sid, target_port)].append(entry)
+                if is_final:
+                    ingress_port_done[target_sid].add(target_port)
+                if ingress_port_done[target_sid] >= inline_ports:
+                    await _run_ingress_phase2(target_sid)
+                return
 
             vp = virtual_ports.get((target_sid, target_port))
             if vp is None:
@@ -655,6 +671,79 @@ class Processor(FlowProcessor):
                         parent_uri=exec_uri,
                     )
 
+        async def _run_ingress_phase2(target_sid):
+            """Evaluate artifact-ingress policy on buffered inputs,
+            then deliver or block."""
+            inline_ports = ingress_inline_ports[target_sid]
+            buffered = {
+                port: ingress_buffers[(target_sid, port)]
+                for port in inline_ports
+            }
+            capability = step_capabilities[target_sid]
+
+            art_ingress = await policy.evaluate(
+                run_id=run_id,
+                step_id=target_sid,
+                evaluation_type="artifact-ingress",
+                step=ExecutionPlanStep(
+                    step_id=target_sid,
+                    capability=capability,
+                ),
+                user_context=user_context,
+                artifacts=json.dumps(buffered),
+            )
+
+            if art_ingress.verdict == "DENY":
+                raise RuntimeError(
+                    f"Step input denied by artifact ingress "
+                    f"policy: {art_ingress.message}"
+                )
+
+            art_directives = (
+                art_ingress.redaction_directives
+                if art_ingress.verdict == "FILTER"
+                else []
+            )
+
+            exec_uri = step_exec_uris.get(target_sid, "")
+            target_session = sessions.get(target_sid)
+            if not target_session:
+                return
+
+            for port in inline_ports:
+                chunks = ingress_buffers[(target_sid, port)]
+                last_idx = len(chunks) - 1
+                for i, entry in enumerate(chunks):
+                    if art_directives:
+                        entry = apply_redaction(entry, art_directives)
+                    await target_session.send_input(
+                        run_id=run_id,
+                        step_id=target_sid,
+                        capability=capability,
+                        port=port,
+                        artifact=entry.get("artifact", entry),
+                        artifact_type=entry.get("artifact-type"),
+                        is_final=(i == last_idx),
+                        user_context=user_context,
+                        parent_uri=exec_uri,
+                    )
+                del ingress_buffers[(target_sid, port)]
+
+            del ingress_inline_ports[target_sid]
+
+            all_done = all(
+                (src, out) in finalized
+                for _, (src, out)
+                in step_ref_sources[target_sid].items()
+            )
+            if all_done and not step_total_final.get(target_sid):
+                step_total_final[target_sid] = True
+                await target_session.send_inputs_complete(
+                    run_id=run_id,
+                    step_id=target_sid,
+                    capability=capability,
+                )
+
         async def run_step(step_id):
             capability = step_capabilities[step_id]
             t0 = time.monotonic()
@@ -674,6 +763,13 @@ class Processor(FlowProcessor):
                     raise RuntimeError(
                         f"Step denied by ingress policy: "
                         f"{ingress.message}"
+                    )
+                if (
+                    ingress.verdict == "INLINE_POLICY"
+                    and ingress.inline_ports
+                ):
+                    ingress_inline_ports[step_id] = set(
+                        ingress.inline_ports,
                     )
 
             exec_uri, started_triples = build_step_started_triples(
@@ -700,7 +796,10 @@ class Processor(FlowProcessor):
                         artifact_type=artifact_type,
                     )
 
-                if not step_ref_sources[step_id]:
+                if (
+                    not step_ref_sources[step_id]
+                    and not step_total_final.get(step_id)
+                ):
                     step_total_final[step_id] = True
                     await session.send_inputs_complete(
                         run_id=run_id,
@@ -945,7 +1044,10 @@ class Processor(FlowProcessor):
                                         target_sid
                                     ].items()
                                 )
-                                if all_done:
+                                if all_done and (
+                                    target_sid
+                                    not in ingress_inline_ports
+                                ):
                                     step_total_final[
                                         target_sid
                                     ] = True
