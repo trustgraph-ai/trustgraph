@@ -7,7 +7,7 @@ from .user_context import UserContext
 
 ############################################################################
 
-# Execution plan step
+# Execution plan
 
 @dataclass
 class ExecutionPlanStep:
@@ -18,6 +18,13 @@ class ExecutionPlanStep:
     params: dict = field(default_factory=dict)
     output_transforms: dict = field(default_factory=dict)
     input_transforms: dict = field(default_factory=dict)
+
+@dataclass
+class ExecutionPlan:
+    plan_id: str = ""
+    goal: str = ""
+    steps: list[ExecutionPlanStep] = field(default_factory=list)
+    inputs: dict = field(default_factory=dict)
 
 ############################################################################
 
@@ -33,9 +40,7 @@ class PlannerRequest:
 class PlannerResponse:
     error: Error | None = None
     run_id: str = ""
-    plan_id: str = ""
-    steps: list[ExecutionPlanStep] = field(default_factory=list)
-    inputs: dict = field(default_factory=dict)
+    plan: ExecutionPlan | None = None
 
 planner_request_queue = queue('planner', cls='request')
 planner_response_queue = queue('planner', cls='response')

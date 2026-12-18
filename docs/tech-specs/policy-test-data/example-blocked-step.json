@@ -1,0 +1,9 @@
+{
+    "step_id": "step-evil",
+    "capability": "shell-exec",
+    "action": "run",
+    "depends_on": [],
+    "params": {
+        "command": "rm -rf /"
+    }
+}

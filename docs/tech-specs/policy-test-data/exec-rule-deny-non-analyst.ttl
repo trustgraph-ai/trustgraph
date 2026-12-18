@@ -1,0 +1,36 @@
+@prefix sh:          <http://www.w3.org/ns/shacl#> .
+@prefix rdfs:        <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:         <http://www.w3.org/2001/XMLSchema#> .
+@prefix tg-exec:     <https://trustgraph.ai/ontology/exec/> .
+@prefix tg-exec-pol: <https://trustgraph.ai/ontology/exec-pol/> .
+@prefix tg-uc:       <https://trustgraph.ai/ns/user-context/> .
+@prefix eval:        <urn:tg:eval:> .
+
+tg-exec-pol:DenyNonAnalystPlan a sh:NodeShape ;
+    rdfs:label "Only analysts may submit execution plans" ;
+    sh:order 30 ;
+    sh:target [
+        a sh:SPARQLTarget ;
+        sh:select """
+            SELECT $this
+            WHERE {
+                $this a tg-exec:ExecutionPlan .
+                $this tg-exec-pol:evaluationType tg-exec-pol:PlanPreflight .
+            }
+        """
+    ] ;
+    sh:rule [
+        a sh:SPARQLRule ;
+        sh:construct """
+            CONSTRUCT {
+                [ a sh:ValidationResult ;
+                  tg-exec-pol:verdict tg-exec-pol:Deny ;
+                  sh:resultMessage "User does not have analyst role" ]
+            }
+            WHERE {
+                FILTER NOT EXISTS {
+                    eval:context tg-uc:role "analyst" .
+                }
+            }
+        """
+    ] .

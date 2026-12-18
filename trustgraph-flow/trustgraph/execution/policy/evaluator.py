@@ -14,7 +14,10 @@ tg-exec-pol vocabulary terms for verdict, disclosure, etc.
 """
 
 import logging
+from datetime import datetime, timezone
 from rdflib import Graph, Namespace, URIRef, BNode, Literal, RDF, RDFS, XSD
+
+from ... schema import ExecutionPlan, ExecutionPlanStep
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +171,146 @@ def _extract_rules(g, shape_iri):
     return rules
 
 
-def build_eval_graph(evaluation_type, subject, user_context):
+def _add_param_value(g, parent, key, value):
+    """Add a step parameter to the graph, handling nested dicts."""
+    param_node = BNode()
+    g.add((parent, TG_EXEC.param, param_node))
+    g.add((param_node, TG_EXEC.paramKey, Literal(key)))
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _add_param_value(g, param_node, k, v)
+    elif isinstance(value, list):
+        for item in value:
+            g.add((param_node, TG_EXEC.paramValue, Literal(str(item))))
+    elif isinstance(value, bool):
+        g.add((param_node, TG_EXEC.paramValue,
+               Literal(value, datatype=XSD.boolean)))
+    elif isinstance(value, (int, float)):
+        g.add((param_node, TG_EXEC.paramValue, Literal(value)))
+    elif isinstance(value, str):
+        g.add((param_node, TG_EXEC.paramValue, Literal(value)))
+
+
+def _add_plan_step(g, plan_iri, step, index):
+    """Add an ExecutionPlanStep as a typed RDF node linked to the plan."""
+    step_node = BNode()
+    g.add((plan_iri, TG_EXEC.hasStep, step_node))
+    g.add((step_node, RDF.type, TG_EXEC.Step))
+    g.add((step_node, TG_EXEC.stepIndex, Literal(index)))
+
+    if step.step_id:
+        g.add((step_node, TG_EXEC.stepId, Literal(step.step_id)))
+    if step.capability:
+        cap_iri = URIRef(f"urn:tg:cap:{step.capability}")
+        g.add((step_node, TG_EXEC.invokesCapability, cap_iri))
+        g.add((cap_iri, TG_EXEC.capabilityId, Literal(step.capability)))
+    if step.action:
+        g.add((step_node, TG_EXEC.action, Literal(step.action)))
+    for dep in step.depends_on:
+        g.add((step_node, TG_EXEC.dependsOn, Literal(dep)))
+    for key, value in step.params.items():
+        _add_param_value(g, step_node, key, value)
+
+
+def _build_plan_subject(g, plan):
+    """Build RDF triples for an ExecutionPlan subject."""
+    g.add((SUBJECT_IRI, RDF.type, TG_EXEC.ExecutionPlan))
+    if plan.goal:
+        g.add((SUBJECT_IRI, TG_EXEC.goal, Literal(plan.goal)))
+    g.add((SUBJECT_IRI, TG_EXEC.stepCount, Literal(len(plan.steps))))
+    for index, step in enumerate(plan.steps):
+        _add_plan_step(g, SUBJECT_IRI, step, index)
+
+
+def _build_step_subject(g, step):
+    """Build RDF triples for a standalone ExecutionPlanStep subject."""
+    g.add((SUBJECT_IRI, RDF.type, TG_EXEC.Step))
+    if step.step_id:
+        g.add((SUBJECT_IRI, TG_EXEC.stepId, Literal(step.step_id)))
+    if step.capability:
+        cap_iri = URIRef(f"urn:tg:cap:{step.capability}")
+        g.add((SUBJECT_IRI, TG_EXEC.invokesCapability, cap_iri))
+        g.add((cap_iri, TG_EXEC.capabilityId, Literal(step.capability)))
+    if step.action:
+        g.add((SUBJECT_IRI, TG_EXEC.action, Literal(step.action)))
+    for dep in step.depends_on:
+        g.add((SUBJECT_IRI, TG_EXEC.dependsOn, Literal(dep)))
+    for key, value in step.params.items():
+        _add_param_value(g, SUBJECT_IRI, key, value)
+
+
+def _build_user_context(g, user_context):
+    """Build RDF triples for the user context."""
+    g.add((CONTEXT_IRI, RDF.type, TG_UC.UserContext))
+
+    if user_context is None:
+        return
+
+    if user_context.user_id:
+        user_id = user_context.user_id
+        g.add((CONTEXT_IRI, TG_UC.userId, URIRef(user_id)
+               if user_id.startswith("urn:") else Literal(user_id)))
+
+    for role in user_context.roles:
+        g.add((CONTEXT_IRI, TG_UC.role, Literal(role)))
+
+    for ou in user_context.organisational_units:
+        g.add((CONTEXT_IRI, TG_UC.organisationalUnit, Literal(ou)))
+
+    if user_context.purpose:
+        g.add((CONTEXT_IRI, TG_UC.purpose, Literal(user_context.purpose)))
+
+    for assignment in user_context.assignments:
+        a_node = BNode()
+        g.add((CONTEXT_IRI, TG_UC.assignment, a_node))
+        if assignment.resource:
+            g.add((a_node, TG_UC.resource, Literal(assignment.resource)))
+        if assignment.scope:
+            g.add((a_node, TG_UC.scope, Literal(assignment.scope)))
+        if assignment.status:
+            g.add((a_node, TG_UC.status, Literal(assignment.status)))
+
+    for entitlement in user_context.entitlements:
+        e_node = BNode()
+        g.add((CONTEXT_IRI, TG_UC.entitlement, e_node))
+        if entitlement.resource_scope:
+            g.add((
+                e_node, TG_UC.resourceScope,
+                Literal(entitlement.resource_scope),
+            ))
+        if entitlement.access_level:
+            g.add((
+                e_node, TG_UC.accessLevel,
+                Literal(entitlement.access_level),
+            ))
+
+    for oa in user_context.override_authorities:
+        oa_node = BNode()
+        g.add((CONTEXT_IRI, TG_UC.overrideAuthority, oa_node))
+        if oa.policy_area:
+            g.add((
+                oa_node, TG_UC.policyArea,
+                Literal(oa.policy_area),
+            ))
+        if oa.condition:
+            g.add((oa_node, TG_UC.condition, Literal(oa.condition)))
+
+    if user_context.delegation:
+        d_node = URIRef(EVAL_NS + "delegation")
+        g.add((CONTEXT_IRI, TG_UC.delegation, d_node))
+        if user_context.delegation.delegator_id:
+            g.add((
+                d_node, TG_UC.delegatorId,
+                Literal(user_context.delegation.delegator_id),
+            ))
+        if user_context.delegation.scope:
+            g.add((
+                d_node, TG_UC.scope,
+                Literal(user_context.delegation.scope),
+            ))
+
+
+def build_eval_graph(evaluation_type, plan, step, user_context):
 
     g = Graph()
 
@@ -182,102 +324,18 @@ def build_eval_graph(evaluation_type, subject, user_context):
     if eval_type_iri:
         g.add((SUBJECT_IRI, TG_EXEC_POL.evaluationType, eval_type_iri))
 
-    subject_type = subject.get("type", "")
-    type_iri = ARTIFACT_TYPE_MAP.get(subject_type)
-    if type_iri:
-        g.add((SUBJECT_IRI, RDF.type, type_iri))
+    if plan:
+        _build_plan_subject(g, plan)
 
-    if subject_type == "ExecutionPlan":
-        g.add((SUBJECT_IRI, RDF.type, TG_EXEC.ExecutionPlan))
-    elif subject_type == "Step":
-        g.add((SUBJECT_IRI, RDF.type, TG_EXEC.Step))
+    if step:
+        _build_step_subject(g, step)
 
-    capability = subject.get("capability")
-    if capability:
-        cap_iri = URIRef(f"urn:tg:cap:{capability}")
-        g.add((SUBJECT_IRI, TG_EXEC.invokesCapability, cap_iri))
-        g.add((cap_iri, TG_EXEC.capabilityId, Literal(capability)))
+    g.add((
+        CONTEXT_IRI, TG_UC.evaluationTime,
+        Literal(datetime.now(timezone.utc), datatype=XSD.dateTime),
+    ))
 
-    for key, value in subject.items():
-        if key in ("type", "capability"):
-            continue
-        pred = TG_EXEC[key]
-        if isinstance(value, str):
-            g.add((SUBJECT_IRI, pred, Literal(value)))
-        elif isinstance(value, bool):
-            g.add((SUBJECT_IRI, pred, Literal(value, datatype=XSD.boolean)))
-        elif isinstance(value, (int, float)):
-            g.add((SUBJECT_IRI, pred, Literal(value)))
-        elif isinstance(value, list):
-            for item in value:
-                g.add((SUBJECT_IRI, pred, Literal(str(item))))
-
-    g.add((CONTEXT_IRI, RDF.type, TG_UC.UserContext))
-
-    if user_context is not None:
-
-        if user_context.user_id:
-            user_id = user_context.user_id
-            g.add((CONTEXT_IRI, TG_UC.userId, URIRef(user_id)
-                   if user_id.startswith("urn:") else Literal(user_id)))
-
-        for role in user_context.roles:
-            g.add((CONTEXT_IRI, TG_UC.role, Literal(role)))
-
-        for ou in user_context.organisational_units:
-            g.add((CONTEXT_IRI, TG_UC.organisationalUnit, Literal(ou)))
-
-        if user_context.purpose:
-            g.add((CONTEXT_IRI, TG_UC.purpose, Literal(user_context.purpose)))
-
-        for assignment in user_context.assignments:
-            a_node = BNode()
-            g.add((CONTEXT_IRI, TG_UC.assignment, a_node))
-            if assignment.resource:
-                g.add((a_node, TG_UC.resource, Literal(assignment.resource)))
-            if assignment.scope:
-                g.add((a_node, TG_UC.scope, Literal(assignment.scope)))
-            if assignment.status:
-                g.add((a_node, TG_UC.status, Literal(assignment.status)))
-
-        for entitlement in user_context.entitlements:
-            e_node = BNode()
-            g.add((CONTEXT_IRI, TG_UC.entitlement, e_node))
-            if entitlement.resource_scope:
-                g.add((
-                    e_node, TG_UC.resourceScope,
-                    Literal(entitlement.resource_scope),
-                ))
-            if entitlement.access_level:
-                g.add((
-                    e_node, TG_UC.accessLevel,
-                    Literal(entitlement.access_level),
-                ))
-
-        for oa in user_context.override_authorities:
-            oa_node = BNode()
-            g.add((CONTEXT_IRI, TG_UC.overrideAuthority, oa_node))
-            if oa.policy_area:
-                g.add((
-                    oa_node, TG_UC.policyArea,
-                    Literal(oa.policy_area),
-                ))
-            if oa.condition:
-                g.add((oa_node, TG_UC.condition, Literal(oa.condition)))
-
-        if user_context.delegation:
-            d_node = URIRef(EVAL_NS + "delegation")
-            g.add((CONTEXT_IRI, TG_UC.delegation, d_node))
-            if user_context.delegation.delegator_id:
-                g.add((
-                    d_node, TG_UC.delegatorId,
-                    Literal(user_context.delegation.delegator_id),
-                ))
-            if user_context.delegation.scope:
-                g.add((
-                    d_node, TG_UC.scope,
-                    Literal(user_context.delegation.scope),
-                ))
+    _build_user_context(g, user_context)
 
     return g
 
@@ -381,9 +439,9 @@ def extract_attestation(result_graph):
     }
 
 
-def evaluate_rules(rules, evaluation_type, subject, user_context):
+def evaluate_rules(rules, evaluation_type, plan, step, user_context):
 
-    eval_graph = build_eval_graph(evaluation_type, subject, user_context)
+    eval_graph = build_eval_graph(evaluation_type, plan, step, user_context)
 
     for rule in rules:
 

@@ -4,6 +4,7 @@ SHACL-AF policy rules loaded from config.  Returns attestations with
 verdict, disclosure posture, and optional redaction directives.
 """
 
+import json
 import logging
 
 from ... schema import (
@@ -43,15 +44,22 @@ class Processor(PolicyEngineService):
         all_rules = []
         for key, value in rule_config.items():
             try:
-                parsed = parse_rules(value)
+                config = json.loads(value)
+                turtle = config["rule"]
+                parsed = parse_rules(turtle)
                 all_rules.extend(parsed)
+                label = config.get("label", key)
                 logger.info(
-                    f"Loaded policy rule '{key}' "
+                    f"Loaded policy rule '{label}' "
                     f"({len(parsed)} shapes)"
+                )
+            except (json.JSONDecodeError, KeyError, TypeError) as e:
+                logger.error(
+                    f"Failed to parse policy rule '{key}': {e}"
                 )
             except Exception as e:
                 logger.error(
-                    f"Failed to parse policy rule '{key}': {e}"
+                    f"Failed to load policy rule '{key}': {e}"
                 )
 
         all_rules.sort(key=lambda r: r.order)
@@ -89,7 +97,8 @@ class Processor(PolicyEngineService):
         result = evaluate_rules(
             rules,
             request.evaluation_type,
-            request.subject,
+            request.plan,
+            request.step,
             request.user_context,
         )
 
