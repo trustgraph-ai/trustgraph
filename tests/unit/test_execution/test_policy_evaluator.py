@@ -271,6 +271,117 @@ class TestFilterEgressRules:
         assert result["verdict"] == "ALLOW"
 
 
+INLINE_INGRESS_RULES = """
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tg-exec: <https://trustgraph.ai/ontology/exec/> .
+@prefix tg-exec-pol: <https://trustgraph.ai/ontology/exec-pol/> .
+@prefix ex: <http://example.org/> .
+
+ex:inspect-duckdb-query-input a sh:NodeShape ;
+    sh:target [ a sh:SPARQLTarget ; sh:select "SELECT $this WHERE { }" ] ;
+    sh:rule [ a sh:SPARQLRule ; sh:construct '''
+        CONSTRUCT {
+            [ a sh:ValidationResult ;
+              tg-exec-pol:verdict tg-exec-pol:InlinePolicy ;
+              tg-exec-pol:inlinePort "query" ;
+              sh:resultMessage "inspect query input" ]
+        }
+        WHERE {
+            eval:subject tg-exec:invokesCapability ?cap .
+            ?cap tg-exec:capabilityId "duckdb-query" .
+        }
+    ''' ] .
+"""
+
+ARTIFACT_INGRESS_RULES = """
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tg-exec: <https://trustgraph.ai/ontology/exec/> .
+@prefix tg-exec-pol: <https://trustgraph.ai/ontology/exec-pol/> .
+@prefix ex: <http://example.org/> .
+
+ex:deny-ssn-in-query a sh:NodeShape ;
+    sh:target [ a sh:SPARQLTarget ; sh:select "SELECT $this WHERE { }" ] ;
+    sh:rule [ a sh:SPARQLRule ; sh:construct '''
+        CONSTRUCT {
+            [ a sh:ValidationResult ;
+              tg-exec-pol:verdict tg-exec-pol:Deny ;
+              sh:resultMessage "query references sensitive column: ssn" ]
+        }
+        WHERE {
+            eval:subject tg-exec:outputArtifact ?art .
+            ?art tg-exec:columnName "ssn" .
+        }
+    ''' ] .
+"""
+
+
+class TestInlineIngressRules:
+
+    def test_inline_policy_with_port(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="duckdb-query",
+        )
+        result = evaluate_rules(
+            parse_rules(INLINE_INGRESS_RULES), "step-ingress",
+            None, step, None,
+        )
+        assert result["verdict"] == "INLINE_POLICY"
+        assert result["inline_ports"] == ["query"]
+        assert result["message"] == "inspect query input"
+
+    def test_inline_policy_no_match(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="text-gen",
+        )
+        result = evaluate_rules(
+            parse_rules(INLINE_INGRESS_RULES), "step-ingress",
+            None, step, None,
+        )
+        assert result["verdict"] == "ALLOW"
+        assert result["inline_ports"] == []
+
+
+class TestArtifactIngressRules:
+
+    def _make_artifacts(self, port, chunks):
+        return json.dumps({port: chunks})
+
+    def test_deny_ssn_in_query_input(self):
+        artifacts = self._make_artifacts("query", [
+            {
+                "artifact-type": "TabularArtifact",
+                "artifact": {
+                    "columns": [{"name": "id"}, {"name": "ssn"}],
+                    "rows": [],
+                },
+            },
+        ])
+        step = ExecutionPlanStep(step_id="s1", capability="duckdb-query")
+        result = evaluate_rules(
+            parse_rules(ARTIFACT_INGRESS_RULES), "artifact-ingress",
+            None, step, None, artifacts=artifacts,
+        )
+        assert result["verdict"] == "DENY"
+        assert "ssn" in result["message"]
+
+    def test_allow_clean_query_input(self):
+        artifacts = self._make_artifacts("query", [
+            {
+                "artifact-type": "TabularArtifact",
+                "artifact": {
+                    "columns": [{"name": "id"}, {"name": "name"}],
+                    "rows": [],
+                },
+            },
+        ])
+        step = ExecutionPlanStep(step_id="s1", capability="duckdb-query")
+        result = evaluate_rules(
+            parse_rules(ARTIFACT_INGRESS_RULES), "artifact-ingress",
+            None, step, None, artifacts=artifacts,
+        )
+        assert result["verdict"] == "ALLOW"
+
+
 ARTIFACT_EGRESS_RULES = """
 @prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix tg-exec: <https://trustgraph.ai/ontology/exec/> .

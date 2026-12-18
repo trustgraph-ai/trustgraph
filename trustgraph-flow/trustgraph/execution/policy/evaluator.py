@@ -44,6 +44,7 @@ ARTIFACT_TYPE_MAP = {
 EVAL_TYPE_MAP = {
     "plan-preflight": TG_EXEC_POL.PlanPreflight,
     "step-ingress": TG_EXEC_POL.StepIngress,
+    "artifact-ingress": TG_EXEC_POL.ArtifactIngress,
     "step-egress": TG_EXEC_POL.StepEgress,
     "artifact-egress": TG_EXEC_POL.ArtifactEgress,
 }
@@ -513,12 +514,20 @@ def extract_attestation(result_graph):
                 "method": REDACTION_METHOD_MAP.get(str(method), str(method)) if method else "strip",
             })
 
+    inline_ports = []
+    for result_node in result_graph.subjects(RDF.type, SH.ValidationResult):
+        for port in result_graph.objects(result_node, TG_EXEC_POL.inlinePort):
+            port_str = str(port)
+            if port_str not in inline_ports:
+                inline_ports.append(port_str)
+
     return {
         "verdict": verdict,
         "disclosure": disclosure,
         "boundary_failure": boundary_failure,
         "message": message,
         "redaction_fields": redaction_fields,
+        "inline_ports": inline_ports,
     }
 
 

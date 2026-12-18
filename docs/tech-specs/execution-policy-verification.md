@@ -33,7 +33,8 @@ Rules are SHACL-AF shapes (Turtle), loaded from config per workspace.
 | Checkpoint | When | Subject context | Wired? |
 |---|---|---|---|
 | plan-preflight | After planner, before execution | `{type: "ExecutionPlan", step-count, goal}` | Yes |
-| step-ingress | Before each step dispatches | `{type: "Step", capability}` | Yes |
+| step-ingress | Before each step dispatches | `{type: "Step", capability}` | Yes (ALLOW/DENY/INLINE_POLICY) |
+| artifact-ingress | After buffered input ports complete, when step-ingress returned INLINE_POLICY | `{type: "Step", capability} + buffered artifacts` | Yes (phase 2: ALLOW/DENY/FILTER) |
 | step-egress | On first chunk per output port | `{type: "Step", capability, outputPort, outputArtifactType}` | Yes (phase 1: ALLOW/DENY) |
 | artifact-egress | After step completes, when step-egress returned INLINE_POLICY | `{type: "Step", capability, outputPort} + buffered artifacts` | Yes (phase 2: ALLOW/DENY) |
 

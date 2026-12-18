@@ -41,6 +41,7 @@ class PolicyEngineResponse:
     boundary_failure: bool = False
     matched_rules: list[str] = field(default_factory=list)
     redaction_directives: list[RedactionDirective] = field(default_factory=list)
+    inline_ports: list[str] = field(default_factory=list)
     message: str = ""
 
 policy_engine_request_queue = queue('policy', cls='request')
