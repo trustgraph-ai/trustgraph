@@ -54,6 +54,33 @@ def _merge(sol_a, sol_b):
     return result
 
 
+def _join_vars(left, right):
+    """
+    Compute (all_shared, hash_vars) for two non-empty solution sequences.
+
+    hash_vars contains only variables bound in every solution on both sides,
+    so hashing on hash_vars never misses a compatible pair due to an unbound
+    variable.
+    """
+    left_vars = set()
+    always_left = set(left[0].keys())
+    for sol in left:
+        keys = sol.keys()
+        left_vars.update(keys)
+        always_left.intersection_update(keys)
+
+    right_vars = set()
+    always_right = set(right[0].keys())
+    for sol in right:
+        keys = sol.keys()
+        right_vars.update(keys)
+        always_right.intersection_update(keys)
+
+    all_shared = left_vars & right_vars
+    hash_vars = sorted(always_left & always_right)
+    return all_shared, hash_vars
+
+
 def hash_join(left, right):
     """
     Inner join two solution sequences on shared variables.
@@ -62,44 +89,40 @@ def hash_join(left, right):
     if not left or not right:
         return []
 
-    left_vars = set()
-    for sol in left:
-        left_vars.update(sol.keys())
+    all_shared, hash_vars = _join_vars(left, right)
 
-    right_vars = set()
-    for sol in right:
-        right_vars.update(sol.keys())
-
-    shared = sorted(left_vars & right_vars)
-
-    if not shared:
+    if not all_shared:
         # Cross product
         return [_merge(l, r) for l in left for r in right]
+
+    need_compat = len(hash_vars) < len(all_shared)
 
     # Build hash table on the smaller side
     if len(left) <= len(right):
         index = defaultdict(list)
         for sol in left:
-            key = _solution_key(sol, shared)
+            key = _solution_key(sol, hash_vars) if hash_vars else ()
             index[key].append(sol)
 
         results = []
         for sol_r in right:
-            key = _solution_key(sol_r, shared)
+            key = _solution_key(sol_r, hash_vars) if hash_vars else ()
             for sol_l in index.get(key, []):
-                results.append(_merge(sol_l, sol_r))
+                if not need_compat or _compatible(sol_l, sol_r):
+                    results.append(_merge(sol_l, sol_r))
         return results
     else:
         index = defaultdict(list)
         for sol in right:
-            key = _solution_key(sol, shared)
+            key = _solution_key(sol, hash_vars) if hash_vars else ()
             index[key].append(sol)
 
         results = []
         for sol_l in left:
-            key = _solution_key(sol_l, shared)
+            key = _solution_key(sol_l, hash_vars) if hash_vars else ()
             for sol_r in index.get(key, []):
-                results.append(_merge(sol_l, sol_r))
+                if not need_compat or _compatible(sol_l, sol_r):
+                    results.append(_merge(sol_l, sol_r))
         return results
 
 
@@ -116,29 +139,24 @@ def left_join(left, right, filter_fn=None):
     if not right:
         return list(left)
 
-    right_vars = set()
-    for sol in right:
-        right_vars.update(sol.keys())
-
-    left_vars = set()
-    for sol in left:
-        left_vars.update(sol.keys())
-
-    shared = sorted(left_vars & right_vars)
+    all_shared, hash_vars = _join_vars(left, right)
+    need_compat = len(hash_vars) < len(all_shared)
 
     # Build hash table on right side
     index = defaultdict(list)
     for sol in right:
-        key = _solution_key(sol, shared) if shared else ()
+        key = _solution_key(sol, hash_vars) if hash_vars else ()
         index[key].append(sol)
 
     results = []
     for sol_l in left:
-        key = _solution_key(sol_l, shared) if shared else ()
+        key = _solution_key(sol_l, hash_vars) if hash_vars else ()
         matches = index.get(key, [])
 
         matched = False
         for sol_r in matches:
+            if need_compat and not _compatible(sol_l, sol_r):
+                continue
             merged = _merge(sol_l, sol_r)
             if filter_fn is None or filter_fn(merged):
                 results.append(merged)
@@ -158,17 +176,13 @@ def minus(left, right):
     if not right:
         return list(left)
 
-    right_vars = set()
-    for sol in right:
-        right_vars.update(sol.keys())
-
     results = []
     for sol_l in left:
-        shared = set(sol_l.keys()) & right_vars
-        if not shared:
-            results.append(sol_l)
-            continue
-        if not any(_compatible(sol_l, sol_r) for sol_r in right):
+        left_keys = set(sol_l.keys())
+        if not any(
+            (left_keys & set(sol_r.keys())) and _compatible(sol_l, sol_r)
+            for sol_r in right
+        ):
             results.append(sol_l)
 
     return results

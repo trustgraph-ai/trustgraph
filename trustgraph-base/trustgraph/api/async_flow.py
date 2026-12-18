@@ -15,9 +15,49 @@ import json
 import base64
 from typing import Optional, Dict, Any, List
 
-from . types import TextCompletionResult, ImageToTextResult
+from . types import TextCompletionResult, ImageToTextResult, Uri, Literal
 from . exceptions import ProtocolException, ApplicationException
+from . socket_client import build_term
 from .. base.serialization import dataclass_to_dict
+from .. knowledge import (
+    Uri as KnowledgeUri,
+    Literal as KnowledgeLiteral,
+    QuotedTriple,
+)
+from .. messaging.translators.primitives import TermTranslator
+from .. schema import IRI, LITERAL, TRIPLE, Term
+
+
+_term_translator = TermTranslator()
+
+
+def _encode_term(value: Any) -> Dict[str, Any]:
+    """Encode a Term, Uri, Literal, QuotedTriple, wire dict, or string to wire Term format."""
+    if isinstance(value, dict) and "t" in value:
+        return value
+    if isinstance(value, Term):
+        return _term_translator.encode(value)
+    if isinstance(value, (Uri, KnowledgeUri)):
+        return {"t": IRI, "i": str(value)}
+    if isinstance(value, (Literal, KnowledgeLiteral)):
+        result: Dict[str, Any] = {"t": LITERAL, "v": str(value)}
+        datatype = getattr(value, "datatype", None)
+        language = getattr(value, "language", None)
+        if datatype:
+            result["dt"] = datatype
+        if language:
+            result["ln"] = language
+        return result
+    if isinstance(value, QuotedTriple):
+        return {
+            "t": TRIPLE,
+            "tr": {
+                "s": _encode_term(value.s),
+                "p": _encode_term(value.p),
+                "o": _encode_term(value.o),
+            },
+        }
+    return build_term(value)
 
 
 def check_error(response):
@@ -791,11 +831,11 @@ class AsyncFlowInstance:
         """
         request_data = {"limit": limit}
         if s is not None:
-            request_data["s"] = str(s)
+            request_data["s"] = _encode_term(s)
         if p is not None:
-            request_data["p"] = str(p)
+            request_data["p"] = _encode_term(p)
         if o is not None:
-            request_data["o"] = str(o)
+            request_data["o"] = _encode_term(o)
         if collection is not None:
             request_data["collection"] = collection
         if user_context is not None:

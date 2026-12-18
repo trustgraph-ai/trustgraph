@@ -100,6 +100,7 @@ class Processor(PolicyEngineService):
             request.plan,
             request.step,
             request.user_context,
+            artifacts=request.artifacts,
         )
 
         matched_rules = []
@@ -128,6 +129,7 @@ class Processor(PolicyEngineService):
             boundary_failure=result["boundary_failure"],
             matched_rules=matched_rules,
             redaction_directives=redaction_directives,
+            inline_ports=result.get("inline_ports", []),
             message=result.get("message", ""),
         )
 

@@ -33,9 +33,10 @@ Rules are SHACL-AF shapes (Turtle), loaded from config per workspace.
 | Checkpoint | When | Subject context | Wired? |
 |---|---|---|---|
 | plan-preflight | After planner, before execution | `{type: "ExecutionPlan", step-count, goal}` | Yes |
-| step-ingress | Before each step dispatches | `{type: "Step", capability}` | Yes |
-| step-egress | After step completes | (not defined) | No |
-| artifact-egress | Before artifact forwarded downstream | (not defined) | No |
+| step-ingress | Before each step dispatches | `{type: "Step", capability, params}` | Yes (ALLOW/DENY/INLINE_POLICY) |
+| artifact-ingress | After buffered input ports complete, when step-ingress returned INLINE_POLICY | `{type: "Step", capability} + buffered artifacts` | Yes (phase 2: ALLOW/DENY/FILTER) |
+| step-egress | On first chunk per output port | `{type: "Step", capability, outputPort, outputArtifactType}` | Yes (phase 1: ALLOW/DENY) |
+| artifact-egress | After step completes, when step-egress returned INLINE_POLICY | `{type: "Step", capability, outputPort} + buffered artifacts` | Yes (phase 2: ALLOW/DENY) |
 
 **What works today:**
 
@@ -43,14 +44,37 @@ Rules are SHACL-AF shapes (Turtle), loaded from config per workspace.
 - DENY a specific step based on capability name, user roles
 - Rules are per-workspace, loaded from config, ordered by `sh:order`
 
-**What doesn't work yet:**
+**What works now (v3.2):**
 
-- Orchestrator only checks `verdict == "DENY"`, ignores everything
-  else (Filter, RequireApproval, disclosure, redaction directives)
-- Step-ingress subject has no step parameters — can't decide based
-  on what data is being accessed, only what capability is called
-- No step-egress or artifact-egress checkpoints
-- No code to apply redaction directives to artifacts
+- All four checkpoints wired (plan-preflight, step-ingress,
+  step-egress, artifact-egress) plus artifact-ingress
+- Step-ingress includes literal params for metadata-only decisions
+- INLINE_POLICY two-phase pattern on both input and output sides
+  with port-specific buffering
+- FILTER verdict with redaction directives (strip, mask) applied
+  per-chunk or to buffered output
+- DENY blocks delivery and fails the plan
+- Disclosure model (SILENT/OPAQUE/TRANSPARENT) controls user-visible
+  error messages and semantic explain triples:
+  - SILENT: generic "could not be completed", no explain triples
+  - OPAQUE: "denied by policy", explain triples without rule ID
+  - TRANSPARENT: full rule message, full semantic explain triples
+  - Applies to both DENY and FILTER at all checkpoints
+- Policy actions emit semantic explain triples (PolicyAction type)
+  with verdict, checkpoint, matched rule, affected fields, redaction
+  method — queryable via SPARQL
+
+**Not yet implemented (future, when concrete use cases arise):**
+
+- **REQUIRE_APPROVAL** — verdict exists in the map but nothing
+  handles it.  Would need a workflow to pause execution, notify
+  an approver, and resume or cancel based on their decision.
+- **`generalise` redaction method** — replace values with less
+  specific versions (e.g. salary bands, partial postcodes).
+  Needs type-aware generalisation strategies.
+- **`synthetic-replace` redaction method** — replace values with
+  realistic fake data that preserves format.  Needs a faker/
+  generator per data type.
 
 ### Verification service
 

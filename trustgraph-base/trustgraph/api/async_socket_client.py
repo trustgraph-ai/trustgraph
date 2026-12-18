@@ -7,6 +7,7 @@ from typing import Optional, Dict, Any, AsyncIterator, Union
 
 from . types import AgentThought, AgentObservation, AgentAnswer, RAGChunk, TextCompletionResult, ImageToTextResult
 from . exceptions import ProtocolException, raise_from_error_dict
+from . socket_client import build_term
 
 
 class AsyncSocketClient:
@@ -227,6 +228,9 @@ class AsyncSocketClient:
                 if "response" in response:
                     resp = response["response"]
 
+                    if "error" in resp:
+                        raise_from_error_dict(resp["error"])
+
                     chunk = self._parse_chunk(resp)
                     if chunk is not None:
                         yield chunk
@@ -277,7 +281,7 @@ class AsyncSocketClient:
         message_type = resp.get("message_type")
 
         # Handle new GraphRAG message format with message_type
-        if message_type == "provenance":
+        if message_type in ("explain", "provenance"):
             return None
 
         if message_type == "thought":
@@ -598,12 +602,17 @@ class AsyncSocketFlowInstance:
     async def triples_query(self, s=None, p=None, o=None, collection=None, limit=100, **kwargs):
         """Triple pattern query"""
         request = {"limit": limit}
-        if s is not None:
-            request["s"] = str(s)
-        if p is not None:
-            request["p"] = str(p)
-        if o is not None:
-            request["o"] = str(o)
+
+        s_term = build_term(s)
+        p_term = build_term(p)
+        o_term = build_term(o)
+
+        if s_term is not None:
+            request["s"] = s_term
+        if p_term is not None:
+            request["p"] = p_term
+        if o_term is not None:
+            request["o"] = o_term
         if collection is not None:
             request["collection"] = collection
         request.update(kwargs)

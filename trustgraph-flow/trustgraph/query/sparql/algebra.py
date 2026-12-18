@@ -24,7 +24,7 @@ from ... knowledge import Literal as KgLiteral
 from . parser import rdflib_term_to_term
 from . solutions import (
     hash_join, left_join, minus, union, project, distinct,
-    order_by, slice_solutions, _term_key,
+    order_by, slice_solutions, _term_key, _sort_comparable,
 )
 from . expressions import evaluate_expression, _effective_boolean
 
@@ -874,18 +874,27 @@ def _compute_aggregate(agg, group):
     expr = agg.vars if hasattr(agg, "vars") else None
 
     if agg_name == "Aggregate_Count":
+        is_wildcard = expr is None or expr == "*"
         if hasattr(agg, "distinct") and agg.distinct:
             vals = set()
             for sol in group:
-                if expr:
+                if not is_wildcard:
                     val = evaluate_expression(expr, sol)
                     if val is not None:
                         vals.add(_term_key(val) if isinstance(val, Term) else val)
                 else:
-                    vals.add(id(sol))
-            return Term(type=LITERAL, value=str(len(vals)),
-                       datatype="http://www.w3.org/2001/XMLSchema#integer")
-        return Term(type=LITERAL, value=str(len(group)),
+                    vals.add(tuple(sorted(
+                        (k, _term_key(v)) for k, v in sol.items()
+                    )))
+            count = len(vals)
+        elif is_wildcard:
+            count = len(group)
+        else:
+            count = sum(
+                1 for sol in group
+                if evaluate_expression(expr, sol) is not None
+            )
+        return Term(type=LITERAL, value=str(count),
                    datatype="http://www.w3.org/2001/XMLSchema#integer")
 
     if agg_name == "Aggregate_Sum":
@@ -916,7 +925,7 @@ def _compute_aggregate(agg, group):
         for sol in group:
             val = evaluate_expression(expr, sol) if expr else None
             if val is not None:
-                cmp = _term_key(val) if isinstance(val, Term) else val
+                cmp = _sort_comparable(val)
                 if min_val is None or cmp < min_val[0]:
                     min_val = (cmp, val)
         if min_val:
@@ -931,7 +940,7 @@ def _compute_aggregate(agg, group):
         for sol in group:
             val = evaluate_expression(expr, sol) if expr else None
             if val is not None:
-                cmp = _term_key(val) if isinstance(val, Term) else val
+                cmp = _sort_comparable(val)
                 if max_val is None or cmp > max_val[0]:
                     max_val = (cmp, val)
         if max_val:

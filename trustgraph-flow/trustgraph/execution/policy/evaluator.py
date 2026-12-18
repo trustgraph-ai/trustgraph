@@ -13,6 +13,7 @@ Rules use sh:SPARQLRule (sh:construct) to produce results with
 tg-exec-pol vocabulary terms for verdict, disclosure, etc.
 """
 
+import json
 import logging
 from datetime import datetime, timezone
 from rdflib import Graph, Namespace, URIRef, BNode, Literal, RDF, RDFS, XSD
@@ -43,6 +44,7 @@ ARTIFACT_TYPE_MAP = {
 EVAL_TYPE_MAP = {
     "plan-preflight": TG_EXEC_POL.PlanPreflight,
     "step-ingress": TG_EXEC_POL.StepIngress,
+    "artifact-ingress": TG_EXEC_POL.ArtifactIngress,
     "step-egress": TG_EXEC_POL.StepEgress,
     "artifact-egress": TG_EXEC_POL.ArtifactEgress,
 }
@@ -51,6 +53,7 @@ VERDICT_MAP = {
     str(TG_EXEC_POL.Allow): "ALLOW",
     str(TG_EXEC_POL.Filter): "FILTER",
     str(TG_EXEC_POL.RequireApproval): "REQUIRE_APPROVAL",
+    str(TG_EXEC_POL.InlinePolicy): "INLINE_POLICY",
     str(TG_EXEC_POL.Deny): "DENY",
 }
 
@@ -233,10 +236,86 @@ def _build_step_subject(g, step):
         g.add((cap_iri, TG_EXEC.capabilityId, Literal(step.capability)))
     if step.action:
         g.add((SUBJECT_IRI, TG_EXEC.action, Literal(step.action)))
+    if step.output_port:
+        g.add((SUBJECT_IRI, TG_EXEC.outputPort, Literal(step.output_port)))
+    if step.output_artifact_type:
+        art_iri = ARTIFACT_TYPE_MAP.get(step.output_artifact_type)
+        if art_iri:
+            g.add((SUBJECT_IRI, TG_EXEC.outputArtifactType, art_iri))
+        else:
+            g.add((
+                SUBJECT_IRI, TG_EXEC.outputArtifactType,
+                Literal(step.output_artifact_type),
+            ))
     for dep in step.depends_on:
         g.add((SUBJECT_IRI, TG_EXEC.dependsOn, Literal(dep)))
     for key, value in step.params.items():
         _add_param_value(g, SUBJECT_IRI, key, value)
+
+
+def _build_artifact_content(g, artifacts_json):
+    """Build RDF triples for buffered artifact content (phase 2)."""
+    if not artifacts_json:
+        return
+
+    try:
+        artifacts = json.loads(artifacts_json)
+    except (json.JSONDecodeError, TypeError):
+        return
+
+    for port_name, chunks in artifacts.items():
+        if not chunks:
+            continue
+
+        port_node = BNode()
+        g.add((SUBJECT_IRI, TG_EXEC.outputArtifact, port_node))
+        g.add((port_node, TG_EXEC.outputPort, Literal(port_name)))
+
+        first = chunks[0] if isinstance(chunks, list) else chunks
+        art_type = (
+            first.get("artifact-type", "")
+            if isinstance(first, dict) else ""
+        )
+
+        if art_type:
+            art_iri = ARTIFACT_TYPE_MAP.get(art_type)
+            if art_iri:
+                g.add((port_node, RDF.type, art_iri))
+            else:
+                g.add((
+                    port_node, TG_EXEC.outputArtifactType,
+                    Literal(art_type),
+                ))
+
+        if art_type == "TabularArtifact":
+            _build_tabular_metadata(g, port_node, chunks)
+
+
+def _build_tabular_metadata(g, port_node, chunks):
+    """Extract column names and row count from TabularArtifact chunks."""
+    column_names = set()
+    row_count = 0
+
+    for chunk in (chunks if isinstance(chunks, list) else [chunks]):
+        if not isinstance(chunk, dict):
+            continue
+        artifact = chunk.get("artifact", chunk)
+        if not isinstance(artifact, dict):
+            continue
+        for col in artifact.get("columns", []):
+            if isinstance(col, dict) and "name" in col:
+                column_names.add(col["name"])
+        rows = artifact.get("rows", [])
+        if isinstance(rows, list):
+            row_count += len(rows)
+
+    for name in sorted(column_names):
+        g.add((port_node, TG_EXEC.columnName, Literal(name)))
+
+    g.add((
+        port_node, TG_EXEC.rowCount,
+        Literal(row_count, datatype=XSD.integer),
+    ))
 
 
 def _build_user_context(g, user_context):
@@ -310,7 +389,9 @@ def _build_user_context(g, user_context):
             ))
 
 
-def build_eval_graph(evaluation_type, plan, step, user_context):
+def build_eval_graph(
+    evaluation_type, plan, step, user_context, artifacts=None,
+):
 
     g = Graph()
 
@@ -329,6 +410,9 @@ def build_eval_graph(evaluation_type, plan, step, user_context):
 
     if step:
         _build_step_subject(g, step)
+
+    if artifacts:
+        _build_artifact_content(g, artifacts)
 
     g.add((
         CONTEXT_IRI, TG_UC.evaluationTime,
@@ -430,18 +514,30 @@ def extract_attestation(result_graph):
                 "method": REDACTION_METHOD_MAP.get(str(method), str(method)) if method else "strip",
             })
 
+    inline_ports = []
+    for result_node in result_graph.subjects(RDF.type, SH.ValidationResult):
+        for port in result_graph.objects(result_node, TG_EXEC_POL.inlinePort):
+            port_str = str(port)
+            if port_str not in inline_ports:
+                inline_ports.append(port_str)
+
     return {
         "verdict": verdict,
         "disclosure": disclosure,
         "boundary_failure": boundary_failure,
         "message": message,
         "redaction_fields": redaction_fields,
+        "inline_ports": inline_ports,
     }
 
 
-def evaluate_rules(rules, evaluation_type, plan, step, user_context):
+def evaluate_rules(
+    rules, evaluation_type, plan, step, user_context, artifacts=None,
+):
 
-    eval_graph = build_eval_graph(evaluation_type, plan, step, user_context)
+    eval_graph = build_eval_graph(
+        evaluation_type, plan, step, user_context, artifacts=artifacts,
+    )
 
     for rule in rules:
 
@@ -473,5 +569,6 @@ def evaluate_rules(rules, evaluation_type, plan, step, user_context):
         "boundary_failure": False,
         "message": "",
         "redaction_fields": [],
+        "inline_ports": [],
         "matched_rule": None,
     }

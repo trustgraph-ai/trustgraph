@@ -38,9 +38,60 @@ from . explain import (
     build_step_progress_triples,
     build_step_completed_triples,
     build_step_failed_triples,
+    build_policy_action_triples,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _deny_message(disclosure, rule_message, subject):
+    if disclosure == "SILENT":
+        return f"{subject} could not be completed"
+    if disclosure == "TRANSPARENT":
+        return f"{subject} denied by policy: {rule_message}"
+    return f"{subject} denied by policy"
+
+
+def apply_redaction(entry, directives):
+    """Apply redaction directives to an artifact entry.
+
+    Supports TabularArtifact: strip removes a column entirely,
+    mask replaces its values with '***'.
+    """
+    art_type = entry.get("artifact-type", "") if isinstance(entry, dict) else ""
+    if art_type != "TabularArtifact":
+        return entry
+
+    artifact = entry.get("artifact", entry)
+    if not isinstance(artifact, dict):
+        return entry
+
+    columns = artifact.get("columns", [])
+    rows = artifact.get("rows", [])
+
+    for directive in directives:
+        field_name = directive.field
+        method = directive.method or "strip"
+
+        if method == "strip":
+            columns = [c for c in columns if c.get("name") != field_name]
+            rows = [
+                {k: v for k, v in row.items() if k != field_name}
+                for row in rows
+            ]
+        elif method == "mask":
+            rows = [
+                {
+                    k: ("***" if k == field_name else v)
+                    for k, v in row.items()
+                }
+                for row in rows
+            ]
+
+    return {
+        "artifact-type": art_type,
+        "artifact": {**artifact, "columns": columns, "rows": rows},
+    }
 
 
 def apply_output_transform(artifact_entry, transform):
@@ -416,10 +467,13 @@ class Processor(FlowProcessor):
                 __class__.plan_fail_metric.labels(
                     processor=self.id, reason="policy-denied",
                 ).inc()
+                msg = _deny_message(
+                    policy_resp.disclosure, policy_resp.message,
+                    "Plan",
+                )
                 await self._send_error(
                     flow, response_id, run_id, plan_id,
-                    "policy-denied",
-                    f"Plan denied by policy: {policy_resp.message}",
+                    "policy-denied", msg,
                 )
                 return
 
@@ -518,6 +572,12 @@ class Processor(FlowProcessor):
 
         finalized = set()
         seen_outputs = defaultdict(set)
+        egress_verdicts = {}
+        egress_directives = {}
+        egress_buffers = defaultdict(list)
+        ingress_inline_ports = {}
+        ingress_buffers = defaultdict(list)
+        ingress_port_done = defaultdict(set)
         terminal_done = set()
         sessions = {}
         policy = flow("policy-request")
@@ -561,6 +621,19 @@ class Processor(FlowProcessor):
             step_dispatched[target_sid] += 1
 
             exec_uri = step_exec_uris.get(target_sid, "")
+
+            inline_ports = ingress_inline_ports.get(target_sid)
+            if inline_ports and target_port in inline_ports:
+                entry = {
+                    "artifact-type": artifact_type or "",
+                    "artifact": artifact_data,
+                }
+                ingress_buffers[(target_sid, target_port)].append(entry)
+                if is_final:
+                    ingress_port_done[target_sid].add(target_port)
+                if ingress_port_done[target_sid] >= inline_ports:
+                    await _run_ingress_phase2(target_sid)
+                return
 
             vp = virtual_ports.get((target_sid, target_port))
             if vp is None:
@@ -610,32 +683,160 @@ class Processor(FlowProcessor):
                         parent_uri=exec_uri,
                     )
 
+        async def _run_ingress_phase2(target_sid):
+            """Evaluate artifact-ingress policy on buffered inputs,
+            then deliver or block."""
+            inline_ports = ingress_inline_ports[target_sid]
+            buffered = {
+                port: ingress_buffers[(target_sid, port)]
+                for port in inline_ports
+            }
+            capability = step_capabilities[target_sid]
+
+            art_ingress = await policy.evaluate(
+                run_id=run_id,
+                step_id=target_sid,
+                evaluation_type="artifact-ingress",
+                step=ExecutionPlanStep(
+                    step_id=target_sid,
+                    capability=capability,
+                ),
+                user_context=user_context,
+                artifacts=json.dumps(buffered),
+            )
+
+            exec_uri = step_exec_uris.get(target_sid, "")
+
+            if art_ingress.verdict == "DENY":
+                await send_explain(
+                    build_policy_action_triples(
+                        exec_uri, target_sid,
+                        "artifact-ingress",
+                        art_ingress.verdict,
+                        art_ingress.disclosure,
+                        matched_rule=(
+                            art_ingress.matched_rules[0]
+                            if art_ingress.matched_rules
+                            else None
+                        ),
+                        message=art_ingress.message,
+                    ),
+                )
+                raise RuntimeError(
+                    _deny_message(
+                        art_ingress.disclosure,
+                        art_ingress.message, "Step input",
+                    )
+                )
+
+            art_directives = (
+                art_ingress.redaction_directives
+                if art_ingress.verdict == "FILTER"
+                else []
+            )
+            if art_directives:
+                await send_explain(
+                    build_policy_action_triples(
+                        exec_uri, target_sid,
+                        "artifact-ingress",
+                        art_ingress.verdict,
+                        art_ingress.disclosure,
+                        matched_rule=(
+                            art_ingress.matched_rules[0]
+                            if art_ingress.matched_rules
+                            else None
+                        ),
+                        message=art_ingress.message,
+                        redaction_directives=art_directives,
+                    ),
+                )
+            target_session = sessions.get(target_sid)
+            if not target_session:
+                return
+
+            for port in inline_ports:
+                chunks = ingress_buffers[(target_sid, port)]
+                last_idx = len(chunks) - 1
+                for i, entry in enumerate(chunks):
+                    if art_directives:
+                        entry = apply_redaction(entry, art_directives)
+                    await target_session.send_input(
+                        run_id=run_id,
+                        step_id=target_sid,
+                        capability=capability,
+                        port=port,
+                        artifact=entry.get("artifact", entry),
+                        artifact_type=entry.get("artifact-type"),
+                        is_final=(i == last_idx),
+                        user_context=user_context,
+                        parent_uri=exec_uri,
+                    )
+                del ingress_buffers[(target_sid, port)]
+
+            del ingress_inline_ports[target_sid]
+
+            all_done = all(
+                (src, out) in finalized
+                for _, (src, out)
+                in step_ref_sources[target_sid].items()
+            )
+            if all_done and not step_total_final.get(target_sid):
+                step_total_final[target_sid] = True
+                await target_session.send_inputs_complete(
+                    run_id=run_id,
+                    step_id=target_sid,
+                    capability=capability,
+                )
+
         async def run_step(step_id):
             capability = step_capabilities[step_id]
             t0 = time.monotonic()
 
+            ingress_resp = None
             if policy:
-                ingress = await policy.evaluate(
+                ingress_resp = await policy.evaluate(
                     run_id=run_id,
                     step_id=step_id,
                     evaluation_type="step-ingress",
                     step=ExecutionPlanStep(
                         step_id=step_id,
                         capability=capability,
+                        params=dict(literal_params[step_id]),
                     ),
                     user_context=user_context,
                 )
-                if ingress.verdict == "DENY":
-                    raise RuntimeError(
-                        f"Step denied by ingress policy: "
-                        f"{ingress.message}"
-                    )
 
             exec_uri, started_triples = build_step_started_triples(
                 plan_uri, step_id, capability,
             )
             step_exec_uris[step_id] = exec_uri
             await send_explain(started_triples, events=[exec_uri])
+
+            if ingress_resp is not None:
+                if ingress_resp.verdict == "DENY":
+                    await send_explain(
+                        build_policy_action_triples(
+                            exec_uri, step_id, "step-ingress",
+                            ingress_resp.verdict,
+                            ingress_resp.disclosure,
+                            matched_rule=ingress_resp.matched_rules[0]
+                            if ingress_resp.matched_rules else None,
+                            message=ingress_resp.message,
+                        ),
+                    )
+                    raise RuntimeError(
+                        _deny_message(
+                            ingress_resp.disclosure,
+                            ingress_resp.message, "Step",
+                        )
+                    )
+                if (
+                    ingress_resp.verdict == "INLINE_POLICY"
+                    and ingress_resp.inline_ports
+                ):
+                    ingress_inline_ports[step_id] = set(
+                        ingress_resp.inline_ports,
+                    )
 
             session = await action.open_session()
             sessions[step_id] = session
@@ -655,7 +856,10 @@ class Processor(FlowProcessor):
                         artifact_type=artifact_type,
                     )
 
-                if not step_ref_sources[step_id]:
+                if (
+                    not step_ref_sources[step_id]
+                    and not step_total_final.get(step_id)
+                ):
                     step_total_final[step_id] = True
                     await session.send_inputs_complete(
                         run_id=run_id,
@@ -714,6 +918,89 @@ class Processor(FlowProcessor):
 
                         seen_outputs[step_id].add(output_name)
 
+                        if policy:
+                            egress_key = (step_id, output_name)
+                            if egress_key not in egress_verdicts:
+                                artifact_type = (
+                                    entry.get("artifact-type", "")
+                                    if isinstance(entry, dict) else ""
+                                )
+                                egress = await policy.evaluate(
+                                    run_id=run_id,
+                                    step_id=step_id,
+                                    evaluation_type="step-egress",
+                                    step=ExecutionPlanStep(
+                                        step_id=step_id,
+                                        capability=capability,
+                                        output_port=output_name,
+                                        output_artifact_type=artifact_type,
+                                    ),
+                                    user_context=user_context,
+                                )
+                                egress_verdicts[egress_key] = egress.verdict
+                                if egress.verdict == "DENY":
+                                    await send_explain(
+                                        build_policy_action_triples(
+                                            exec_uri, step_id,
+                                            "step-egress",
+                                            egress.verdict,
+                                            egress.disclosure,
+                                            matched_rule=(
+                                                egress.matched_rules[0]
+                                                if egress.matched_rules
+                                                else None
+                                            ),
+                                            message=egress.message,
+                                            port=output_name,
+                                        ),
+                                    )
+                                    raise RuntimeError(
+                                        _deny_message(
+                                            egress.disclosure,
+                                            egress.message,
+                                            "Step output",
+                                        )
+                                    )
+                                if (
+                                    egress.verdict == "FILTER"
+                                    and egress.redaction_directives
+                                ):
+                                    egress_directives[egress_key] = (
+                                        egress.redaction_directives
+                                    )
+                                    await send_explain(
+                                        build_policy_action_triples(
+                                            exec_uri, step_id,
+                                            "step-egress",
+                                            egress.verdict,
+                                            egress.disclosure,
+                                            matched_rule=(
+                                                egress.matched_rules[0]
+                                                if egress.matched_rules
+                                                else None
+                                            ),
+                                            message=egress.message,
+                                            port=output_name,
+                                            redaction_directives=(
+                                                egress.redaction_directives
+                                            ),
+                                        ),
+                                    )
+                            elif egress_verdicts[egress_key] == "DENY":
+                                raise RuntimeError(
+                                    "Step output denied by egress policy"
+                                )
+
+                        egress_key = (step_id, output_name)
+                        if egress_verdicts.get(egress_key) == "INLINE_POLICY":
+                            egress_buffers[egress_key].append(entry)
+                            continue
+
+                        if egress_key in egress_directives:
+                            entry = apply_redaction(
+                                entry, egress_directives[egress_key],
+                            )
+
                         transform = output_transforms.get(
                             (step_id, output_name),
                         )
@@ -768,6 +1055,104 @@ class Processor(FlowProcessor):
                                 step_id, artifacts, is_plan_final,
                             )
 
+                    if resp.is_final and policy:
+                        buffered_ports = {
+                            k: v for k, v in egress_buffers.items()
+                            if k[0] == step_id and v
+                        }
+                        for egress_key, chunks in buffered_ports.items():
+                            _, port_name = egress_key
+                            art_egress = await policy.evaluate(
+                                run_id=run_id,
+                                step_id=step_id,
+                                evaluation_type="artifact-egress",
+                                step=ExecutionPlanStep(
+                                    step_id=step_id,
+                                    capability=capability,
+                                    output_port=port_name,
+                                ),
+                                user_context=user_context,
+                                artifacts=json.dumps(
+                                    {port_name: chunks},
+                                ),
+                            )
+                            if art_egress.verdict == "DENY":
+                                await send_explain(
+                                    build_policy_action_triples(
+                                        exec_uri, step_id,
+                                        "artifact-egress",
+                                        art_egress.verdict,
+                                        art_egress.disclosure,
+                                        matched_rule=(
+                                            art_egress.matched_rules[0]
+                                            if art_egress.matched_rules
+                                            else None
+                                        ),
+                                        message=art_egress.message,
+                                        port=port_name,
+                                    ),
+                                )
+                                raise RuntimeError(
+                                    _deny_message(
+                                        art_egress.disclosure,
+                                        art_egress.message,
+                                        "Step output",
+                                    )
+                                )
+                            art_directives = (
+                                art_egress.redaction_directives
+                                if art_egress.verdict == "FILTER"
+                                else []
+                            )
+                            if art_directives:
+                                await send_explain(
+                                    build_policy_action_triples(
+                                        exec_uri, step_id,
+                                        "artifact-egress",
+                                        art_egress.verdict,
+                                        art_egress.disclosure,
+                                        matched_rule=(
+                                            art_egress.matched_rules[0]
+                                            if art_egress.matched_rules
+                                            else None
+                                        ),
+                                        message=art_egress.message,
+                                        port=port_name,
+                                        redaction_directives=(
+                                            art_directives
+                                        ),
+                                    ),
+                                )
+                            last_idx = len(chunks) - 1
+                            for i, entry in enumerate(chunks):
+                                if art_directives:
+                                    entry = apply_redaction(
+                                        entry, art_directives,
+                                    )
+                                transform = output_transforms.get(
+                                    egress_key,
+                                )
+                                if transform:
+                                    entry = apply_output_transform(
+                                        entry, transform,
+                                    )
+                                is_last = (i == last_idx)
+                                targets = ref_edges.get(
+                                    egress_key, [],
+                                )
+                                for target_sid, target_port in targets:
+                                    artifact_data = entry.get(
+                                        "artifact", entry,
+                                    )
+                                    await deliver_to_port(
+                                        target_sid, target_port,
+                                        artifact_data, is_last,
+                                        artifact_type=entry.get(
+                                            "artifact-type",
+                                        ),
+                                    )
+                            del egress_buffers[egress_key]
+
                     if resp.is_final:
                         outputs_to_finalize = (
                             set(artifacts.keys())
@@ -791,7 +1176,10 @@ class Processor(FlowProcessor):
                                         target_sid
                                     ].items()
                                 )
-                                if all_done:
+                                if all_done and (
+                                    target_sid
+                                    not in ingress_inline_ports
+                                ):
                                     step_total_final[
                                         target_sid
                                     ] = True

@@ -329,8 +329,14 @@ def _eval_builtin(name, node, solution):
 
     if builtin == "DATATYPE":
         val = evaluate_expression(node.arg, solution)
-        if isinstance(val, Term) and val.type == LITERAL and val.datatype:
-            return Term(type=IRI, iri=val.datatype)
+        if isinstance(val, Term) and val.type == LITERAL:
+            if val.language:
+                return Term(
+                    type=IRI,
+                    iri="http://www.w3.org/1999/02/22-rdf-syntax-ns#langString",
+                )
+            if val.datatype:
+                return Term(type=IRI, iri=val.datatype)
         return Term(type=IRI, iri="http://www.w3.org/2001/XMLSchema#string")
 
     if builtin == "REGEX":
@@ -509,9 +515,10 @@ def _eval_builtin(name, node, solution):
             length = _to_numeric(evaluate_expression(node.length, solution))
             if length is None:
                 return None
-            return Term(
-                type=LITERAL, value=string[start_idx:start_idx + int(length)]
-            )
+            if length <= 0:
+                return Term(type=LITERAL, value="")
+            end_idx = max(start_idx, start_idx + int(length))
+            return Term(type=LITERAL, value=string[start_idx:end_idx])
         return Term(type=LITERAL, value=string[start_idx:])
 
     if builtin == "EXISTS":
@@ -533,7 +540,9 @@ def _eval_builtin(name, node, solution):
         rng = _to_string(evaluate_expression(node.arg2, solution))
         if rng == "*":
             return len(tag) > 0
-        return tag.lower().startswith(rng.lower())
+        t = tag.lower()
+        r = rng.lower()
+        return t == r or t.startswith(r + "-")
 
     if builtin == "IRI" or builtin == "URI":
         val = _to_string(evaluate_expression(node.arg, solution))
