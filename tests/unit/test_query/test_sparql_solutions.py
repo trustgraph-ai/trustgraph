@@ -145,6 +145,31 @@ class TestHashJoin:
         assert result[0]["x"].value == "1"
         assert result[0]["y"].value == "2"
 
+    def test_join_with_partially_bound_left_variable(self, alice, bob, carol):
+        left = [{"x": alice}, {"x": alice, "y": bob}]
+        right = [{"x": alice, "y": carol}]
+        result = hash_join(left, right)
+        assert len(result) == 1
+        assert result[0]["x"].iri == "http://example.com/alice"
+        assert result[0]["y"].iri == "http://example.com/carol"
+
+    def test_join_with_partially_bound_right_variable(self, alice, bob, carol):
+        left = [{"x": alice, "y": carol}]
+        right = [{"x": alice}, {"x": alice, "y": bob}]
+        result = hash_join(left, right)
+        assert len(result) == 1
+        assert result[0]["x"].iri == "http://example.com/alice"
+        assert result[0]["y"].iri == "http://example.com/carol"
+
+    def test_join_all_shared_vars_partially_bound(self, alice, bob, carol):
+        left = [{"x": alice}, {"y": carol}, {"x": bob}]
+        right = [{"x": alice, "y": carol}]
+        result = hash_join(left, right)
+        assert len(result) == 2
+        for sol in result:
+            assert sol["x"].iri == "http://example.com/alice"
+            assert sol["y"].iri == "http://example.com/carol"
+
 
 class TestLeftJoin:
 
@@ -198,6 +223,33 @@ class TestLeftJoin:
         # Bob doesn't match filter, preserved without val
         bob_sols = [s for s in result if s["s"].iri == "http://example.com/bob"]
         assert "val" not in bob_sols[0]
+
+    def test_left_join_with_partially_bound_left_variable(self, alice, bob, carol):
+        left = [{"x": alice}, {"x": alice, "y": bob}]
+        right = [{"x": alice, "y": carol, "z": lit("1")}]
+        result = left_join(left, right)
+        assert len(result) == 2
+        joined = [s for s in result if "z" in s]
+        unmatched = [s for s in result if "z" not in s]
+        assert len(joined) == 1
+        assert joined[0]["x"].iri == "http://example.com/alice"
+        assert joined[0]["y"].iri == "http://example.com/carol"
+        assert joined[0]["z"].value == "1"
+        assert len(unmatched) == 1
+        assert unmatched[0]["x"].iri == "http://example.com/alice"
+        assert unmatched[0]["y"].iri == "http://example.com/bob"
+
+    def test_left_join_with_partially_bound_right_variable(self, alice, bob, carol):
+        left = [{"x": alice, "y": carol}]
+        right = [
+            {"x": alice, "z": lit("1")},
+            {"x": alice, "y": bob, "z": lit("2")},
+        ]
+        result = left_join(left, right)
+        assert len(result) == 1
+        assert result[0]["x"].iri == "http://example.com/alice"
+        assert result[0]["y"].iri == "http://example.com/carol"
+        assert result[0]["z"].value == "1"
 
 
 class TestUnion:
@@ -401,3 +453,17 @@ class TestMinus:
         result = minus(left, right)
         assert len(result) == 1
         assert result[0]["s"].iri == "http://example.com/bob"
+
+    def test_disjoint_right_solution_does_not_remove(self, alice, bob, carol):
+        left = [{"x": alice}]
+        right = [{"x": bob}, {"y": carol}]
+        result = minus(left, right)
+        assert len(result) == 1
+        assert result[0]["x"].iri == "http://example.com/alice"
+
+    def test_per_solution_shared_var_match_removes_only_matching(self, alice, bob, carol):
+        left = [{"x": alice, "y": carol}, {"x": alice}]
+        right = [{"x": bob}, {"y": carol}]
+        result = minus(left, right)
+        assert len(result) == 1
+        assert result[0] == {"x": alice}
