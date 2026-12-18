@@ -70,7 +70,7 @@ class Processor(FlowProcessor):
         )
 
         # Register config handler for schema updates
-        self.register_config_handler(self.on_schema_config, types=["schema"])
+        self.register_config_handler(self.on_schema_config, types=[self.config_key])
 
         # Per-workspace schema storage: {workspace: {name: RowSchema}}
         self.schemas: Dict[str, Dict[str, RowSchema]] = {}
