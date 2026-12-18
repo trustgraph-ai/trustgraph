@@ -9,9 +9,12 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock
 from dataclasses import dataclass
 
+from trustgraph.base.chunker_client import ChunkerClient
 from trustgraph.execution.action_worker.chunking import ChunkHandler
 from trustgraph.execution.action_worker.invocation import Invocation
 from trustgraph.execution.action_worker.common import HandlerError
+from trustgraph.messaging.translators.chunker import ChunkerRequestTranslator
+from trustgraph.schema import ChunkerRequest, ChunkerResponse
 
 
 @dataclass
@@ -204,3 +207,102 @@ class TestChunkHandler:
         await h.on_inputs_complete(inv)
 
         assert inv._output_closed.get("document-id", False) is True
+
+    @pytest.mark.asyncio
+    async def test_real_chunker_client_streams_chunks_from_text(self):
+        """ChunkHandler._chunk with 'text' input works with real ChunkerClient.chunk_stream."""
+        h = ChunkHandler()
+        sender = AsyncMock()
+
+        captured = []
+
+        async def fake_request(req, timeout=300, recipient=None):
+            captured.append(req)
+            await recipient(ChunkerResponse(
+                document_id="urn:chunk:inline-1",
+                index=1,
+                char_offset=0,
+                char_length=23,
+            ))
+            await recipient(ChunkerResponse(end_of_stream=True))
+
+        client = ChunkerClient()
+        client.request = AsyncMock(side_effect=fake_request)
+
+        inv = Invocation(
+            run_id="run-1",
+            step_id="step-1",
+            user_context=None,
+            input_ports=h.inputs,
+            output_ports={**h.outputs, "explain": {"artifact-type": "SubgraphArtifact"}},
+            sender=sender,
+            flow=lambda name: client,
+        )
+
+        await h.on_input(
+            inv, "text", {"text": "some long text to chunk"}, True,
+        )
+        await h.on_input(inv, "chunk-size", {"text": "200"}, True)
+        await h.on_input(inv, "chunk-overlap", {"text": "20"}, True)
+        await h.on_inputs_complete(inv)
+
+        assert len(captured) == 1
+        assert isinstance(captured[0], ChunkerRequest)
+        assert captured[0].text == "some long text to chunk"
+        assert captured[0].document_id == ""
+        assert captured[0].chunk_size == 200
+        assert captured[0].chunk_overlap == 20
+
+        data_sends = [
+            c for c in sender.call_args_list
+            if c[0][0].artifacts
+            and '"explain"' not in c[0][0].artifacts
+        ]
+        assert len(data_sends) == 1
+        sent = json.loads(data_sends[0][0][0].artifacts)
+        assert sent["document-id"]["artifact"]["document-id"] == "urn:chunk:inline-1"
+        assert inv._output_closed.get("document-id", False) is True
+
+    @pytest.mark.asyncio
+    async def test_real_chunker_client_chunk_accepts_text(self):
+        """ChunkerClient.chunk() supports inline text requests."""
+        captured = []
+
+        async def fake_request(req, timeout=300, recipient=None):
+            captured.append(req)
+            await recipient(ChunkerResponse(
+                document_id="urn:chunk:inline-1",
+                index=1,
+                char_offset=0,
+                char_length=11,
+            ))
+            await recipient(ChunkerResponse(end_of_stream=True))
+
+        client = ChunkerClient()
+        client.request = AsyncMock(side_effect=fake_request)
+
+        chunks = await client.chunk(text="hello world", chunk_size=100)
+        assert len(captured) == 1
+        assert captured[0].text == "hello world"
+        assert captured[0].document_id == ""
+        assert len(chunks) == 1
+        assert chunks[0].document_id == "urn:chunk:inline-1"
+
+    def test_chunker_request_translator_roundtrips_text(self):
+        """ChunkerRequestTranslator encodes and decodes inline text."""
+        translator = ChunkerRequestTranslator()
+        req = translator.decode({
+            "text": "inline body",
+            "chunk_size": 128,
+            "chunk_overlap": 16,
+        })
+        assert req.text == "inline body"
+        assert req.document_id == ""
+        assert req.chunk_size == 128
+        assert req.chunk_overlap == 16
+
+        encoded = translator.encode(req)
+        assert encoded["text"] == "inline body"
+        assert encoded["document_id"] == ""
+        assert encoded["chunk_size"] == 128
+        assert encoded["chunk_overlap"] == 16

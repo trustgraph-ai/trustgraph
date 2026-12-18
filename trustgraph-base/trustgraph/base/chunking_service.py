@@ -104,18 +104,25 @@ class ChunkingService(FlowProcessor):
             chunk_size = v.chunk_size or self.default_chunk_size
             chunk_overlap = v.chunk_overlap or self.default_chunk_overlap
 
-            logger.info(
-                f"Chunk request {id}: document={document_id} "
-                f"size={chunk_size} overlap={chunk_overlap}"
-            )
+            if document_id and not v.text:
+                logger.info(
+                    f"Chunk request {id}: document={document_id} "
+                    f"size={chunk_size} overlap={chunk_overlap}"
+                )
 
-            text = await flow.librarian.fetch_document_text(
-                document_id=document_id,
-            )
+                text = await flow.librarian.fetch_document_text(
+                    document_id=document_id,
+                )
 
-            logger.info(
-                f"Chunk request {id}: fetched {len(text)} characters"
-            )
+                logger.info(
+                    f"Chunk request {id}: fetched {len(text)} characters"
+                )
+            else:
+                text = v.text
+                logger.info(
+                    f"Chunk request {id}: inline text ({len(text)} chars) "
+                    f"size={chunk_size} overlap={chunk_overlap}"
+                )
 
             loop = asyncio.get_event_loop()
             chunks = await loop.run_in_executor(
@@ -140,13 +147,21 @@ class ChunkingService(FlowProcessor):
                     char_offset = search_from
                 search_from = char_offset + 1
 
-                await flow.librarian.save_child_document(
-                    doc_id=c_uri,
-                    parent_id=document_id,
-                    content=chunk_content,
-                    document_type="chunk",
-                    title=f"Chunk {chunk_index}",
-                )
+                if document_id:
+                    await flow.librarian.save_child_document(
+                        doc_id=c_uri,
+                        parent_id=document_id,
+                        content=chunk_content,
+                        document_type="chunk",
+                        title=f"Chunk {chunk_index}",
+                    )
+                else:
+                    await flow.librarian.save_document(
+                        doc_id=c_uri,
+                        content=chunk_content,
+                        document_type="chunk",
+                        title=f"Chunk {chunk_index}",
+                    )
 
                 await flow("response").send(
                     ChunkerResponse(
