@@ -2,31 +2,19 @@
 from pymilvus import MilvusClient, CollectionSchema, FieldSchema, DataType
 import time
 import logging
-import re
 
 logger = logging.getLogger(__name__)
 
 def make_safe_collection_name(workspace, collection, prefix):
     """
-    Create a safe Milvus collection name from workspace/collection parameters.
-    Milvus only allows letters, numbers, and underscores.
+    Create a safe, collision-free Milvus collection name from workspace and
+    collection parameters. Milvus only allows letters, numbers, and underscores.
+    Each part is UTF-8 hex-encoded so the mapping is injective and preserves
+    case, special characters, and workspace/collection boundaries.
     """
-    def sanitize(s):
-        # Replace non-alphanumeric characters (except underscore) with underscore
-        # Then collapse multiple underscores into single underscore
-        safe = re.sub(r'[^a-zA-Z0-9_]', '_', s)
-        safe = re.sub(r'_+', '_', safe)
-        # Remove leading/trailing underscores
-        safe = safe.strip('_')
-        # Ensure it's not empty
-        if not safe:
-            safe = 'default'
-        return safe
-    
-    safe_workspace = sanitize(workspace)
-    safe_collection = sanitize(collection)
-    
-    return f"{prefix}_{safe_workspace}_{safe_collection}"
+    ws = workspace.encode("utf-8").hex()
+    coll = collection.encode("utf-8").hex()
+    return f"{prefix}_{ws}_{coll}"
 
 class EntityVectors:
 

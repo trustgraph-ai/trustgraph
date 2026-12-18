@@ -11,7 +11,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from trustgraph.storage.doc_embeddings.qdrant.write import Processor as DocQdrant
 from trustgraph.storage.graph_embeddings.qdrant.write import Processor as GraphQdrant
 from trustgraph.storage.row_embeddings.qdrant.write import Processor as RowQdrant
-from trustgraph.direct.milvus_doc_embeddings import DocVectors
+from trustgraph.direct.milvus_doc_embeddings import (
+    DocVectors,
+    make_safe_collection_name,
+)
 from trustgraph.direct.milvus_graph_embeddings import EntityVectors
 
 
@@ -69,13 +72,14 @@ def test_milvus_delete_and_exists_ignore_longer_names(cls, mod, prefix):
         client = mc.return_value
         vecs = cls(uri="http://test:19530", prefix=prefix)
 
-    client.list_collections.return_value = [
-        f"{prefix}_ws_my_384", f"{prefix}_ws_my_collection_384",
-    ]
+    my_coll = f"{make_safe_collection_name('ws', 'my', prefix)}_384"
+    longer_coll = f"{make_safe_collection_name('ws', 'my_collection', prefix)}_384"
+
+    client.list_collections.return_value = [my_coll, longer_coll]
     vecs.delete_collection("ws", "my")
     dropped = [c.args[0] for c in client.drop_collection.call_args_list]
-    assert dropped == [f"{prefix}_ws_my_384"]
+    assert dropped == [my_coll]
 
-    client.list_collections.return_value = [f"{prefix}_ws_my_collection_384"]
+    client.list_collections.return_value = [longer_coll]
     assert vecs.collection_exists("ws", "my") is False
     assert vecs.collection_exists("ws", "my_collection") is True
