@@ -38,9 +38,18 @@ from . explain import (
     build_step_progress_triples,
     build_step_completed_triples,
     build_step_failed_triples,
+    build_policy_action_triples,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _deny_message(disclosure, rule_message, subject):
+    if disclosure == "SILENT":
+        return f"{subject} could not be completed"
+    if disclosure == "TRANSPARENT":
+        return f"{subject} denied by policy: {rule_message}"
+    return f"{subject} denied by policy"
 
 
 def apply_redaction(entry, directives):
@@ -458,10 +467,13 @@ class Processor(FlowProcessor):
                 __class__.plan_fail_metric.labels(
                     processor=self.id, reason="policy-denied",
                 ).inc()
+                msg = _deny_message(
+                    policy_resp.disclosure, policy_resp.message,
+                    "Plan",
+                )
                 await self._send_error(
                     flow, response_id, run_id, plan_id,
-                    "policy-denied",
-                    f"Plan denied by policy: {policy_resp.message}",
+                    "policy-denied", msg,
                 )
                 return
 
@@ -693,10 +705,28 @@ class Processor(FlowProcessor):
                 artifacts=json.dumps(buffered),
             )
 
+            exec_uri = step_exec_uris.get(target_sid, "")
+
             if art_ingress.verdict == "DENY":
+                await send_explain(
+                    build_policy_action_triples(
+                        exec_uri, target_sid,
+                        "artifact-ingress",
+                        art_ingress.verdict,
+                        art_ingress.disclosure,
+                        matched_rule=(
+                            art_ingress.matched_rules[0]
+                            if art_ingress.matched_rules
+                            else None
+                        ),
+                        message=art_ingress.message,
+                    ),
+                )
                 raise RuntimeError(
-                    f"Step input denied by artifact ingress "
-                    f"policy: {art_ingress.message}"
+                    _deny_message(
+                        art_ingress.disclosure,
+                        art_ingress.message, "Step input",
+                    )
                 )
 
             art_directives = (
@@ -704,8 +734,22 @@ class Processor(FlowProcessor):
                 if art_ingress.verdict == "FILTER"
                 else []
             )
-
-            exec_uri = step_exec_uris.get(target_sid, "")
+            if art_directives:
+                await send_explain(
+                    build_policy_action_triples(
+                        exec_uri, target_sid,
+                        "artifact-ingress",
+                        art_ingress.verdict,
+                        art_ingress.disclosure,
+                        matched_rule=(
+                            art_ingress.matched_rules[0]
+                            if art_ingress.matched_rules
+                            else None
+                        ),
+                        message=art_ingress.message,
+                        redaction_directives=art_directives,
+                    ),
+                )
             target_session = sessions.get(target_sid)
             if not target_session:
                 return
@@ -748,8 +792,9 @@ class Processor(FlowProcessor):
             capability = step_capabilities[step_id]
             t0 = time.monotonic()
 
+            ingress_resp = None
             if policy:
-                ingress = await policy.evaluate(
+                ingress_resp = await policy.evaluate(
                     run_id=run_id,
                     step_id=step_id,
                     evaluation_type="step-ingress",
@@ -760,24 +805,38 @@ class Processor(FlowProcessor):
                     ),
                     user_context=user_context,
                 )
-                if ingress.verdict == "DENY":
-                    raise RuntimeError(
-                        f"Step denied by ingress policy: "
-                        f"{ingress.message}"
-                    )
-                if (
-                    ingress.verdict == "INLINE_POLICY"
-                    and ingress.inline_ports
-                ):
-                    ingress_inline_ports[step_id] = set(
-                        ingress.inline_ports,
-                    )
 
             exec_uri, started_triples = build_step_started_triples(
                 plan_uri, step_id, capability,
             )
             step_exec_uris[step_id] = exec_uri
             await send_explain(started_triples, events=[exec_uri])
+
+            if ingress_resp is not None:
+                if ingress_resp.verdict == "DENY":
+                    await send_explain(
+                        build_policy_action_triples(
+                            exec_uri, step_id, "step-ingress",
+                            ingress_resp.verdict,
+                            ingress_resp.disclosure,
+                            matched_rule=ingress_resp.matched_rules[0]
+                            if ingress_resp.matched_rules else None,
+                            message=ingress_resp.message,
+                        ),
+                    )
+                    raise RuntimeError(
+                        _deny_message(
+                            ingress_resp.disclosure,
+                            ingress_resp.message, "Step",
+                        )
+                    )
+                if (
+                    ingress_resp.verdict == "INLINE_POLICY"
+                    and ingress_resp.inline_ports
+                ):
+                    ingress_inline_ports[step_id] = set(
+                        ingress_resp.inline_ports,
+                    )
 
             session = await action.open_session()
             sessions[step_id] = session
@@ -880,9 +939,27 @@ class Processor(FlowProcessor):
                                 )
                                 egress_verdicts[egress_key] = egress.verdict
                                 if egress.verdict == "DENY":
+                                    await send_explain(
+                                        build_policy_action_triples(
+                                            exec_uri, step_id,
+                                            "step-egress",
+                                            egress.verdict,
+                                            egress.disclosure,
+                                            matched_rule=(
+                                                egress.matched_rules[0]
+                                                if egress.matched_rules
+                                                else None
+                                            ),
+                                            message=egress.message,
+                                            port=output_name,
+                                        ),
+                                    )
                                     raise RuntimeError(
-                                        f"Step output denied by egress "
-                                        f"policy: {egress.message}"
+                                        _deny_message(
+                                            egress.disclosure,
+                                            egress.message,
+                                            "Step output",
+                                        )
                                     )
                                 if (
                                     egress.verdict == "FILTER"
@@ -890,6 +967,24 @@ class Processor(FlowProcessor):
                                 ):
                                     egress_directives[egress_key] = (
                                         egress.redaction_directives
+                                    )
+                                    await send_explain(
+                                        build_policy_action_triples(
+                                            exec_uri, step_id,
+                                            "step-egress",
+                                            egress.verdict,
+                                            egress.disclosure,
+                                            matched_rule=(
+                                                egress.matched_rules[0]
+                                                if egress.matched_rules
+                                                else None
+                                            ),
+                                            message=egress.message,
+                                            port=output_name,
+                                            redaction_directives=(
+                                                egress.redaction_directives
+                                            ),
+                                        ),
                                     )
                             elif egress_verdicts[egress_key] == "DENY":
                                 raise RuntimeError(
@@ -982,16 +1077,52 @@ class Processor(FlowProcessor):
                                 ),
                             )
                             if art_egress.verdict == "DENY":
+                                await send_explain(
+                                    build_policy_action_triples(
+                                        exec_uri, step_id,
+                                        "artifact-egress",
+                                        art_egress.verdict,
+                                        art_egress.disclosure,
+                                        matched_rule=(
+                                            art_egress.matched_rules[0]
+                                            if art_egress.matched_rules
+                                            else None
+                                        ),
+                                        message=art_egress.message,
+                                        port=port_name,
+                                    ),
+                                )
                                 raise RuntimeError(
-                                    f"Step output denied by artifact "
-                                    f"egress policy: "
-                                    f"{art_egress.message}"
+                                    _deny_message(
+                                        art_egress.disclosure,
+                                        art_egress.message,
+                                        "Step output",
+                                    )
                                 )
                             art_directives = (
                                 art_egress.redaction_directives
                                 if art_egress.verdict == "FILTER"
                                 else []
                             )
+                            if art_directives:
+                                await send_explain(
+                                    build_policy_action_triples(
+                                        exec_uri, step_id,
+                                        "artifact-egress",
+                                        art_egress.verdict,
+                                        art_egress.disclosure,
+                                        matched_rule=(
+                                            art_egress.matched_rules[0]
+                                            if art_egress.matched_rules
+                                            else None
+                                        ),
+                                        message=art_egress.message,
+                                        port=port_name,
+                                        redaction_directives=(
+                                            art_directives
+                                        ),
+                                    ),
+                                )
                             last_idx = len(chunks) - 1
                             for i, entry in enumerate(chunks):
                                 if art_directives:

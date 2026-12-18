@@ -28,6 +28,18 @@ TG_STEP_ORDER = TG + "stepOrder"
 TG_DEPENDS_ON = TG + "dependsOn"
 TG_STATUS = TG + "status"
 TG_PROCESSED = TG + "processed"
+
+TG_EXEC_POL = "https://trustgraph.ai/ontology/exec-pol/"
+TG_POLICY_ACTION = TG_EXEC_POL + "PolicyAction"
+TG_POL_VERDICT = TG_EXEC_POL + "verdict"
+TG_POL_CHECKPOINT = TG_EXEC_POL + "checkpoint"
+TG_POL_MATCHED_RULE = TG_EXEC_POL + "matchedRule"
+TG_POL_DISCLOSURE = TG_EXEC_POL + "disclosure"
+TG_POL_AFFECTED_FIELD = TG_EXEC_POL + "affectedField"
+TG_POL_REDACTION_METHOD = TG_EXEC_POL + "redactionMethod"
+TG_POL_APPLIED_TO_STEP = TG_EXEC_POL + "appliedToStep"
+TG_POL_APPLIED_TO_PORT = TG_EXEC_POL + "appliedToPort"
+TG_POL_MESSAGE = TG_EXEC_POL + "message"
 TG_TOTAL = TG + "total"
 TG_TOTAL_FINAL = TG + "totalFinal"
 TG_DURATION_MS = TG + "durationMs"
@@ -157,3 +169,51 @@ def build_step_failed_triples(exec_uri, step_id, error_message):
             TG_ERROR: [_literal(error_message)],
         },
     ]
+
+
+def build_policy_action_triples(
+    exec_uri, step_id, checkpoint, verdict, disclosure,
+    matched_rule=None, message=None, port=None,
+    redaction_directives=None,
+):
+    action_uri = _mint_uri("policy-action")
+    node = {
+        "@id": action_uri,
+        "@type": [TG_POLICY_ACTION],
+        PROV_WAS_DERIVED_FROM: [_iri(exec_uri)],
+        TG_POL_APPLIED_TO_STEP: [_literal(step_id)],
+        TG_POL_CHECKPOINT: [_literal(checkpoint)],
+        TG_POL_VERDICT: [_literal(verdict)],
+        TG_POL_DISCLOSURE: [_literal(disclosure)],
+    }
+
+    if disclosure == "SILENT":
+        return []
+
+    if matched_rule is not None:
+        node[TG_POL_MATCHED_RULE] = [_literal(matched_rule)]
+
+    if port is not None:
+        node[TG_POL_APPLIED_TO_PORT] = [_literal(port)]
+
+    if disclosure == "OPAQUE":
+        node.pop(TG_POL_MATCHED_RULE, None)
+        return [node]
+
+    if message:
+        node[TG_POL_MESSAGE] = [_literal(message)]
+
+    triples = [node]
+
+    for directive in (redaction_directives or []):
+        rd_uri = _mint_uri("redaction")
+        rd_node = {
+            "@id": rd_uri,
+            "@type": [TG_POLICY_ACTION],
+            PROV_WAS_DERIVED_FROM: [_iri(action_uri)],
+            TG_POL_AFFECTED_FIELD: [_literal(directive.field)],
+            TG_POL_REDACTION_METHOD: [_literal(directive.method)],
+        }
+        triples.append(rd_node)
+
+    return triples

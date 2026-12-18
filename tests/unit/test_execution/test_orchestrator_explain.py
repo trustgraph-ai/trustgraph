@@ -28,13 +28,26 @@ from trustgraph.execution.orchestrator.explain import (
     TG_ERROR,
     TG_STEP_ID,
     PROV_WAS_DERIVED_FROM,
+    TG_POLICY_ACTION,
+    TG_POL_VERDICT,
+    TG_POL_CHECKPOINT,
+    TG_POL_DISCLOSURE,
+    TG_POL_MATCHED_RULE,
+    TG_POL_MESSAGE,
+    TG_POL_APPLIED_TO_STEP,
+    TG_POL_APPLIED_TO_PORT,
+    TG_POL_AFFECTED_FIELD,
+    TG_POL_REDACTION_METHOD,
     build_run_triples,
     build_plan_triples,
     build_step_started_triples,
     build_step_progress_triples,
     build_step_completed_triples,
     build_step_failed_triples,
+    build_policy_action_triples,
 )
+
+from trustgraph.execution.orchestrator.service import _deny_message
 
 
 def val(node, predicate):
@@ -447,3 +460,140 @@ class TestExplainEventSequence:
         await capture_explain(failed, [exec_uri])
 
         assert events == ["started", "running", "failed"]
+
+
+# -----------------------------------------------------------------------
+# Disclosure model — _deny_message
+# -----------------------------------------------------------------------
+
+class TestDenyMessage:
+
+    def test_silent_hides_rule_detail(self):
+        msg = _deny_message("SILENT", "rule xyz fired", "Step")
+        assert msg == "Step could not be completed"
+        assert "rule" not in msg
+
+    def test_opaque_says_policy_no_detail(self):
+        msg = _deny_message("OPAQUE", "rule xyz fired", "Step")
+        assert msg == "Step denied by policy"
+        assert "xyz" not in msg
+
+    def test_transparent_includes_rule_message(self):
+        msg = _deny_message("TRANSPARENT", "rule xyz fired", "Step")
+        assert msg == "Step denied by policy: rule xyz fired"
+
+    def test_default_is_opaque(self):
+        msg = _deny_message("", "rule xyz fired", "Step output")
+        assert msg == "Step output denied by policy"
+
+    def test_plan_subject(self):
+        msg = _deny_message("SILENT", "whatever", "Plan")
+        assert msg == "Plan could not be completed"
+
+
+# -----------------------------------------------------------------------
+# Policy action explain triples
+# -----------------------------------------------------------------------
+
+class TestPolicyActionTriples:
+
+    def test_transparent_deny_includes_all_fields(self):
+        triples = build_policy_action_triples(
+            "urn:tg:exec:e1", "s1", "step-egress",
+            "DENY", "TRANSPARENT",
+            matched_rule="ex:block-ssn",
+            message="SSN exposure blocked",
+            port="data",
+        )
+        assert len(triples) == 1
+        node = triples[0]
+        assert TG_POLICY_ACTION in node["@type"]
+        assert val(node, TG_POL_VERDICT) == "DENY"
+        assert val(node, TG_POL_CHECKPOINT) == "step-egress"
+        assert val(node, TG_POL_DISCLOSURE) == "TRANSPARENT"
+        assert val(node, TG_POL_MATCHED_RULE) == "ex:block-ssn"
+        assert val(node, TG_POL_MESSAGE) == "SSN exposure blocked"
+        assert val(node, TG_POL_APPLIED_TO_STEP) == "s1"
+        assert val(node, TG_POL_APPLIED_TO_PORT) == "data"
+
+    def test_opaque_omits_matched_rule(self):
+        triples = build_policy_action_triples(
+            "urn:tg:exec:e1", "s1", "step-egress",
+            "DENY", "OPAQUE",
+            matched_rule="ex:block-ssn",
+            message="SSN exposure blocked",
+        )
+        assert len(triples) == 1
+        node = triples[0]
+        assert TG_POL_MATCHED_RULE not in node
+        assert TG_POL_MESSAGE not in node
+
+    def test_silent_returns_empty(self):
+        triples = build_policy_action_triples(
+            "urn:tg:exec:e1", "s1", "step-ingress",
+            "DENY", "SILENT",
+            matched_rule="ex:block-ssn",
+            message="blocked",
+        )
+        assert triples == []
+
+    def test_filter_with_redaction_directives(self):
+        @dataclass
+        class Directive:
+            field: str = ""
+            method: str = ""
+        directives = [
+            Directive(field="ssn", method="strip"),
+            Directive(field="salary", method="mask"),
+        ]
+        triples = build_policy_action_triples(
+            "urn:tg:exec:e1", "s1", "step-egress",
+            "FILTER", "TRANSPARENT",
+            matched_rule="ex:redact-pii",
+            message="PII redacted",
+            port="data",
+            redaction_directives=directives,
+        )
+        assert len(triples) == 3
+        action_node = triples[0]
+        assert val(action_node, TG_POL_VERDICT) == "FILTER"
+
+        rd1 = triples[1]
+        assert val(rd1, TG_POL_AFFECTED_FIELD) == "ssn"
+        assert val(rd1, TG_POL_REDACTION_METHOD) == "strip"
+
+        rd2 = triples[2]
+        assert val(rd2, TG_POL_AFFECTED_FIELD) == "salary"
+        assert val(rd2, TG_POL_REDACTION_METHOD) == "mask"
+
+    def test_no_port_omits_field(self):
+        triples = build_policy_action_triples(
+            "urn:tg:exec:e1", "s1", "artifact-ingress",
+            "DENY", "TRANSPARENT",
+            message="blocked",
+        )
+        node = triples[0]
+        assert TG_POL_APPLIED_TO_PORT not in node
+
+    def test_prov_links_to_exec_uri(self):
+        triples = build_policy_action_triples(
+            "urn:tg:exec:e1", "s1", "step-ingress",
+            "DENY", "TRANSPARENT",
+            message="blocked",
+        )
+        derived = triples[0][PROV_WAS_DERIVED_FROM][0]["@id"]
+        assert derived == "urn:tg:exec:e1"
+
+    def test_redaction_nodes_link_to_action(self):
+        @dataclass
+        class Directive:
+            field: str = ""
+            method: str = ""
+        triples = build_policy_action_triples(
+            "urn:tg:exec:e1", "s1", "step-egress",
+            "FILTER", "TRANSPARENT",
+            redaction_directives=[Directive(field="ssn", method="strip")],
+        )
+        action_id = triples[0]["@id"]
+        rd_derived = triples[1][PROV_WAS_DERIVED_FROM][0]["@id"]
+        assert rd_derived == action_id
