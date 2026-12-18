@@ -8,7 +8,7 @@ class PolicyEngineClient:
     async def evaluate(
         self, run_id, step_id, evaluation_type,
         plan=None, step=None,
-        user_context=None, timeout=300,
+        user_context=None, artifacts=None, timeout=300,
     ):
 
         resp = await self.request(
@@ -19,6 +19,7 @@ class PolicyEngineClient:
                 plan=plan,
                 step=step,
                 user_context=user_context,
+                artifacts=artifacts or "",
             ),
             timeout=timeout,
         )
