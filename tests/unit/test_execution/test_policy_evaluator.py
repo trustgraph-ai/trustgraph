@@ -217,6 +217,60 @@ class TestStepEgressRules:
         assert result["verdict"] == "ALLOW"
 
 
+FILTER_EGRESS_RULES = """
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tg-exec: <https://trustgraph.ai/ontology/exec/> .
+@prefix tg-exec-pol: <https://trustgraph.ai/ontology/exec-pol/> .
+@prefix ex: <http://example.org/> .
+
+ex:strip-ssn-from-duckdb a sh:NodeShape ;
+    sh:target [ a sh:SPARQLTarget ; sh:select "SELECT $this WHERE { }" ] ;
+    sh:rule [ a sh:SPARQLRule ; sh:construct '''
+        CONSTRUCT {
+            [ a sh:ValidationResult ;
+              tg-exec-pol:verdict tg-exec-pol:Filter ;
+              tg-exec-pol:affectedField "ssn" ;
+              tg-exec-pol:redactionMethod tg-exec-pol:Strip ;
+              sh:resultMessage "strip ssn column" ]
+        }
+        WHERE {
+            eval:subject tg-exec:invokesCapability ?cap .
+            ?cap tg-exec:capabilityId "duckdb-query" .
+            eval:subject tg-exec:outputArtifactType tg-exec:TabularArtifact .
+        }
+    ''' ] .
+"""
+
+
+class TestFilterEgressRules:
+
+    def test_filter_returns_verdict_and_directives(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="duckdb-query",
+            output_port="data", output_artifact_type="TabularArtifact",
+        )
+        result = evaluate_rules(
+            parse_rules(FILTER_EGRESS_RULES), "step-egress",
+            None, step, None,
+        )
+        assert result["verdict"] == "FILTER"
+        assert result["message"] == "strip ssn column"
+        assert len(result["redaction_fields"]) == 1
+        assert result["redaction_fields"][0]["field"] == "ssn"
+        assert result["redaction_fields"][0]["method"] == "strip"
+
+    def test_filter_does_not_match_other_capability(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="text-gen",
+            output_port="data", output_artifact_type="TabularArtifact",
+        )
+        result = evaluate_rules(
+            parse_rules(FILTER_EGRESS_RULES), "step-egress",
+            None, step, None,
+        )
+        assert result["verdict"] == "ALLOW"
+
+
 ARTIFACT_EGRESS_RULES = """
 @prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix tg-exec: <https://trustgraph.ai/ontology/exec/> .

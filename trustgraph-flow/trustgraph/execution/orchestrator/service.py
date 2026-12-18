@@ -43,6 +43,48 @@ from . explain import (
 logger = logging.getLogger(__name__)
 
 
+def apply_redaction(entry, directives):
+    """Apply redaction directives to an artifact entry.
+
+    Supports TabularArtifact: strip removes a column entirely,
+    mask replaces its values with '***'.
+    """
+    art_type = entry.get("artifact-type", "") if isinstance(entry, dict) else ""
+    if art_type != "TabularArtifact":
+        return entry
+
+    artifact = entry.get("artifact", entry)
+    if not isinstance(artifact, dict):
+        return entry
+
+    columns = artifact.get("columns", [])
+    rows = artifact.get("rows", [])
+
+    for directive in directives:
+        field_name = directive.field
+        method = directive.method or "strip"
+
+        if method == "strip":
+            columns = [c for c in columns if c.get("name") != field_name]
+            rows = [
+                {k: v for k, v in row.items() if k != field_name}
+                for row in rows
+            ]
+        elif method == "mask":
+            rows = [
+                {
+                    k: ("***" if k == field_name else v)
+                    for k, v in row.items()
+                }
+                for row in rows
+            ]
+
+    return {
+        "artifact-type": art_type,
+        "artifact": {**artifact, "columns": columns, "rows": rows},
+    }
+
+
 def apply_output_transform(artifact_entry, transform):
     """Apply an output transform to an artifact entry.
 
@@ -519,6 +561,7 @@ class Processor(FlowProcessor):
         finalized = set()
         seen_outputs = defaultdict(set)
         egress_verdicts = {}
+        egress_directives = {}
         egress_buffers = defaultdict(list)
         terminal_done = set()
         sessions = {}
@@ -741,6 +784,13 @@ class Processor(FlowProcessor):
                                         f"Step output denied by egress "
                                         f"policy: {egress.message}"
                                     )
+                                if (
+                                    egress.verdict == "FILTER"
+                                    and egress.redaction_directives
+                                ):
+                                    egress_directives[egress_key] = (
+                                        egress.redaction_directives
+                                    )
                             elif egress_verdicts[egress_key] == "DENY":
                                 raise RuntimeError(
                                     "Step output denied by egress policy"
@@ -750,6 +800,11 @@ class Processor(FlowProcessor):
                         if egress_verdicts.get(egress_key) == "INLINE_POLICY":
                             egress_buffers[egress_key].append(entry)
                             continue
+
+                        if egress_key in egress_directives:
+                            entry = apply_redaction(
+                                entry, egress_directives[egress_key],
+                            )
 
                         transform = output_transforms.get(
                             (step_id, output_name),
@@ -832,8 +887,17 @@ class Processor(FlowProcessor):
                                     f"egress policy: "
                                     f"{art_egress.message}"
                                 )
+                            art_directives = (
+                                art_egress.redaction_directives
+                                if art_egress.verdict == "FILTER"
+                                else []
+                            )
                             last_idx = len(chunks) - 1
                             for i, entry in enumerate(chunks):
+                                if art_directives:
+                                    entry = apply_redaction(
+                                        entry, art_directives,
+                                    )
                                 transform = output_transforms.get(
                                     egress_key,
                                 )
