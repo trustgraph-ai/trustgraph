@@ -133,12 +133,12 @@ class Processor(ChunkingService):
 
             if total + s_len + sep_len > chunk_size and current:
                 chunks.append(separator.join(current))
-                while total > chunk_overlap and len(current) > 1:
+                while current and (
+                    total > chunk_overlap
+                    or total + s_len + len(separator) > chunk_size
+                ):
                     dropped = current.pop(0)
-                    total -= len(dropped) + len(separator)
-                if total > chunk_overlap:
-                    current = []
-                    total = 0
+                    total -= len(dropped) + (len(separator) if current else 0)
 
             current.append(s)
             total += s_len + (len(separator) if len(current) > 1 else 0)

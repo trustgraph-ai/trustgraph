@@ -12,6 +12,7 @@ import re
 import logging
 import operator
 import uuid
+from contextvars import ContextVar
 from datetime import datetime, date, timezone
 from urllib.parse import quote
 
@@ -23,7 +24,7 @@ from . parser import rdflib_term_to_term
 
 logger = logging.getLogger(__name__)
 
-_exists_callback = None
+_exists_callback_var = ContextVar("_exists_callback", default=None)
 
 
 def _expand_replacement(match, replacement):
@@ -79,10 +80,17 @@ def evaluate_expression(expr, solution, exists_cb=None):
     Returns:
         The result value (Term, bool, number, string, or None)
     """
-    global _exists_callback
     if exists_cb is not None:
-        _exists_callback = exists_cb
+        token = _exists_callback_var.set(exists_cb)
+        try:
+            return _evaluate_expression_impl(expr, solution)
+        finally:
+            _exists_callback_var.reset(token)
 
+    return _evaluate_expression_impl(expr, solution)
+
+
+def _evaluate_expression_impl(expr, solution):
     if expr is None:
         return True
 
@@ -507,14 +515,16 @@ def _eval_builtin(name, node, solution):
         return Term(type=LITERAL, value=string[start_idx:])
 
     if builtin == "EXISTS":
-        if _exists_callback is not None:
-            return _exists_callback(node.graph, solution)
+        exists_cb = _exists_callback_var.get()
+        if exists_cb is not None:
+            return exists_cb(node.graph, solution)
         logger.warning("EXISTS requires an exists_cb; not available")
         return True
 
     if builtin == "NOTEXISTS":
-        if _exists_callback is not None:
-            return not _exists_callback(node.graph, solution)
+        exists_cb = _exists_callback_var.get()
+        if exists_cb is not None:
+            return not exists_cb(node.graph, solution)
         logger.warning("NOT EXISTS requires an exists_cb; not available")
         return True
 

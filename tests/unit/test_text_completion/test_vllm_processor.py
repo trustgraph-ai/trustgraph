@@ -3,6 +3,8 @@ Unit tests for trustgraph.model.text_completion.vllm
 Following the same successful pattern as previous tests
 """
 
+import json
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from unittest import IsolatedAsyncioTestCase
@@ -31,6 +33,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.0,
             'max_output': 2048,
             'concurrency': 1,
@@ -79,6 +82,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.0,
             'max_output': 2048,
             'concurrency': 1,
@@ -131,6 +135,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.0,
             'max_output': 2048,
             'concurrency': 1,
@@ -160,6 +165,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.0,
             'max_output': 2048,
             'concurrency': 1,
@@ -232,6 +238,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         assert processor.base_url == 'http://vllm-service:8899/v1'  # default_base_url
         assert processor.temperature == 0.0  # default_temperature
         assert processor.max_output == 2048  # default_max_output
+        assert processor.api == 'chat'  # default_api
         mock_session_class.assert_called_once()
 
     @patch('trustgraph.model.text_completion.vllm.llm.aiohttp.ClientSession')
@@ -264,6 +271,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.0,
             'max_output': 2048,
             'concurrency': 1,
@@ -318,6 +326,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.5,
             'max_output': 1024,
             'concurrency': 1,
@@ -413,6 +422,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.0,
             'max_output': 2048,
             'concurrency': 1,
@@ -462,6 +472,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.0,
             'max_output': 2048,
             'concurrency': 1,
@@ -514,6 +525,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.0,
             'max_output': 2048,
             'concurrency': 1,
@@ -559,6 +571,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.0,  # Default temperature
             'max_output': 2048,
             'concurrency': 1,
@@ -607,6 +620,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         config = {
             'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
             'url': 'http://vllm-service:8899/v1',
+            'api': 'completions',
             'temperature': 0.0,
             'max_output': 2048,
             'concurrency': 1,
@@ -627,6 +641,203 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         call_args = mock_session.post.call_args
         assert call_args[1]['json']['temperature'] == 0.8
 
+
+
+def _make_processor(mock_session_class, **overrides):
+    config = {
+        'model': 'Qwen/Qwen2.5-7B-Instruct',
+        'url': 'http://vllm-service:8899/v1',
+        'temperature': 0.0,
+        'max_output': 2048,
+        'concurrency': 1,
+        'taskgroup': AsyncMock(),
+        'id': 'test-processor',
+    }
+    config.update(overrides)
+    return Processor(**config)
+
+
+def _mock_json_response(mock_session_class, body):
+    mock_session = MagicMock()
+    mock_response = MagicMock()
+    mock_response.status = 200
+    mock_response.json = AsyncMock(return_value=body)
+    mock_session.post.return_value.__aenter__.return_value = mock_response
+    mock_session.post.return_value.__aexit__.return_value = None
+    mock_session_class.return_value = mock_session
+    return mock_session
+
+
+def _mock_stream_response(mock_session_class, events):
+    """Mock an SSE stream: each event is a dict, or the string '[DONE]'."""
+    lines = []
+    for event in events:
+        data = event if isinstance(event, str) else json.dumps(event)
+        lines.append(f"data: {data}\n".encode("utf-8"))
+        lines.append(b"\n")
+
+    async def content():
+        for line in lines:
+            yield line
+
+    mock_session = MagicMock()
+    mock_response = MagicMock()
+    mock_response.status = 200
+    mock_response.content = content()
+    mock_session.post.return_value.__aenter__.return_value = mock_response
+    mock_session.post.return_value.__aexit__.return_value = None
+    mock_session_class.return_value = mock_session
+    return mock_session
+
+
+@patch('trustgraph.model.text_completion.vllm.llm.aiohttp.ClientSession')
+@patch('trustgraph.base.async_processor.AsyncProcessor.__init__', return_value=None)
+@patch('trustgraph.base.llm_service.LlmService.__init__', return_value=None)
+class TestVLLMChatAPI(IsolatedAsyncioTestCase):
+    """The default chat API sends messages, so vLLM applies the model's
+    chat template; instruction-tuned models otherwise continue the text
+    instead of answering."""
+
+    async def test_chat_is_the_default(self, _llm, _async, mock_session_class):
+        processor = _make_processor(mock_session_class)
+        assert processor.api == 'chat'
+
+    async def test_unknown_api_is_rejected(self, _llm, _async, mock_session_class):
+        with pytest.raises(ValueError):
+            _make_processor(mock_session_class, api='responses')
+
+    async def test_request_sends_messages_to_chat_endpoint(
+            self, _llm, _async, mock_session_class):
+        mock_session = _mock_json_response(mock_session_class, {
+            'choices': [{'message': {'role': 'assistant', 'content': 'Paris'}}],
+            'usage': {'prompt_tokens': 30, 'completion_tokens': 2},
+        })
+        processor = _make_processor(mock_session_class)
+
+        result = await processor.generate_content(
+            "You are a helpful assistant", "What is the capital of France?"
+        )
+
+        assert result.text == "Paris"
+        assert result.in_token == 30
+        assert result.out_token == 2
+        assert result.model == 'Qwen/Qwen2.5-7B-Instruct'
+        mock_session.post.assert_called_once_with(
+            'http://vllm-service:8899/v1/chat/completions',
+            headers={'Content-Type': 'application/json'},
+            json={
+                'model': 'Qwen/Qwen2.5-7B-Instruct',
+                'messages': [
+                    {'role': 'system', 'content': 'You are a helpful assistant'},
+                    {'role': 'user', 'content': 'What is the capital of France?'},
+                ],
+                'max_tokens': 2048,
+                'temperature': 0.0,
+            }
+        )
+
+    async def test_empty_system_prompt_sends_only_user_message(
+            self, _llm, _async, mock_session_class):
+        mock_session = _mock_json_response(mock_session_class, {
+            'choices': [{'message': {'content': 'ok'}}],
+            'usage': {'prompt_tokens': 5, 'completion_tokens': 1},
+        })
+        processor = _make_processor(mock_session_class)
+
+        await processor.generate_content("", "Hello")
+
+        messages = mock_session.post.call_args[1]['json']['messages']
+        assert messages == [{'role': 'user', 'content': 'Hello'}]
+
+    async def test_null_content_gives_empty_text(
+            self, _llm, _async, mock_session_class):
+        _mock_json_response(mock_session_class, {
+            'choices': [{'message': {'role': 'assistant', 'content': None}}],
+            'usage': {'prompt_tokens': 5, 'completion_tokens': 0},
+        })
+        processor = _make_processor(mock_session_class)
+
+        result = await processor.generate_content("sys", "prompt")
+
+        assert result.text == ""
+
+    async def test_structured_output_is_kept(
+            self, _llm, _async, mock_session_class):
+        mock_session = _mock_json_response(mock_session_class, {
+            'choices': [{'message': {'content': '{"a": 1}'}}],
+            'usage': {'prompt_tokens': 5, 'completion_tokens': 5},
+        })
+        processor = _make_processor(mock_session_class)
+        schema = {'type': 'object', 'properties': {'a': {'type': 'integer'}}}
+
+        await processor.generate_content(
+            "sys", "prompt", response_format="json", schema=schema
+        )
+
+        request = mock_session.post.call_args[1]['json']
+        assert request['response_format'] == {
+            'type': 'json_schema',
+            'json_schema': {'name': 'response', 'schema': schema},
+        }
+        assert 'messages' in request
+        assert 'prompt' not in request
+
+    async def test_streaming_reads_delta_content(
+            self, _llm, _async, mock_session_class):
+        mock_session = _mock_stream_response(mock_session_class, [
+            {'choices': [{'delta': {'role': 'assistant'}}]},
+            {'choices': [{'delta': {'content': 'Ber'}}]},
+            {'choices': [{'delta': {'content': 'lin'}}]},
+            {'choices': [{'delta': {}, 'finish_reason': 'stop'}]},
+            {'choices': [], 'usage': {'prompt_tokens': 12, 'completion_tokens': 2}},
+            '[DONE]',
+        ])
+        processor = _make_processor(mock_session_class)
+
+        chunks = [
+            chunk async for chunk in
+            processor.generate_content_stream("sys", "prompt")
+        ]
+
+        assert [c.text for c in chunks if not c.is_final] == ['Ber', 'lin']
+        final = chunks[-1]
+        assert final.is_final
+        assert final.in_token == 12
+        assert final.out_token == 2
+
+        url = mock_session.post.call_args[0][0]
+        request = mock_session.post.call_args[1]['json']
+        assert url == 'http://vllm-service:8899/v1/chat/completions'
+        assert request['stream'] is True
+        assert request['messages'][-1] == {'role': 'user', 'content': 'prompt'}
+
+
+@patch('trustgraph.model.text_completion.vllm.llm.aiohttp.ClientSession')
+@patch('trustgraph.base.async_processor.AsyncProcessor.__init__', return_value=None)
+@patch('trustgraph.base.llm_service.LlmService.__init__', return_value=None)
+class TestVLLMCompletionsAPI(IsolatedAsyncioTestCase):
+    """api=completions keeps the plain-text request for base models."""
+
+    async def test_streaming_reads_text(self, _llm, _async, mock_session_class):
+        mock_session = _mock_stream_response(mock_session_class, [
+            {'choices': [{'text': 'Hello'}]},
+            {'choices': [{'text': ' world'}]},
+            {'choices': [], 'usage': {'prompt_tokens': 4, 'completion_tokens': 2}},
+            '[DONE]',
+        ])
+        processor = _make_processor(mock_session_class, api='completions')
+
+        chunks = [
+            chunk async for chunk in
+            processor.generate_content_stream("sys", "prompt")
+        ]
+
+        assert [c.text for c in chunks if not c.is_final] == ['Hello', ' world']
+        url = mock_session.post.call_args[0][0]
+        request = mock_session.post.call_args[1]['json']
+        assert url == 'http://vllm-service:8899/v1/completions'
+        assert request['prompt'] == 'sys\n\nprompt'
+        assert 'messages' not in request
 
 if __name__ == '__main__':
     pytest.main([__file__])

@@ -18,6 +18,7 @@ from prometheus_client import Counter, Histogram
 
 from ... schema import (
     OrchestratorRequest, OrchestratorResponse,
+    ExecutionPlanStep,
     Error,
 )
 from ... base import (
@@ -386,17 +387,19 @@ class Processor(FlowProcessor):
             user_context=request.user_context,
         )
 
-        if not planner_resp.steps:
+        plan = planner_resp.plan
+
+        if not plan or not plan.steps:
             await self._send_error(
                 flow, response_id, run_id, "",
                 "planner-error", "Planner returned no steps",
             )
             return
 
-        plan_id = planner_resp.plan_id or str(uuid.uuid4())
+        plan_id = plan.plan_id or str(uuid.uuid4())
 
         logger.info(
-            f"Plan {plan_id} has {len(planner_resp.steps)} steps"
+            f"Plan {plan_id} has {len(plan.steps)} steps"
         )
 
         policy = flow("policy-request")
@@ -405,11 +408,7 @@ class Processor(FlowProcessor):
                 run_id=run_id,
                 step_id="",
                 evaluation_type="plan-preflight",
-                subject={
-                    "type": "ExecutionPlan",
-                    "step-count": len(planner_resp.steps),
-                    "goal": request.goal,
-                },
+                plan=plan,
                 user_context=request.user_context,
             )
 
@@ -425,7 +424,7 @@ class Processor(FlowProcessor):
                 return
 
         steps = []
-        for s in planner_resp.steps:
+        for s in plan.steps:
             step = {
                 "step-id": s.step_id,
                 "capability": s.capability,
@@ -580,13 +579,16 @@ class Processor(FlowProcessor):
                     )
                 return
 
-            _, real_port, field_name = vp
-            merge_buffers[(target_sid, real_port)][field_name] = (
+            _, real_port, _ = vp
+            merge_buffers[(target_sid, real_port)][target_port] = (
                 artifact_data
             )
 
             transform = input_transforms[(target_sid, real_port)]
-            needed = set(transform.get("fields", {}).keys())
+            needed = {
+                fd["from-port"]
+                for fd in transform.get("fields", {}).values()
+            }
             have = set(merge_buffers[(target_sid, real_port)].keys())
 
             if needed == have:
@@ -617,10 +619,10 @@ class Processor(FlowProcessor):
                     run_id=run_id,
                     step_id=step_id,
                     evaluation_type="step-ingress",
-                    subject={
-                        "type": "Step",
-                        "capability": capability,
-                    },
+                    step=ExecutionPlanStep(
+                        step_id=step_id,
+                        capability=capability,
+                    ),
                     user_context=user_context,
                 )
                 if ingress.verdict == "DENY":
@@ -769,7 +771,7 @@ class Processor(FlowProcessor):
                     if resp.is_final:
                         outputs_to_finalize = (
                             set(artifacts.keys())
-                            or seen_outputs[step_id]
+                            | seen_outputs[step_id]
                         )
 
                         for output_name in outputs_to_finalize:
@@ -780,6 +782,8 @@ class Processor(FlowProcessor):
                                 (step_id, output_name), [],
                             )
                             for target_sid, _ in targets:
+                                if step_total_final.get(target_sid):
+                                    continue
                                 all_done = all(
                                     (src, out) in finalized
                                     for _, (src, out)

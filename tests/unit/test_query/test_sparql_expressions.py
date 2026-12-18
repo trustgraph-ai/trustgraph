@@ -761,6 +761,26 @@ class TestBuiltinFunctions:
         result = evaluate_expression(expr, {}, exists_cb=cb)
         assert result is True
 
+    def test_exists_callback_is_scoped_and_reset(self):
+        from rdflib.plugins.sparql.parserutils import CompValue
+        graph = CompValue("BGP")
+        expr = self._make_builtin("EXISTS", graph=graph)
+
+        # Setting exists_cb must not leak after evaluate_expression returns
+        assert evaluate_expression(expr, {}, exists_cb=lambda g, s: False) is False
+        assert evaluate_expression(expr, {}) is True
+
+        # Nested evaluation must restore the outer callback
+        def outer_cb(g, s):
+            inner_res = evaluate_expression(expr, {}, exists_cb=lambda g2, s2: False)
+            assert inner_res is False
+            return True
+
+        and_expr = CompValue(
+            "ConditionalAndExpression", expr=expr, other=[expr]
+        )
+        assert evaluate_expression(and_expr, {}, exists_cb=outer_cb) is True
+
 
 class TestEffectiveBoolean:
 

@@ -13,6 +13,7 @@ class ChunkerRequest:
     document_id: str = ""
     chunk_size: int = 0        # 0 = use service default
     chunk_overlap: int = 0     # 0 = use service default
+    text: str = ""
 
 @dataclass
 class ChunkerResponse:

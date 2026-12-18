@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 from .core.primitives import Error
 from .core.topic import queue
+from .planner import ExecutionPlan, ExecutionPlanStep
 from .user_context import UserContext
 
 ############################################################################
@@ -25,7 +26,8 @@ class PolicyEngineRequest:
     run_id: str = ""
     step_id: str = ""
     evaluation_type: str = ""  # plan-preflight, step-ingress, step-egress, artifact-egress
-    subject: dict = field(default_factory=dict)
+    plan: ExecutionPlan | None = None
+    step: ExecutionPlanStep | None = None
     user_context: UserContext | None = None
 
 @dataclass

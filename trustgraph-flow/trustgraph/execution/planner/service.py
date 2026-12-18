@@ -8,7 +8,7 @@ import json
 import logging
 import uuid
 
-from ... schema import PlannerRequest, PlannerResponse, ExecutionPlanStep, Error
+from ... schema import PlannerRequest, PlannerResponse, ExecutionPlan, ExecutionPlanStep, Error
 from ... base import PlannerService, PromptClientSpec
 
 logger = logging.getLogger(__name__)
@@ -137,8 +137,11 @@ class Processor(PlannerService):
 
         return PlannerResponse(
             run_id=request.run_id,
-            plan_id=plan_id,
-            steps=steps,
+            plan=ExecutionPlan(
+                plan_id=plan_id,
+                goal=request.goal,
+                steps=steps,
+            ),
         )
 
     def parse_plan(self, raw, capabilities):

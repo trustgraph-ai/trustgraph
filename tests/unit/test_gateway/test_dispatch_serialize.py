@@ -8,10 +8,12 @@ from unittest.mock import MagicMock
 from trustgraph.gateway.dispatch.serialize import (
     to_value, to_subgraph, serialize_value,
     serialize_graph_embeddings, serialize_entity_contexts,
+    serialize_processing_metadata, to_criteria,
 )
 from trustgraph.schema import (
     Term, Triple, IRI, LITERAL, Metadata,
     GraphEmbeddings, EntityEmbeddings, EntityContexts, EntityContext,
+    ProcessingMetadata, Criteria,
 )
 
 
@@ -138,3 +140,67 @@ class TestEmbeddingsExportProvenance:
         entity = result["entities"][0]
         assert entity["chunk_id"] == "chunk-7"
         assert entity["rdf_type"] == ["http://example.org/Person"]
+
+
+class TestProcessingMetadataAndCriteria:
+    """Regression tests for serialize_processing_metadata and to_criteria."""
+
+    def test_serialize_processing_metadata_includes_document_id_without_id(self):
+        message = ProcessingMetadata(document_id="doc-123", flow="default")
+
+        result = serialize_processing_metadata(message)
+
+        assert result == {
+            "document-id": "doc-123",
+            "flow": "default",
+            "tags": [],
+        }
+
+    def test_serialize_processing_metadata_omits_empty_document_id_when_id_set(self):
+        message = ProcessingMetadata(id="proc-1", flow="default")
+
+        result = serialize_processing_metadata(message)
+
+        assert "document-id" not in result
+        assert result == {
+            "id": "proc-1",
+            "flow": "default",
+            "tags": [],
+        }
+
+    def test_serialize_processing_metadata_full(self):
+        message = ProcessingMetadata(
+            id="proc-1",
+            document_id="doc-123",
+            time=1700000000,
+            flow="default",
+            collection="col-1",
+            tags=["a", "b"],
+        )
+
+        result = serialize_processing_metadata(message)
+
+        assert result == {
+            "id": "proc-1",
+            "document-id": "doc-123",
+            "time": 1700000000,
+            "flow": "default",
+            "collection": "col-1",
+            "tags": ["a", "b"],
+        }
+
+    def test_to_criteria(self):
+        input_data = [
+            {"key": "tag", "value": "finance", "operator": "eq"},
+            {"key": "kind", "value": "pdf", "operator": "ne"},
+        ]
+
+        result = to_criteria(input_data)
+
+        assert result == [
+            Criteria(key="tag", value="finance", operator="eq"),
+            Criteria(key="kind", value="pdf", operator="ne"),
+        ]
+
+    def test_to_criteria_empty(self):
+        assert to_criteria([]) == []

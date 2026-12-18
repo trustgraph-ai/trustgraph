@@ -1,7 +1,7 @@
 
 import base64
 
-from ... schema import Term, Triple, DocumentMetadata, ProcessingMetadata
+from ... schema import Term, Triple, DocumentMetadata, ProcessingMetadata, Criteria
 from ... messaging.translators.primitives import TermTranslator, TripleTranslator
 
 # Singleton translator instances
@@ -131,7 +131,7 @@ def serialize_processing_metadata(message):
     if message.id:
         ret["id"] = message.id
 
-    if message.id:
+    if message.document_id:
         ret["document-id"] = message.document_id
 
     if message.time:
@@ -173,7 +173,7 @@ def to_processing_metadata(x):
 
 def to_criteria(x):
     return [
-        Critera(v["key"], v["value"], v["operator"])
+        Criteria(v["key"], v["value"], v["operator"])
         for v in x
     ]
 

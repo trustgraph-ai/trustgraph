@@ -1,0 +1,26 @@
+{
+    "plan_id": "plan-test001",
+    "goal": "Summarise Q4 revenue by region",
+    "steps": [
+        {
+            "step_id": "step-1",
+            "capability": "duckdb-query",
+            "action": "query",
+            "depends_on": [],
+            "params": {
+                "schema": "finance",
+                "query": "SELECT region, SUM(revenue) FROM sales WHERE quarter='Q4' GROUP BY region"
+            }
+        },
+        {
+            "step_id": "step-2",
+            "capability": "text-completion",
+            "action": "summarise",
+            "depends_on": ["step-1"],
+            "params": {
+                "instruction": "Summarise the revenue figures by region"
+            }
+        }
+    ],
+    "inputs": {}
+}

@@ -1,0 +1,36 @@
+@prefix sh:          <http://www.w3.org/ns/shacl#> .
+@prefix rdfs:        <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:         <http://www.w3.org/2001/XMLSchema#> .
+@prefix tg-exec:     <https://trustgraph.ai/ontology/exec/> .
+@prefix tg-exec-pol: <https://trustgraph.ai/ontology/exec-pol/> .
+@prefix eval:        <urn:tg:eval:> .
+
+tg-exec-pol:DenyLargePlan a sh:NodeShape ;
+    rdfs:label "Deny plans with more than 10 steps" ;
+    sh:order 10 ;
+    sh:target [
+        a sh:SPARQLTarget ;
+        sh:select """
+            SELECT $this
+            WHERE {
+                $this a tg-exec:ExecutionPlan .
+                $this tg-exec-pol:evaluationType tg-exec-pol:PlanPreflight .
+            }
+        """
+    ] ;
+    sh:rule [
+        a sh:SPARQLRule ;
+        sh:construct """
+            CONSTRUCT {
+                [ a sh:ValidationResult ;
+                  tg-exec-pol:verdict tg-exec-pol:Deny ;
+                  sh:resultMessage ?msg ]
+            }
+            WHERE {
+                $this tg-exec:stepCount ?count .
+                FILTER (?count > 10)
+                BIND(CONCAT("Plan has ", STR(?count),
+                     " steps (limit 10)") AS ?msg)
+            }
+        """
+    ] .

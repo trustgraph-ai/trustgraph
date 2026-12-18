@@ -1171,3 +1171,248 @@ class TestBgpRepeatedVariables:
         assert len(sols_multi) == 1
         assert sols_multi[0]["x"].iri == "http://ex/alice"
         assert sols_multi[0]["name"].value == "Alice"
+
+
+class TestExistsOuterBindings:
+    """Regression tests for propagating outer solution bindings into EXISTS / NOT EXISTS."""
+
+    @staticmethod
+    def _make_age_tc():
+        age_pred = iri("http://ex/age")
+        bonus_pred = iri("http://ex/bonus")
+        default_triples = [
+            make_triple(iri("http://ex/alice"), age_pred, lit("20")),
+            make_triple(iri("http://ex/bob"), age_pred, lit("30")),
+            make_triple(iri("http://ex/charlie"), age_pred, lit("40")),
+        ]
+        graph_triples = {
+            "urn:graph:extra": [
+                make_triple(iri("http://ex/dave"), age_pred, lit("35")),
+            ],
+        }
+        bonus_triples = [
+            make_triple(iri("http://ex/eve"), bonus_pred, lit("45")),
+        ]
+
+        async def mock_query(**kwargs):
+            g = kwargs.get("g")
+            p = kwargs.get("p")
+            s = kwargs.get("s")
+            if g in graph_triples:
+                pool = graph_triples[g]
+            elif p and p.iri == "http://ex/bonus":
+                pool = bonus_triples
+            elif p and p.iri == "http://ex/age":
+                pool = default_triples
+            else:
+                pool = default_triples + bonus_triples
+
+            results = []
+            for t in pool:
+                if s is not None and t.s.iri != s.iri:
+                    continue
+                if p is not None and t.p.iri != p.iri:
+                    continue
+                results.append(t)
+            return results
+
+        return make_tc(query_side_effect=mock_query)
+
+    @pytest.mark.asyncio
+    async def test_filter_exists_with_inner_filter_referencing_outer_variable(self):
+        query = (
+            "SELECT ?x WHERE { "
+            "?x <http://ex/age> ?a . "
+            "FILTER EXISTS { ?y <http://ex/age> ?b . FILTER(?b > ?a) } "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_age_tc(),
+            collection="default",
+        )
+        got = {sol["x"].iri for sol in solutions}
+        assert got == {"http://ex/alice", "http://ex/bob"}
+
+    @pytest.mark.asyncio
+    async def test_filter_not_exists_with_inner_filter_referencing_outer_variable(self):
+        query = (
+            "SELECT ?x WHERE { "
+            "?x <http://ex/age> ?a . "
+            "FILTER NOT EXISTS { ?y <http://ex/age> ?b . FILTER(?b > ?a) } "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_age_tc(),
+            collection="default",
+        )
+        got = {sol["x"].iri for sol in solutions}
+        assert got == {"http://ex/charlie"}
+
+    @pytest.mark.asyncio
+    async def test_nested_exists_propagates_outer_and_middle_bindings(self):
+        query = (
+            "SELECT ?x WHERE { "
+            "?x <http://ex/age> ?a . "
+            "FILTER EXISTS { "
+            "  ?y <http://ex/age> ?b . "
+            "  FILTER(?b > ?a) . "
+            "  FILTER EXISTS { ?z <http://ex/age> ?c . FILTER(?c > ?b) } "
+            "} "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_age_tc(),
+            collection="default",
+        )
+        got = {sol["x"].iri for sol in solutions}
+        assert got == {"http://ex/alice"}
+
+    @pytest.mark.asyncio
+    async def test_exists_with_bind_referencing_outer_variable(self):
+        query = (
+            "SELECT ?x WHERE { "
+            "?x <http://ex/age> ?a . "
+            "FILTER EXISTS { "
+            "  ?y <http://ex/age> ?b . "
+            "  BIND(?b - ?a AS ?diff) . "
+            "  FILTER(?diff >= 20) "
+            "} "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_age_tc(),
+            collection="default",
+        )
+        got = {sol["x"].iri for sol in solutions}
+        assert got == {"http://ex/alice"}
+
+    @pytest.mark.asyncio
+    async def test_exists_with_union_referencing_outer_variable(self):
+        query = (
+            "SELECT ?x WHERE { "
+            "?x <http://ex/age> ?a . "
+            "FILTER EXISTS { "
+            "  { ?y <http://ex/age> ?b . FILTER(?b > ?a) } "
+            "  UNION "
+            "  { ?y <http://ex/bonus> ?b . FILTER(?b > ?a) } "
+            "} "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_age_tc(),
+            collection="default",
+        )
+        got = {sol["x"].iri for sol in solutions}
+        assert got == {"http://ex/alice", "http://ex/bob", "http://ex/charlie"}
+
+    @pytest.mark.asyncio
+    async def test_exists_with_graph_referencing_outer_variable(self):
+        query = (
+            "SELECT ?x WHERE { "
+            "?x <http://ex/age> ?a . "
+            "FILTER EXISTS { "
+            "  GRAPH <urn:graph:extra> { ?y <http://ex/age> ?b . FILTER(?b > ?a) } "
+            "} "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_age_tc(),
+            collection="default",
+        )
+        got = {sol["x"].iri for sol in solutions}
+        assert got == {"http://ex/alice", "http://ex/bob"}
+
+class TestAskQuery:
+    """Regression tests for AskQuery evaluation in the SPARQL algebra evaluator."""
+
+    @pytest.mark.asyncio
+    async def test_ask_empty_store_returns_no_solutions_and_queries_triples_client(self):
+        queries_issued = []
+
+        async def mock_query(**kwargs):
+            queries_issued.append(kwargs)
+            return []
+
+        tc = make_tc(query_side_effect=mock_query)
+        parsed = parse_sparql("ASK { <http://ex/alice> <http://ex/knows> ?o }")
+
+        solutions = await materialise(parsed.algebra, tc, collection="default")
+
+        assert solutions == []
+        assert len(queries_issued) == 1
+        assert queries_issued[0]["s"].iri == "http://ex/alice"
+        assert queries_issued[0]["p"].iri == "http://ex/knows"
+
+    @pytest.mark.asyncio
+    async def test_ask_matching_store_returns_single_solution(self):
+        queries_issued = []
+        triples = [
+            make_triple(iri("http://ex/alice"), iri("http://ex/knows"), iri("http://ex/bob")),
+            make_triple(iri("http://ex/alice"), iri("http://ex/knows"), iri("http://ex/charlie")),
+        ]
+
+        async def mock_query(**kwargs):
+            queries_issued.append(kwargs)
+            return triples
+
+        tc = make_tc(query_side_effect=mock_query)
+        parsed = parse_sparql("ASK { <http://ex/alice> <http://ex/knows> ?o }")
+
+        solutions = await materialise(parsed.algebra, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert len(queries_issued) == 1
+
+    @pytest.mark.asyncio
+    async def test_ask_with_failing_filter_returns_no_solutions(self):
+        triples = [
+            make_triple(iri("http://ex/alice"), iri("http://ex/age"), lit("25")),
+            make_triple(iri("http://ex/bob"), iri("http://ex/age"), lit("30")),
+        ]
+        tc = make_tc(query_return=triples)
+        parsed = parse_sparql(
+            "ASK { ?s <http://ex/age> ?a . FILTER(?a > 100) }"
+        )
+
+        solutions = await materialise(parsed.algebra, tc, collection="default")
+
+        assert solutions == []
+
+    @pytest.mark.asyncio
+    async def test_service_execute_sparql_ask_results(self):
+        from trustgraph.schema import SparqlQueryRequest
+        from trustgraph.query.sparql.service import Processor
+
+        proc = Processor.__new__(Processor)
+        age_triples = [
+            make_triple(iri("http://ex/alice"), iri("http://ex/age"), lit("25")),
+        ]
+
+        empty_resp = await proc.execute_sparql(
+            SparqlQueryRequest(query="ASK { ?s <http://ex/age> ?a }"),
+            lambda _name: make_tc(query_return=[]),
+        )
+        assert empty_resp.query_type == "ask"
+        assert empty_resp.ask_result is False
+
+        match_resp = await proc.execute_sparql(
+            SparqlQueryRequest(query="ASK { ?s <http://ex/age> ?a }"),
+            lambda _name: make_tc(query_return=age_triples),
+        )
+        assert match_resp.query_type == "ask"
+        assert match_resp.ask_result is True
+
+        filtered_resp = await proc.execute_sparql(
+            SparqlQueryRequest(
+                query="ASK { ?s <http://ex/age> ?a . FILTER(?a > 100) }"
+            ),
+            lambda _name: make_tc(query_return=age_triples),
+        )
+        assert filtered_resp.query_type == "ask"
+        assert filtered_resp.ask_result is False

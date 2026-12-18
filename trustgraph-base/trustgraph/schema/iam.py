@@ -16,8 +16,10 @@ class UserInput:
     # Only populated on create-user; never on update-user.
     password: str = ""
     roles: list[str] = field(default_factory=list)
-    enabled: bool = True
-    must_change_password: bool = False
+    # None means "not supplied" so update-user can preserve existing flags;
+    # create-user defaults enabled to True and must_change_password to False.
+    enabled: bool | None = None
+    must_change_password: bool | None = None
 
 
 @dataclass
@@ -37,7 +39,9 @@ class UserRecord:
 class WorkspaceInput:
     id: str = ""
     name: str = ""
-    enabled: bool = True
+    # None means "not supplied" so update-workspace can preserve existing
+    # state; create-workspace defaults enabled to True.
+    enabled: bool | None = None
 
 
 @dataclass

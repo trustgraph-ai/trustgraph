@@ -10,6 +10,7 @@ class ChunkerRequestTranslator(MessageTranslator):
             document_id=data.get("document_id", ""),
             chunk_size=data.get("chunk_size", 0),
             chunk_overlap=data.get("chunk_overlap", 0),
+            text=data.get("text", ""),
         )
 
     def encode(self, obj: ChunkerRequest) -> Dict[str, Any]:
@@ -17,6 +18,7 @@ class ChunkerRequestTranslator(MessageTranslator):
             "document_id": obj.document_id,
             "chunk_size": obj.chunk_size,
             "chunk_overlap": obj.chunk_overlap,
+            "text": obj.text,
         }
 
 

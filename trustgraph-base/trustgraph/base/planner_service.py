@@ -82,7 +82,7 @@ class PlannerService(FlowProcessor):
             ).observe(time.monotonic() - t0)
             __class__.plan_step_count_metric.labels(
                 processor=self.id,
-            ).observe(len(response.steps))
+            ).observe(len(response.plan.steps) if response.plan else 0)
 
             logger.debug("Sending planner response...")
             await flow("response").send(response, properties={"id": id})

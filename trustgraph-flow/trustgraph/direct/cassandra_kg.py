@@ -669,12 +669,30 @@ class EntityCentricKnowledgeGraph:
         if count % 50 != 0:
             await async_execute(self.session, batch)
 
+        version_map = await self.get_version_map(collection)
+        for named_graph in version_map:
+            await async_execute(
+                self.session,
+                f"DELETE FROM {self.graph_version_log_table} "
+                "WHERE collection = %s AND named_graph = %s",
+                (collection, named_graph)
+            )
+
+        await async_execute(
+            self.session,
+            f"DELETE FROM {self.graph_versions_table} WHERE collection = %s",
+            (collection,)
+        )
+
         await async_execute(
             self.session,
             f"DELETE FROM {self.collection_metadata_table} WHERE collection = %s",
             (collection,)
         )
-        logger.info(f"Deleted collection {collection}: {len(entities)} entity partitions, {len(quads)} quads")
+        logger.info(
+            f"Deleted collection {collection}: {len(entities)} entity partitions, "
+            f"{len(quads)} quads, {len(version_map)} versioned graphs"
+        )
 
     # ========================================================================
     # Version management
