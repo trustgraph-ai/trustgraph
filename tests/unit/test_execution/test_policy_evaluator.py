@@ -8,7 +8,8 @@ from trustgraph.schema import (
     ExecutionPlanStep,
 )
 from trustgraph.execution.policy.evaluator import (
-    TG_UC, CONTEXT_IRI, build_eval_graph, parse_rules, evaluate_rules,
+    TG_UC, TG_EXEC, CONTEXT_IRI, SUBJECT_IRI,
+    build_eval_graph, parse_rules, evaluate_rules,
 )
 
 
@@ -111,3 +112,104 @@ class TestEvaluateRules:
         )
         assert result["verdict"] == "DENY"
         assert result["message"] == "revoked write"
+
+
+EGRESS_RULES = """
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tg-exec: <https://trustgraph.ai/ontology/exec/> .
+@prefix tg-exec-pol: <https://trustgraph.ai/ontology/exec-pol/> .
+@prefix ex: <http://example.org/> .
+
+ex:deny-tabular-from-duckdb a sh:NodeShape ;
+    sh:target [ a sh:SPARQLTarget ; sh:select "SELECT $this WHERE { }" ] ;
+    sh:rule [ a sh:SPARQLRule ; sh:construct '''
+        CONSTRUCT {
+            [ a sh:ValidationResult ;
+              tg-exec-pol:verdict tg-exec-pol:Deny ;
+              sh:resultMessage "duckdb tabular output blocked" ]
+        }
+        WHERE {
+            eval:subject tg-exec:invokesCapability ?cap .
+            ?cap tg-exec:capabilityId "duckdb-query" .
+            eval:subject tg-exec:outputArtifactType tg-exec:TabularArtifact .
+        }
+    ''' ] .
+"""
+
+
+class TestStepEgressGraph:
+
+    def test_output_port_added_to_graph(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="duckdb-query",
+            output_port="data", output_artifact_type="TabularArtifact",
+        )
+        g = build_eval_graph("step-egress", None, step, None)
+        ports = list(g.objects(SUBJECT_IRI, TG_EXEC.outputPort))
+        assert len(ports) == 1
+        assert str(ports[0]) == "data"
+
+    def test_artifact_type_mapped_to_iri(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="duckdb-query",
+            output_port="data", output_artifact_type="TabularArtifact",
+        )
+        g = build_eval_graph("step-egress", None, step, None)
+        types = list(g.objects(SUBJECT_IRI, TG_EXEC.outputArtifactType))
+        assert len(types) == 1
+        assert types[0] == TG_EXEC.TabularArtifact
+
+    def test_unknown_artifact_type_stored_as_literal(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="x",
+            output_port="out", output_artifact_type="CustomThing",
+        )
+        g = build_eval_graph("step-egress", None, step, None)
+        types = list(g.objects(SUBJECT_IRI, TG_EXEC.outputArtifactType))
+        assert len(types) == 1
+        assert str(types[0]) == "CustomThing"
+
+    def test_no_output_fields_when_empty(self):
+        step = ExecutionPlanStep(step_id="s1", capability="x")
+        g = build_eval_graph("step-egress", None, step, None)
+        assert len(list(g.objects(SUBJECT_IRI, TG_EXEC.outputPort))) == 0
+        assert len(list(
+            g.objects(SUBJECT_IRI, TG_EXEC.outputArtifactType),
+        )) == 0
+
+
+class TestStepEgressRules:
+
+    def test_deny_duckdb_tabular_output(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="duckdb-query",
+            output_port="data", output_artifact_type="TabularArtifact",
+        )
+        result = evaluate_rules(
+            parse_rules(EGRESS_RULES), "step-egress",
+            None, step, None,
+        )
+        assert result["verdict"] == "DENY"
+        assert result["message"] == "duckdb tabular output blocked"
+
+    def test_allow_different_capability(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="text-gen",
+            output_port="data", output_artifact_type="TabularArtifact",
+        )
+        result = evaluate_rules(
+            parse_rules(EGRESS_RULES), "step-egress",
+            None, step, None,
+        )
+        assert result["verdict"] == "ALLOW"
+
+    def test_allow_different_artifact_type(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="duckdb-query",
+            output_port="text", output_artifact_type="TextBlobArtifact",
+        )
+        result = evaluate_rules(
+            parse_rules(EGRESS_RULES), "step-egress",
+            None, step, None,
+        )
+        assert result["verdict"] == "ALLOW"

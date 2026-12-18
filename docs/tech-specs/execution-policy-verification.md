@@ -34,7 +34,7 @@ Rules are SHACL-AF shapes (Turtle), loaded from config per workspace.
 |---|---|---|---|
 | plan-preflight | After planner, before execution | `{type: "ExecutionPlan", step-count, goal}` | Yes |
 | step-ingress | Before each step dispatches | `{type: "Step", capability}` | Yes |
-| step-egress | After step completes | (not defined) | No |
+| step-egress | On first chunk per output port | `{type: "Step", capability, outputPort, outputArtifactType}` | Yes (phase 1: ALLOW/DENY) |
 | artifact-egress | Before artifact forwarded downstream | (not defined) | No |
 
 **What works today:**

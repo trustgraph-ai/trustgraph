@@ -518,6 +518,7 @@ class Processor(FlowProcessor):
 
         finalized = set()
         seen_outputs = defaultdict(set)
+        egress_verdicts = {}
         terminal_done = set()
         sessions = {}
         policy = flow("policy-request")
@@ -713,6 +714,36 @@ class Processor(FlowProcessor):
                     for output_name, entry in artifacts.items():
 
                         seen_outputs[step_id].add(output_name)
+
+                        if policy:
+                            egress_key = (step_id, output_name)
+                            if egress_key not in egress_verdicts:
+                                artifact_type = (
+                                    entry.get("artifact-type", "")
+                                    if isinstance(entry, dict) else ""
+                                )
+                                egress = await policy.evaluate(
+                                    run_id=run_id,
+                                    step_id=step_id,
+                                    evaluation_type="step-egress",
+                                    step=ExecutionPlanStep(
+                                        step_id=step_id,
+                                        capability=capability,
+                                        output_port=output_name,
+                                        output_artifact_type=artifact_type,
+                                    ),
+                                    user_context=user_context,
+                                )
+                                egress_verdicts[egress_key] = egress.verdict
+                                if egress.verdict == "DENY":
+                                    raise RuntimeError(
+                                        f"Step output denied by egress "
+                                        f"policy: {egress.message}"
+                                    )
+                            elif egress_verdicts[egress_key] == "DENY":
+                                raise RuntimeError(
+                                    "Step output denied by egress policy"
+                                )
 
                         transform = output_transforms.get(
                             (step_id, output_name),
