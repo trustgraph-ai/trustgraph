@@ -233,6 +233,17 @@ def _build_step_subject(g, step):
         g.add((cap_iri, TG_EXEC.capabilityId, Literal(step.capability)))
     if step.action:
         g.add((SUBJECT_IRI, TG_EXEC.action, Literal(step.action)))
+    if step.output_port:
+        g.add((SUBJECT_IRI, TG_EXEC.outputPort, Literal(step.output_port)))
+    if step.output_artifact_type:
+        art_iri = ARTIFACT_TYPE_MAP.get(step.output_artifact_type)
+        if art_iri:
+            g.add((SUBJECT_IRI, TG_EXEC.outputArtifactType, art_iri))
+        else:
+            g.add((
+                SUBJECT_IRI, TG_EXEC.outputArtifactType,
+                Literal(step.output_artifact_type),
+            ))
     for dep in step.depends_on:
         g.add((SUBJECT_IRI, TG_EXEC.dependsOn, Literal(dep)))
     for key, value in step.params.items():

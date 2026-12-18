@@ -18,6 +18,9 @@ class ExecutionPlanStep:
     params: dict = field(default_factory=dict)
     output_transforms: dict = field(default_factory=dict)
     input_transforms: dict = field(default_factory=dict)
+    # Populated only for step-egress policy evaluation
+    output_port: str = ""
+    output_artifact_type: str = ""
 
 @dataclass
 class ExecutionPlan:
