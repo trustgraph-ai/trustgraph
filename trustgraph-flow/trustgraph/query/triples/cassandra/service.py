@@ -115,10 +115,14 @@ def deserialize_term(term_dict):
             datatype=term_dict.get("datatype", ""),
             language=term_dict.get("language", "")
         )
+    elif term_type == BLANK:
+        return Term(type=BLANK, id=term_dict.get("id", ""))
     elif term_type == TRIPLE:
         # Recursive for nested triples
         nested = term_dict.get("triple")
-        if nested:
+        if isinstance(nested, str):
+            nested = json.loads(nested)
+        if isinstance(nested, dict):
             return Term(
                 type=TRIPLE,
                 triple=Triple(
