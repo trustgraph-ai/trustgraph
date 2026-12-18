@@ -21,6 +21,7 @@ default_temperature = 0.0
 default_max_output = 2048
 default_base_url = os.getenv("VLLM_BASE_URL")
 default_model = "TheBloke/Mistral-7B-v0.1-AWQ"
+default_api = "chat"
 
 if default_base_url == "" or default_base_url is None:
     default_base_url = "http://vllm-service:8899/v1"
@@ -33,6 +34,10 @@ class Processor(LlmService):
         temperature = params.get("temperature", default_temperature)
         max_output = params.get("max_output", default_max_output)
         model = params.get("model", default_model)
+        api = params.get("api", default_api)
+
+        if api not in ("chat", "completions"):
+            raise ValueError(f"Unknown vLLM API: {api}")
 
         super(Processor, self).__init__(
             **params | {
@@ -40,6 +45,7 @@ class Processor(LlmService):
                 "max_output": max_output,
                 "url": base_url,
                 "model": model,
+                "api": api,
             }
         )
 
@@ -47,11 +53,38 @@ class Processor(LlmService):
         self.temperature = temperature
         self.max_output = max_output
         self.default_model = model
+        self.api = api
 
         self.session = aiohttp.ClientSession()
 
-        logger.info(f"Using vLLM service at {base_url}")
+        logger.info(f"Using vLLM service at {base_url}, {api} API")
         logger.info("vLLM LLM service initialized")
+
+    def _endpoint(self):
+        # The chat API applies the model's chat template, which
+        # instruction-tuned models need to answer rather than continue the
+        # text. The completions API sends the text as is, for base models
+        # that have no chat template.
+        if self.api == "chat":
+            return f"{self.base_url.rstrip('/')}/chat/completions"
+        return f"{self.base_url.rstrip('/')}/completions"
+
+    def _input(self, system, prompt):
+        if self.api == "chat":
+            messages = []
+            if system:
+                messages.append({"role": "system", "content": system})
+            messages.append({"role": "user", "content": prompt})
+            return {"messages": messages}
+        return {"prompt": system + "\n\n" + prompt}
+
+    def _text(self, choice):
+        # A chat reply carries its text in message.content (delta.content
+        # when streaming); a completion carries it in text.
+        if self.api == "chat":
+            part = choice.get("message") or choice.get("delta") or {}
+            return part.get("content") or ""
+        return choice.get("text") or ""
 
     async def generate_content(
         self, system, prompt, model=None, temperature=None,
@@ -72,7 +105,7 @@ class Processor(LlmService):
 
         request = {
             "model": model_name,
-            "prompt": system + "\n\n" + prompt,
+            **self._input(system, prompt),
             "max_tokens": self.max_output,
             "temperature": effective_temperature,
         }
@@ -89,7 +122,7 @@ class Processor(LlmService):
 
         try:
 
-            url = f"{self.base_url.rstrip('/')}/completions"
+            url = self._endpoint()
 
             async with self.session.post(
                     url,
@@ -108,7 +141,7 @@ class Processor(LlmService):
             
             inputtokens = resp["usage"]["prompt_tokens"]
             outputtokens = resp["usage"]["completion_tokens"]
-            ans = resp["choices"][0]["text"]
+            ans = self._text(resp["choices"][0])
             logger.info(f"Input Tokens: {inputtokens}")
             logger.info(f"Output Tokens: {outputtokens}")
             logger.debug(f"LLM response: {ans}")
@@ -172,7 +205,7 @@ class Processor(LlmService):
 
         request = {
             "model": model_name,
-            "prompt": system + "\n\n" + prompt,
+            **self._input(system, prompt),
             "max_tokens": self.max_output,
             "temperature": effective_temperature,
             "stream": True,
@@ -190,7 +223,7 @@ class Processor(LlmService):
             logger.debug("Structured output enabled (streaming)")
 
         try:
-            url = f"{self.base_url.rstrip('/')}/completions"
+            url = self._endpoint()
 
             total_input_tokens = 0
             total_output_tokens = 0
@@ -227,10 +260,10 @@ class Processor(LlmService):
 
                             # Extract text from chunk
                             if 'choices' in chunk_data and len(chunk_data['choices']) > 0:
-                                choice = chunk_data['choices'][0]
-                                if 'text' in choice and choice['text']:
+                                text = self._text(chunk_data['choices'][0])
+                                if text:
                                     yield LlmChunk(
-                                        text=choice['text'],
+                                        text=text,
                                         in_token=None,
                                         out_token=None,
                                         model=model_name,
@@ -290,6 +323,15 @@ class Processor(LlmService):
             type=int,
             default=default_max_output,
             help=f'LLM max output tokens (default: {default_max_output})'
+        )
+
+        parser.add_argument(
+            '--api',
+            choices=["chat", "completions"],
+            default=default_api,
+            help='vLLM API to call: chat applies the model\'s chat template '
+            '(for instruction-tuned models); completions sends the prompt '
+            f'as plain text (for base models) (default: {default_api})'
         )
 
 def run():
