@@ -7,8 +7,13 @@ import asyncio
 import pytest
 from unittest.mock import MagicMock, patch, AsyncMock
 
-from trustgraph.query.triples.cassandra.service import Processor, create_term
-from trustgraph.schema import Term, IRI, LITERAL
+from trustgraph.query.triples.cassandra.service import (
+    Processor,
+    create_term,
+    deserialize_term,
+    serialize_triple,
+)
+from trustgraph.schema import Term, Triple, IRI, LITERAL, TRIPLE, BLANK
 
 
 class TestCassandraQueryProcessor:
@@ -978,3 +983,71 @@ class TestCassandraHandleDelete:
             dtype='',
             lang='',
         )
+
+
+class TestCassandraTripleDeserialization:
+    """Round-trip tests for serialize_triple -> create_term / deserialize_term."""
+
+    def test_round_trip_doubly_nested_rdf_star_triple(self):
+        """Doubly-nested RDF-star triples must survive serialize_triple -> create_term."""
+        inner = Triple(
+            s=Term(type=IRI, iri="http://example.com/alice"),
+            p=Term(type=IRI, iri="http://example.com/likes"),
+            o=Term(type=LITERAL, value="coffee", language="en"),
+        )
+        outer = Triple(
+            s=Term(type=TRIPLE, triple=inner),
+            p=Term(type=IRI, iri="http://example.com/source"),
+            o=Term(type=IRI, iri="http://example.com/doc1"),
+        )
+
+        serialized = serialize_triple(outer)
+        result = create_term(serialized, term_type='t')
+
+        assert result.type == TRIPLE
+        assert result.triple is not None
+        assert result.triple.p == Term(type=IRI, iri="http://example.com/source")
+        assert result.triple.o == Term(type=IRI, iri="http://example.com/doc1")
+
+        nested_term = result.triple.s
+        assert nested_term.type == TRIPLE
+        assert nested_term.triple is not None
+        assert nested_term.triple.s == Term(type=IRI, iri="http://example.com/alice")
+        assert nested_term.triple.p == Term(type=IRI, iri="http://example.com/likes")
+        assert nested_term.triple.o == Term(type=LITERAL, value="coffee", language="en")
+
+    def test_round_trip_quoted_triple_with_blank_node(self):
+        """Blank nodes inside quoted triples must round-trip as BLANK terms."""
+        quoted = Triple(
+            s=Term(type=BLANK, id="b1"),
+            p=Term(type=IRI, iri="http://example.com/knows"),
+            o=Term(type=IRI, iri="http://example.com/bob"),
+        )
+
+        serialized = serialize_triple(quoted)
+        result = create_term(serialized, term_type='t')
+
+        assert result.type == TRIPLE
+        assert result.triple is not None
+        assert result.triple.s.type == BLANK
+        assert result.triple.s.id == "b1"
+        assert result.triple.p == Term(type=IRI, iri="http://example.com/knows")
+        assert result.triple.o == Term(type=IRI, iri="http://example.com/bob")
+
+    def test_deserialize_term_nested_triple_dict_format(self):
+        """deserialize_term still handles pre-parsed dict payloads for nested triples."""
+        term_dict = {
+            "type": TRIPLE,
+            "triple": {
+                "s": {"type": BLANK, "id": "b2"},
+                "p": {"type": IRI, "iri": "http://example.com/p"},
+                "o": {"type": LITERAL, "value": "val"},
+            },
+        }
+
+        result = deserialize_term(term_dict)
+
+        assert result.type == TRIPLE
+        assert result.triple.s == Term(type=BLANK, id="b2")
+        assert result.triple.p == Term(type=IRI, iri="http://example.com/p")
+        assert result.triple.o == Term(type=LITERAL, value="val")
