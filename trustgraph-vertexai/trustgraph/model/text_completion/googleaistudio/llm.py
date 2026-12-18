@@ -144,8 +144,11 @@ class Processor(LlmService):
             )
 
             resp = response.text
-            inputtokens = int(response.usage_metadata.prompt_token_count)
-            outputtokens = int(response.usage_metadata.candidates_token_count)
+            usage = getattr(response, 'usage_metadata', None)
+            prompt_tokens = getattr(usage, 'prompt_token_count', None)
+            candidates_tokens = getattr(usage, 'candidates_token_count', None)
+            inputtokens = int(prompt_tokens) if prompt_tokens is not None else 0
+            outputtokens = int(candidates_tokens) if candidates_tokens is not None else 0
             logger.debug(f"LLM response: {resp}")
             logger.info(f"Input Tokens: {inputtokens}")
             logger.info(f"Output Tokens: {outputtokens}")
@@ -254,11 +257,14 @@ class Processor(LlmService):
                     )
 
                 # Accumulate token counts if available
-                if hasattr(chunk, 'usage_metadata'):
-                    if hasattr(chunk.usage_metadata, 'prompt_token_count'):
-                        total_input_tokens = int(chunk.usage_metadata.prompt_token_count)
-                    if hasattr(chunk.usage_metadata, 'candidates_token_count'):
-                        total_output_tokens = int(chunk.usage_metadata.candidates_token_count)
+                usage = getattr(chunk, 'usage_metadata', None)
+                if usage is not None:
+                    prompt_tokens = getattr(usage, 'prompt_token_count', None)
+                    if prompt_tokens is not None:
+                        total_input_tokens = int(prompt_tokens)
+                    candidates_tokens = getattr(usage, 'candidates_token_count', None)
+                    if candidates_tokens is not None:
+                        total_output_tokens = int(candidates_tokens)
 
             # Send final chunk with token counts
             yield LlmChunk(
