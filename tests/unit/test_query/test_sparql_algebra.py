@@ -870,6 +870,132 @@ class TestAggregates:
         )
         assert await self.run(query, []) == []
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("aggregate, expected", [
+        ("MIN(?v)", "-5"),
+        ("MAX(?v)", "10"),
+    ])
+    async def test_min_max_numeric_literals_order_numerically(
+        self, aggregate, expected,
+    ):
+        rows = [
+            make_triple(iri("http://ex/a"), iri("http://ex/val"), lit("2")),
+            make_triple(iri("http://ex/b"), iri("http://ex/val"), lit("10")),
+            make_triple(iri("http://ex/c"), iri("http://ex/val"), lit("-5")),
+        ]
+        query = (
+            f"SELECT ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/val> ?v }"
+        )
+        assert await self.single_value(query, rows) == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("aggregate, expected", [
+        ("MIN(?v)", "2"),
+        ("MAX(?v)", "10"),
+    ])
+    async def test_min_max_positive_numeric_literals_not_lexicographic(
+        self, aggregate, expected,
+    ):
+        rows = [
+            make_triple(iri("http://ex/a"), iri("http://ex/val"), lit("2")),
+            make_triple(iri("http://ex/b"), iri("http://ex/val"), lit("10")),
+        ]
+        query = (
+            f"SELECT ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/val> ?v }"
+        )
+        assert await self.single_value(query, rows) == expected
+
+    @pytest.mark.asyncio
+    async def test_count_var_ignores_unbound_rows_while_count_star_includes_all(
+        self,
+    ):
+        type_pred = iri("http://ex/type")
+        nick_pred = iri("http://ex/nick")
+        person = iri("http://ex/Person")
+
+        type_triples = [
+            make_triple(iri("http://ex/p1"), type_pred, person),
+            make_triple(iri("http://ex/p2"), type_pred, person),
+            make_triple(iri("http://ex/p3"), type_pred, person),
+        ]
+        nick_triples = [
+            make_triple(iri("http://ex/p1"), nick_pred, lit("Al")),
+            make_triple(iri("http://ex/p2"), nick_pred, lit("Bo")),
+        ]
+
+        async def mock_query(**kwargs):
+            p = kwargs.get("p")
+            if p and p.iri == "http://ex/type":
+                return type_triples
+            if p and p.iri == "http://ex/nick":
+                return nick_triples
+            return []
+
+        query = (
+            "SELECT (COUNT(*) AS ?all) (COUNT(?opt) AS ?bound) "
+            "WHERE { "
+            "  ?s <http://ex/type> <http://ex/Person> . "
+            "  OPTIONAL { ?s <http://ex/nick> ?opt } "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            make_tc(query_side_effect=mock_query),
+            collection="default",
+        )
+        assert len(solutions) == 1
+        assert solutions[0]["all"].value == "3"
+        assert solutions[0]["bound"].value == "2"
+
+    @pytest.mark.asyncio
+    async def test_count_var_all_unbound_returns_zero(self):
+        type_pred = iri("http://ex/type")
+        person = iri("http://ex/Person")
+
+        type_triples = [
+            make_triple(iri("http://ex/p1"), type_pred, person),
+            make_triple(iri("http://ex/p2"), type_pred, person),
+        ]
+
+        async def mock_query(**kwargs):
+            p = kwargs.get("p")
+            if p and p.iri == "http://ex/type":
+                return type_triples
+            return []
+
+        query = (
+            "SELECT (COUNT(*) AS ?all) (COUNT(?opt) AS ?bound) "
+            "(COUNT(DISTINCT ?opt) AS ?dbound) "
+            "WHERE { "
+            "  ?s <http://ex/type> <http://ex/Person> . "
+            "  OPTIONAL { ?s <http://ex/nick> ?opt } "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            make_tc(query_side_effect=mock_query),
+            collection="default",
+        )
+        assert len(solutions) == 1
+        assert solutions[0]["all"].value == "2"
+        assert solutions[0]["bound"].value == "0"
+        assert solutions[0]["dbound"].value == "0"
+
+    @pytest.mark.asyncio
+    async def test_count_distinct_star_counts_distinct_solutions(self):
+        rows = [
+            make_triple(iri("http://ex/p1"), iri("http://ex/age"), lit("10")),
+            make_triple(iri("http://ex/p1"), iri("http://ex/age"), lit("10")),
+            make_triple(iri("http://ex/p2"), iri("http://ex/age"), lit("20")),
+        ]
+        query = (
+            "SELECT (COUNT(DISTINCT *) AS ?n) "
+            "WHERE { ?s <http://ex/age> ?a }"
+        )
+        assert await self.single_value(query, rows) == "2"
+
 
 class TestGroupConcat:
     """GROUP_CONCAT over real parsed SPARQL, as the query service runs it."""
