@@ -227,6 +227,22 @@ class TestBuiltinFunctions:
         assert result.type == IRI
         assert result.iri == XSD + "integer"
 
+    def test_datatype_lang_tagged(self):
+        from rdflib.term import Variable
+        expr = self._make_builtin("DATATYPE", arg=Variable("x"))
+        result = evaluate_expression(
+            expr, {"x": lit("bonjour", language="fr")}
+        )
+        assert result.type == IRI
+        assert result.iri == "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
+
+    def test_datatype_plain_literal(self):
+        from rdflib.term import Variable
+        expr = self._make_builtin("DATATYPE", arg=Variable("x"))
+        result = evaluate_expression(expr, {"x": lit("hello")})
+        assert result.type == IRI
+        assert result.iri == XSD + "string"
+
     def test_strlen(self):
         from rdflib.term import Variable
         expr = self._make_builtin("STRLEN", arg=Variable("x"))
@@ -342,6 +358,28 @@ class TestBuiltinFunctions:
                                   length=None)
         result = evaluate_expression(expr, {"x": lit("hello")})
         assert result is None
+
+    def test_substr_negative_length(self):
+        from rdflib.term import Variable
+        from rdflib import Literal
+        expr = self._make_builtin("SUBSTR",
+                                  arg=Variable("x"),
+                                  start=Literal(2),
+                                  length=Literal(-3))
+        result = evaluate_expression(expr, {"x": lit("abcdef")})
+        assert result.type == LITERAL
+        assert result.value == ""
+
+    def test_substr_zero_length(self):
+        from rdflib.term import Variable
+        from rdflib import Literal
+        expr = self._make_builtin("SUBSTR",
+                                  arg=Variable("x"),
+                                  start=Literal(2),
+                                  length=Literal(0))
+        result = evaluate_expression(expr, {"x": lit("abcdef")})
+        assert result.type == LITERAL
+        assert result.value == ""
 
     def test_year(self):
         from rdflib.term import Variable
@@ -611,6 +649,19 @@ class TestBuiltinFunctions:
         expr = self._make_builtin("LANGMATCHES",
                                   arg1=Literal("fr"), arg2=Literal("en"))
         assert evaluate_expression(expr, {}) is False
+
+    def test_langmatches_subtag_boundary(self):
+        from rdflib import Literal
+        for tag, rng, expected in [
+            ("es", "e", False),
+            ("english", "en", False),
+            ("en-GB", "en", True),
+            ("EN-us", "en-US", True),
+            ("en", "", False),
+        ]:
+            expr = self._make_builtin("LANGMATCHES",
+                                      arg1=Literal(tag), arg2=Literal(rng))
+            assert evaluate_expression(expr, {}) is expected
 
     def test_iri_constructor(self):
         from rdflib.term import Variable
