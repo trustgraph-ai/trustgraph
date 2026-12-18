@@ -708,5 +708,154 @@ class TestGoogleAIStudioStreamingStructuredOutput(IsolatedAsyncioTestCase):
         assert config.response_schema is None
 
 
+class TestGoogleAIStudioUsageMetadataNone(IsolatedAsyncioTestCase):
+    """Token counts in usage_metadata may be None on intermediate stream chunks
+    or omitted on responses; conversion to int must guard against None."""
+
+    def _make_processor(self, mock_genai_class):
+        mock_client = MagicMock()
+        mock_genai_class.return_value = mock_client
+
+        processor = Processor(
+            model='gemini-2.0-flash-001',
+            api_key='test-api-key',
+            temperature=0.0,
+            max_output=8192,
+            concurrency=1,
+            taskgroup=AsyncMock(),
+            id='test-processor',
+        )
+        return processor, mock_client
+
+    @patch('trustgraph.model.text_completion.googleaistudio.llm.genai.Client')
+    @patch('trustgraph.base.async_processor.AsyncProcessor.__init__', return_value=None)
+    @patch('trustgraph.base.llm_service.LlmService.__init__', return_value=None)
+    async def test_stream_intermediate_chunks_with_none_token_counts(
+        self, mock_llm_init, mock_async_init, mock_genai_class
+    ):
+        processor, mock_client = self._make_processor(mock_genai_class)
+
+        chunk1 = MagicMock()
+        chunk1.text = "Hello "
+        chunk1.usage_metadata = MagicMock(
+            prompt_token_count=12,
+            candidates_token_count=None,
+        )
+
+        chunk2 = MagicMock()
+        chunk2.text = "world"
+        chunk2.usage_metadata = MagicMock(
+            prompt_token_count=None,
+            candidates_token_count=None,
+        )
+
+        chunk3 = MagicMock()
+        chunk3.text = "!"
+        chunk3.usage_metadata = MagicMock(
+            prompt_token_count=12,
+            candidates_token_count=7,
+        )
+
+        mock_client.models.generate_content_stream.return_value = [
+            chunk1, chunk2, chunk3,
+        ]
+
+        chunks = [
+            c async for c in processor.generate_content_stream(
+                "System", "Prompt"
+            )
+        ]
+
+        assert [c.text for c in chunks[:-1]] == ["Hello ", "world", "!"]
+        assert all(not c.is_final for c in chunks[:-1])
+        assert chunks[-1].is_final is True
+        assert chunks[-1].in_token == 12
+        assert chunks[-1].out_token == 7
+
+    @patch('trustgraph.model.text_completion.googleaistudio.llm.genai.Client')
+    @patch('trustgraph.base.async_processor.AsyncProcessor.__init__', return_value=None)
+    @patch('trustgraph.base.llm_service.LlmService.__init__', return_value=None)
+    async def test_stream_preserves_prior_token_count_when_later_chunk_is_none(
+        self, mock_llm_init, mock_async_init, mock_genai_class
+    ):
+        processor, mock_client = self._make_processor(mock_genai_class)
+
+        chunk1 = MagicMock()
+        chunk1.text = "Part 1"
+        chunk1.usage_metadata = MagicMock(
+            prompt_token_count=15,
+            candidates_token_count=None,
+        )
+
+        chunk2 = MagicMock()
+        chunk2.text = " Part 2"
+        chunk2.usage_metadata = None
+
+        chunk3 = MagicMock()
+        chunk3.text = ""
+        chunk3.usage_metadata = MagicMock(
+            prompt_token_count=None,
+            candidates_token_count=9,
+        )
+
+        mock_client.models.generate_content_stream.return_value = [
+            chunk1, chunk2, chunk3,
+        ]
+
+        chunks = [
+            c async for c in processor.generate_content_stream(
+                "System", "Prompt"
+            )
+        ]
+
+        assert [c.text for c in chunks[:-1]] == ["Part 1", " Part 2"]
+        assert chunks[-1].is_final is True
+        assert chunks[-1].in_token == 15
+        assert chunks[-1].out_token == 9
+
+    @patch('trustgraph.model.text_completion.googleaistudio.llm.genai.Client')
+    @patch('trustgraph.base.async_processor.AsyncProcessor.__init__', return_value=None)
+    @patch('trustgraph.base.llm_service.LlmService.__init__', return_value=None)
+    async def test_generate_content_handles_none_usage_metadata_fields(
+        self, mock_llm_init, mock_async_init, mock_genai_class
+    ):
+        processor, mock_client = self._make_processor(mock_genai_class)
+
+        mock_response = MagicMock()
+        mock_response.text = "Partial metadata response"
+        mock_response.usage_metadata = MagicMock(
+            prompt_token_count=None,
+            candidates_token_count=None,
+        )
+        mock_client.models.generate_content.return_value = mock_response
+
+        result = await processor.generate_content("System", "Prompt")
+
+        assert isinstance(result, LlmResult)
+        assert result.text == "Partial metadata response"
+        assert result.in_token == 0
+        assert result.out_token == 0
+
+    @patch('trustgraph.model.text_completion.googleaistudio.llm.genai.Client')
+    @patch('trustgraph.base.async_processor.AsyncProcessor.__init__', return_value=None)
+    @patch('trustgraph.base.llm_service.LlmService.__init__', return_value=None)
+    async def test_generate_content_handles_none_usage_metadata_object(
+        self, mock_llm_init, mock_async_init, mock_genai_class
+    ):
+        processor, mock_client = self._make_processor(mock_genai_class)
+
+        mock_response = MagicMock()
+        mock_response.text = "No metadata response"
+        mock_response.usage_metadata = None
+        mock_client.models.generate_content.return_value = mock_response
+
+        result = await processor.generate_content("System", "Prompt")
+
+        assert isinstance(result, LlmResult)
+        assert result.text == "No metadata response"
+        assert result.in_token == 0
+        assert result.out_token == 0
+
+
 if __name__ == '__main__':
     pytest.main([__file__])
