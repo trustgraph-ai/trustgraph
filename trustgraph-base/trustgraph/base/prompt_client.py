@@ -41,29 +41,29 @@ class PromptClient:
             if resp.error:
                 raise RuntimeError(resp.error.message)
 
-            if resp.text:
-                return PromptResult(
-                    response_type="text",
-                    text=resp.text,
-                    in_token=resp.in_token,
-                    out_token=resp.out_token,
-                    model=resp.model,
-                )
+            if resp.object:
+                parsed = json.loads(resp.object)
 
-            parsed = json.loads(resp.object)
+                if isinstance(parsed, list):
+                    return PromptResult(
+                        response_type="jsonl",
+                        objects=parsed,
+                        in_token=resp.in_token,
+                        out_token=resp.out_token,
+                        model=resp.model,
+                    )
 
-            if isinstance(parsed, list):
                 return PromptResult(
-                    response_type="jsonl",
-                    objects=parsed,
+                    response_type="json",
+                    object=parsed,
                     in_token=resp.in_token,
                     out_token=resp.out_token,
                     model=resp.model,
                 )
 
             return PromptResult(
-                response_type="json",
-                object=parsed,
+                response_type="text",
+                text=resp.text or "",
                 in_token=resp.in_token,
                 out_token=resp.out_token,
                 model=resp.model,
