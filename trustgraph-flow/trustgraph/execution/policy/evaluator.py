@@ -569,5 +569,6 @@ def evaluate_rules(
         "boundary_failure": False,
         "message": "",
         "redaction_fields": [],
+        "inline_ports": [],
         "matched_rule": None,
     }

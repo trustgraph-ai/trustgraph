@@ -756,6 +756,7 @@ class Processor(FlowProcessor):
                     step=ExecutionPlanStep(
                         step_id=step_id,
                         capability=capability,
+                        params=dict(literal_params[step_id]),
                     ),
                     user_context=user_context,
                 )

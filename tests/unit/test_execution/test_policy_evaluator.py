@@ -116,6 +116,92 @@ class TestEvaluateRules:
         assert result["message"] == "revoked write"
 
 
+PARAM_RULES = """
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tg-exec: <https://trustgraph.ai/ontology/exec/> .
+@prefix tg-exec-pol: <https://trustgraph.ai/ontology/exec-pol/> .
+@prefix ex: <http://example.org/> .
+
+ex:deny-hr-payroll-schema a sh:NodeShape ;
+    sh:target [ a sh:SPARQLTarget ; sh:select "SELECT $this WHERE { }" ] ;
+    sh:rule [ a sh:SPARQLRule ; sh:construct '''
+        CONSTRUCT {
+            [ a sh:ValidationResult ;
+              tg-exec-pol:verdict tg-exec-pol:Deny ;
+              sh:resultMessage "access to hr_payroll schema denied" ]
+        }
+        WHERE {
+            eval:subject tg-exec:invokesCapability ?cap .
+            ?cap tg-exec:capabilityId "duckdb-query" .
+            eval:subject tg-exec:param ?p .
+            ?p tg-exec:paramKey "schema" ;
+               tg-exec:paramValue "hr_payroll" .
+        }
+    ''' ] .
+"""
+
+
+class TestStepIngressWithParams:
+
+    def test_deny_by_schema_param(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="duckdb-query",
+            params={"schema": "hr_payroll"},
+        )
+        result = evaluate_rules(
+            parse_rules(PARAM_RULES), "step-ingress",
+            None, step, None,
+        )
+        assert result["verdict"] == "DENY"
+        assert "hr_payroll" in result["message"]
+
+    def test_allow_other_schema(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="duckdb-query",
+            params={"schema": "public"},
+        )
+        result = evaluate_rules(
+            parse_rules(PARAM_RULES), "step-ingress",
+            None, step, None,
+        )
+        assert result["verdict"] == "ALLOW"
+
+    def test_allow_no_schema_param(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="duckdb-query",
+        )
+        result = evaluate_rules(
+            parse_rules(PARAM_RULES), "step-ingress",
+            None, step, None,
+        )
+        assert result["verdict"] == "ALLOW"
+
+    def test_allow_different_capability(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="text-gen",
+            params={"schema": "hr_payroll"},
+        )
+        result = evaluate_rules(
+            parse_rules(PARAM_RULES), "step-ingress",
+            None, step, None,
+        )
+        assert result["verdict"] == "ALLOW"
+
+    def test_params_in_graph(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="x",
+            params={"schema": "hr_payroll", "limit": 100},
+        )
+        g = build_eval_graph("step-ingress", None, step, None)
+        param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.param))
+        assert len(param_nodes) == 2
+        keys = set()
+        for node in param_nodes:
+            key = str(g.value(node, TG_EXEC.paramKey))
+            keys.add(key)
+        assert keys == {"schema", "limit"}
+
+
 EGRESS_RULES = """
 @prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix tg-exec: <https://trustgraph.ai/ontology/exec/> .
