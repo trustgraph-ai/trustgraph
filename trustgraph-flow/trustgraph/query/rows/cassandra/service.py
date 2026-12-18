@@ -14,6 +14,7 @@ Queries against the unified 'rows' table with schema:
 import asyncio
 import json
 import logging
+import math
 import re
 from typing import Dict, Any, Optional, List, Set
 
@@ -33,6 +34,65 @@ logger = logging.getLogger(__name__)
 
 default_ident = "rows-query"
 default_concurrency = 10
+
+
+def _parse_sort_value(value: Any, field_type: str) -> Optional[Any]:
+    """Parse a row value for sorting according to its schema field type.
+
+    Returns None if the value is missing or cannot be converted to the
+    target type, allowing callers to place missing/invalid rows at the end.
+    """
+    if value is None:
+        return None
+
+    if field_type == "integer":
+        try:
+            return int(value)
+        except (ValueError, TypeError):
+            return None
+
+    if field_type == "float":
+        try:
+            parsed = float(value)
+        except (ValueError, TypeError):
+            return None
+        if math.isnan(parsed):
+            return None
+        return parsed
+
+    return str(value)
+
+
+def _sort_results(
+    results: List[Dict[str, Any]],
+    row_schema: Optional[RowSchema],
+    order_by: str,
+    direction: Optional[SortDirection] = None,
+) -> List[Dict[str, Any]]:
+    """Sort query result rows by order_by using row_schema field types.
+
+    Missing or unparseable values are always placed at the end regardless
+    of sort direction.
+    """
+    field_type = "string"
+    if row_schema and getattr(row_schema, "fields", None):
+        for field in row_schema.fields:
+            if field.name == order_by:
+                field_type = field.type
+                break
+
+    reverse_order = bool(direction and direction.value == "desc")
+    present = []
+    missing = []
+    for row in results:
+        parsed = _parse_sort_value(row.get(order_by), field_type)
+        if parsed is None:
+            missing.append(row)
+        else:
+            present.append((parsed, row))
+
+    present.sort(key=lambda item: item[0], reverse=reverse_order)
+    return [row for _, row in present] + missing
 
 
 class Processor(FlowProcessor):
@@ -295,9 +355,9 @@ class Processor(FlowProcessor):
                         row_dict = dict(row.data) if row.data else {}
                         if self._matches_filters(row_dict, filters, row_schema):
                             results.append(row_dict)
-                            if limit and len(results) >= limit:
+                            if not order_by and limit and len(results) >= limit:
                                 break
-                    if limit and len(results) >= limit:
+                    if not order_by and limit and len(results) >= limit:
                         break
             except Exception as e:
                 logger.error(f"Failed to query rows: {e}", exc_info=True)
@@ -337,7 +397,7 @@ class Processor(FlowProcessor):
                 matched_rows = await async_scan(
                     self.session, query, params,
                     row_filter=row_filter,
-                    limit=limit,
+                    limit=None if order_by else limit,
                 )
                 for row in matched_rows:
                     row_dict = dict(row.data) if row.data else {}
@@ -349,14 +409,13 @@ class Processor(FlowProcessor):
 
         # Post-query sorting if requested
         if order_by and results:
-            reverse_order = direction and direction.value == "desc"
             try:
-                results.sort(
-                    key=lambda x: x.get(order_by, ""),
-                    reverse=reverse_order
-                )
+                results = _sort_results(results, row_schema, order_by, direction)
             except Exception as e:
                 logger.warning(f"Failed to sort results by {order_by}: {e}")
+
+        if order_by and limit:
+            results = results[:limit]
 
         return results
 

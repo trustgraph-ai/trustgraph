@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, AsyncMock, patch
 import json
 
 from trustgraph.query.rows.cassandra.service import Processor
+from trustgraph.query.graphql import SortDirection
 from trustgraph.schema import RowsQueryRequest, RowsQueryResponse, GraphQLError
 from trustgraph.schema import RowSchema, Field
 
@@ -640,3 +641,269 @@ class TestIndexedFieldFiltering:
         assert "indexed_field" in field_names
         assert "normal_field" not in field_names
         assert "another_field" not in field_names
+
+
+class TestOrderByAndLimit:
+    """Regression tests for order_by sorting and limit application."""
+
+    @staticmethod
+    def _make_processor():
+        processor = MagicMock()
+        processor.session = MagicMock()
+        processor.connect_cassandra = AsyncMock()
+        processor.sanitize_name = Processor.sanitize_name.__get__(processor, Processor)
+        processor.get_index_names = Processor.get_index_names.__get__(processor, Processor)
+        processor.find_matching_index = Processor.find_matching_index.__get__(processor, Processor)
+        processor._matches_filters = Processor._matches_filters.__get__(processor, Processor)
+        processor.query_cassandra = Processor.query_cassandra.__get__(processor, Processor)
+        return processor
+
+    @staticmethod
+    def _make_row(data):
+        row = MagicMock()
+        row.data = data
+        return row
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.query.rows.cassandra.service.async_execute_paged', new_callable=AsyncMock)
+    async def test_indexed_query_order_by_desc_applies_limit_after_sort(self, mock_paged):
+        """Indexed path must sort all matching rows numerically before applying limit."""
+        processor = self._make_processor()
+        schema = RowSchema(
+            name="products",
+            fields=[
+                Field(name="id", type="string", primary=True),
+                Field(name="category", type="string", indexed=True),
+                Field(name="price", type="integer"),
+            ],
+        )
+
+        # Page 1 has smaller values; page 2 has larger value and lexicographically
+        # tricky "9" ("9" > "50" > "300" lexicographically, but 9 < 50 < 300 numerically)
+        mock_paged.return_value = [
+            [
+                self._make_row({"id": "1", "category": "electronics", "price": "10"}),
+                self._make_row({"id": "2", "category": "electronics", "price": "50"}),
+            ],
+            [
+                self._make_row({"id": "3", "category": "electronics", "price": "9"}),
+                self._make_row({"id": "4", "category": "electronics", "price": "300"}),
+            ],
+        ]
+
+        results = await processor.query_cassandra(
+            workspace="test_workspace",
+            collection="test_collection",
+            schema_name="products",
+            row_schema=schema,
+            filters={"category": "electronics"},
+            limit=2,
+            order_by="price",
+            direction=SortDirection.DESC,
+        )
+
+        assert [r["price"] for r in results] == ["300", "50"]
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.query.rows.cassandra.service.async_scan', new_callable=AsyncMock)
+    async def test_scan_query_order_by_desc_applies_limit_after_sort(self, mock_scan):
+        """Scan path must pass limit=None when order_by is set and slice after sorting."""
+        processor = self._make_processor()
+        schema = RowSchema(
+            name="products",
+            fields=[
+                Field(name="id", type="string", primary=True),
+                Field(name="name", type="string"),
+                Field(name="price", type="float"),
+            ],
+        )
+
+        all_rows = [
+            self._make_row({"id": "1", "name": "item a", "price": "10.5"}),
+            self._make_row({"id": "2", "name": "item b", "price": "50.0"}),
+            self._make_row({"id": "3", "name": "item c", "price": "9.9"}),
+            self._make_row({"id": "4", "name": "item d", "price": "300.25"}),
+        ]
+
+        async def fake_scan(session, query, params, row_filter=None, limit=None):
+            matched = [r for r in all_rows if row_filter is None or row_filter(r)]
+            return matched[:limit] if limit else matched
+
+        mock_scan.side_effect = fake_scan
+
+        results = await processor.query_cassandra(
+            workspace="test_workspace",
+            collection="test_collection",
+            schema_name="products",
+            row_schema=schema,
+            filters={"name_contains": "item"},
+            limit=2,
+            order_by="price",
+            direction=SortDirection.DESC,
+        )
+
+        assert mock_scan.call_args.kwargs["limit"] is None
+        assert [r["price"] for r in results] == ["300.25", "50.0"]
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.query.rows.cassandra.service.async_execute_paged', new_callable=AsyncMock)
+    async def test_order_by_asc_numeric_sort(self, mock_paged):
+        """ASC sort must order numeric fields numerically (10, 50, 300), not lexicographically."""
+        processor = self._make_processor()
+        schema = RowSchema(
+            name="products",
+            fields=[
+                Field(name="id", type="string", primary=True),
+                Field(name="category", type="string", indexed=True),
+                Field(name="price", type="integer"),
+            ],
+        )
+
+        mock_paged.return_value = [
+            [
+                self._make_row({"id": "1", "category": "electronics", "price": "300"}),
+                self._make_row({"id": "2", "category": "electronics", "price": "50"}),
+                self._make_row({"id": "3", "category": "electronics", "price": "10"}),
+            ]
+        ]
+
+        results = await processor.query_cassandra(
+            workspace="test_workspace",
+            collection="test_collection",
+            schema_name="products",
+            row_schema=schema,
+            filters={"category": "electronics"},
+            limit=10,
+            order_by="price",
+            direction=SortDirection.ASC,
+        )
+
+        assert [r["price"] for r in results] == ["10", "50", "300"]
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.query.rows.cassandra.service.async_execute_paged', new_callable=AsyncMock)
+    async def test_order_by_missing_and_invalid_values_sort_consistently(self, mock_paged):
+        """Missing or unparseable sort values must not crash and always sort to the end."""
+        processor = self._make_processor()
+        schema = RowSchema(
+            name="products",
+            fields=[
+                Field(name="id", type="string", primary=True),
+                Field(name="category", type="string", indexed=True),
+                Field(name="price", type="integer"),
+            ],
+        )
+
+        mock_paged.return_value = [
+            [
+                self._make_row({"id": "1", "category": "electronics", "price": "50"}),
+                self._make_row({"id": "2", "category": "electronics"}),
+                self._make_row({"id": "3", "category": "electronics", "price": "300"}),
+                self._make_row({"id": "4", "category": "electronics", "price": "bad"}),
+                self._make_row({"id": "5", "category": "electronics", "price": "10"}),
+            ]
+        ]
+
+        desc_results = await processor.query_cassandra(
+            workspace="test_workspace",
+            collection="test_collection",
+            schema_name="products",
+            row_schema=schema,
+            filters={"category": "electronics"},
+            limit=10,
+            order_by="price",
+            direction=SortDirection.DESC,
+        )
+        assert [r.get("price") for r in desc_results] == ["300", "50", "10", None, "bad"]
+
+        asc_results = await processor.query_cassandra(
+            workspace="test_workspace",
+            collection="test_collection",
+            schema_name="products",
+            row_schema=schema,
+            filters={"category": "electronics"},
+            limit=10,
+            order_by="price",
+            direction=SortDirection.ASC,
+        )
+        assert [r.get("price") for r in asc_results] == ["10", "50", "300", None, "bad"]
+
+        top2_desc = await processor.query_cassandra(
+            workspace="test_workspace",
+            collection="test_collection",
+            schema_name="products",
+            row_schema=schema,
+            filters={"category": "electronics"},
+            limit=2,
+            order_by="price",
+            direction=SortDirection.DESC,
+        )
+        assert [r.get("price") for r in top2_desc] == ["300", "50"]
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.query.rows.cassandra.service.async_scan', new_callable=AsyncMock)
+    @patch('trustgraph.query.rows.cassandra.service.async_execute_paged', new_callable=AsyncMock)
+    async def test_without_order_by_enforces_limit_early_stop(self, mock_paged, mock_scan):
+        """When order_by is None, both indexed and scan paths enforce limit early-stop."""
+        processor = self._make_processor()
+        schema = RowSchema(
+            name="products",
+            fields=[
+                Field(name="id", type="string", primary=True),
+                Field(name="category", type="string", indexed=True),
+                Field(name="name", type="string"),
+            ],
+        )
+
+        # Indexed path: 2 pages of 2 rows each, limit=2 should stop after 2 matches
+        mock_paged.return_value = [
+            [
+                self._make_row({"id": "1", "category": "electronics", "name": "a"}),
+                self._make_row({"id": "2", "category": "electronics", "name": "b"}),
+            ],
+            [
+                self._make_row({"id": "3", "category": "electronics", "name": "c"}),
+                self._make_row({"id": "4", "category": "electronics", "name": "d"}),
+            ],
+        ]
+
+        match_calls = []
+        orig_matches = processor._matches_filters
+
+        def spy_matches(row_dict, filters, row_schema):
+            match_calls.append(row_dict["id"])
+            return orig_matches(row_dict, filters, row_schema)
+
+        processor._matches_filters = spy_matches
+
+        indexed_results = await processor.query_cassandra(
+            workspace="test_workspace",
+            collection="test_collection",
+            schema_name="products",
+            row_schema=schema,
+            filters={"category": "electronics"},
+            limit=2,
+            order_by=None,
+        )
+
+        assert [r["id"] for r in indexed_results] == ["1", "2"]
+        assert match_calls == ["1", "2"]
+
+        # Scan path: limit=2 should be forwarded to async_scan
+        mock_scan.return_value = [
+            self._make_row({"id": "1", "category": "electronics", "name": "a"}),
+            self._make_row({"id": "2", "category": "electronics", "name": "b"}),
+        ]
+
+        scan_results = await processor.query_cassandra(
+            workspace="test_workspace",
+            collection="test_collection",
+            schema_name="products",
+            row_schema=schema,
+            filters={"name": "a"},
+            limit=2,
+            order_by=None,
+        )
+
+        assert mock_scan.call_args.kwargs["limit"] == 2
+        assert len(scan_results) == 2
