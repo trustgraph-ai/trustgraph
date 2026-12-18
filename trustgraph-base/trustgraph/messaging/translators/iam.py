@@ -19,8 +19,8 @@ def _user_input_from_dict(d):
         email=d.get("email", ""),
         password=d.get("password", ""),
         roles=list(d.get("roles", [])),
-        enabled=d.get("enabled", True),
-        must_change_password=d.get("must_change_password", False),
+        enabled=d.get("enabled"),
+        must_change_password=d.get("must_change_password"),
     )
 
 
@@ -30,7 +30,7 @@ def _workspace_input_from_dict(d):
     return WorkspaceInput(
         id=d.get("id", ""),
         name=d.get("name", ""),
-        enabled=d.get("enabled", True),
+        enabled=d.get("enabled"),
     )
 
 
@@ -148,21 +148,28 @@ class IamRequestTranslator(MessageTranslator):
             if v:
                 result[fname] = v
         if obj.user is not None:
-            result["user"] = {
+            user_dict = {
                 "username": obj.user.username,
                 "name": obj.user.name,
                 "email": obj.user.email,
                 "password": obj.user.password,
                 "roles": list(obj.user.roles),
-                "enabled": obj.user.enabled,
-                "must_change_password": obj.user.must_change_password,
             }
+            if obj.user.enabled is not None:
+                user_dict["enabled"] = obj.user.enabled
+            if obj.user.must_change_password is not None:
+                user_dict["must_change_password"] = (
+                    obj.user.must_change_password
+                )
+            result["user"] = user_dict
         if obj.workspace_record is not None:
-            result["workspace_record"] = {
+            ws_dict = {
                 "id": obj.workspace_record.id,
                 "name": obj.workspace_record.name,
-                "enabled": obj.workspace_record.enabled,
             }
+            if obj.workspace_record.enabled is not None:
+                ws_dict["enabled"] = obj.workspace_record.enabled
+            result["workspace_record"] = ws_dict
         if obj.key is not None:
             result["key"] = {
                 "user_id": obj.key.user_id,

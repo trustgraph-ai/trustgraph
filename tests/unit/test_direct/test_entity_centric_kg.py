@@ -500,6 +500,96 @@ class TestEntityCentricKnowledgeGraph:
 
         assert mock_session.execute_async.called
 
+    async def test_delete_collection_cleans_up_graph_versions_and_version_log(self, mock_cluster):
+        """delete_collection must delete graph_version_log partitions and graph_versions."""
+        from trustgraph.direct.cassandra_kg import EntityCentricKnowledgeGraph
+        _, _, mock_session = mock_cluster
+        mock_session.prepare.side_effect = lambda cql: MagicMock(name=cql)
+
+        kg = EntityCentricKnowledgeGraph(hosts=['localhost'], keyspace='test_keyspace')
+        mock_session.reset_mock()
+
+        mock_session.execute.return_value = FakePagedResultSet([[]])
+        version_rows = [
+            SimpleNamespace(named_graph='', current_version=3),
+            SimpleNamespace(named_graph='http://example.org/g1', current_version=2),
+        ]
+
+        def execute_async_side_effect(query, params=None):
+            if query is kg.get_version_map_stmt:
+                return FakeResponseFuture(version_rows)
+            return FakeResponseFuture([])
+
+        mock_session.execute_async.side_effect = execute_async_side_effect
+
+        await kg.delete_collection('test_collection')
+
+        cql_calls = [
+            (c.args[0], c.args[1] if len(c.args) > 1 else None)
+            for c in mock_session.execute_async.call_args_list
+            if isinstance(c.args[0], str)
+        ]
+
+        log_deletes = [
+            (q, p) for q, p in cql_calls
+            if 'DELETE FROM graph_version_log' in q
+        ]
+        versions_deletes = [
+            (q, p) for q, p in cql_calls
+            if 'DELETE FROM graph_versions' in q
+        ]
+        metadata_deletes = [
+            (q, p) for q, p in cql_calls
+            if 'DELETE FROM collection_metadata' in q
+        ]
+
+        assert {p for _, p in log_deletes} == {
+            ('test_collection', ''),
+            ('test_collection', 'http://example.org/g1'),
+        }
+        assert len(versions_deletes) == 1
+        assert versions_deletes[0][1] == ('test_collection',)
+        assert len(metadata_deletes) == 1
+        assert metadata_deletes[0][1] == ('test_collection',)
+
+        # Version log partitions must be deleted before graph_versions so a
+        # mid-delete crash still allows retries to discover remaining logs.
+        last_log_idx = max(
+            i for i, (q, _) in enumerate(cql_calls)
+            if 'DELETE FROM graph_version_log' in q
+        )
+        versions_idx = next(
+            i for i, (q, _) in enumerate(cql_calls)
+            if 'DELETE FROM graph_versions' in q
+        )
+        assert last_log_idx < versions_idx
+
+    async def test_delete_collection_empty_version_map_deletes_graph_versions(self, mock_cluster):
+        """delete_collection with no versioned graphs skips version_log and cleans graph_versions."""
+        from trustgraph.direct.cassandra_kg import EntityCentricKnowledgeGraph
+        _, _, mock_session = mock_cluster
+        mock_session.prepare.side_effect = lambda cql: MagicMock(name=cql)
+
+        kg = EntityCentricKnowledgeGraph(hosts=['localhost'], keyspace='test_keyspace')
+        mock_session.reset_mock()
+
+        mock_session.execute.return_value = FakePagedResultSet([[]])
+        mock_session.execute_async.side_effect = lambda *a, **k: FakeResponseFuture([])
+
+        await kg.delete_collection('empty_collection')
+
+        cql_calls = [
+            (c.args[0], c.args[1] if len(c.args) > 1 else None)
+            for c in mock_session.execute_async.call_args_list
+            if isinstance(c.args[0], str)
+        ]
+
+        assert not any('DELETE FROM graph_version_log' in q for q, _ in cql_calls)
+        versions_deletes = [
+            p for q, p in cql_calls if 'DELETE FROM graph_versions' in q
+        ]
+        assert versions_deletes == [('empty_collection',)]
+
     def test_close_shuts_down_connections(self, entity_kg):
         """Test close shuts down session and cluster"""
         kg, mock_session = entity_kg

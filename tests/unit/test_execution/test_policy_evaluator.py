@@ -5,6 +5,7 @@ a user context, and rule evaluation against it.
 
 from trustgraph.schema import (
     UserContext, Assignment, Entitlement, OverrideAuthority,
+    ExecutionPlanStep,
 )
 from trustgraph.execution.policy.evaluator import (
     TG_UC, CONTEXT_IRI, build_eval_graph, parse_rules, evaluate_rules,
@@ -44,7 +45,9 @@ class TestUserContextGraph:
             Assignment(resource="repo", scope="read", status="active"),
             Assignment(resource="repo", scope="write", status="revoked"),
         ])
-        g = build_eval_graph("step-ingress", {"type": "Step"}, ctx)
+        g = build_eval_graph(
+            "step-ingress", None, ExecutionPlanStep(), ctx,
+        )
 
         nodes = list(g.objects(CONTEXT_IRI, TG_UC.assignment))
         assert len(nodes) == 2
@@ -58,7 +61,9 @@ class TestUserContextGraph:
             Entitlement(resource_scope="docs", access_level="read"),
             Entitlement(resource_scope="docs", access_level="write"),
         ])
-        g = build_eval_graph("step-ingress", {"type": "Step"}, ctx)
+        g = build_eval_graph(
+            "step-ingress", None, ExecutionPlanStep(), ctx,
+        )
 
         nodes = list(g.objects(CONTEXT_IRI, TG_UC.entitlement))
         assert len(nodes) == 2
@@ -70,7 +75,9 @@ class TestUserContextGraph:
             OverrideAuthority(policy_area="export", condition="audited"),
             OverrideAuthority(policy_area="export", condition="emergency"),
         ])
-        g = build_eval_graph("step-ingress", {"type": "Step"}, ctx)
+        g = build_eval_graph(
+            "step-ingress", None, ExecutionPlanStep(), ctx,
+        )
 
         nodes = list(g.objects(CONTEXT_IRI, TG_UC.overrideAuthority))
         assert len(nodes) == 2
@@ -88,7 +95,8 @@ class TestEvaluateRules:
             Assignment(resource="repo", scope="read", status="revoked"),
         ])
         result = evaluate_rules(
-            parse_rules(RULES), "step-ingress", {"type": "Step"}, ctx,
+            parse_rules(RULES), "step-ingress",
+            None, ExecutionPlanStep(), ctx,
         )
         assert result["verdict"] == "ALLOW"
         assert result["matched_rule"] is None
@@ -98,7 +106,8 @@ class TestEvaluateRules:
             Assignment(resource="repo", scope="write", status="revoked"),
         ])
         result = evaluate_rules(
-            parse_rules(RULES), "step-ingress", {"type": "Step"}, ctx,
+            parse_rules(RULES), "step-ingress",
+            None, ExecutionPlanStep(), ctx,
         )
         assert result["verdict"] == "DENY"
         assert result["message"] == "revoked write"

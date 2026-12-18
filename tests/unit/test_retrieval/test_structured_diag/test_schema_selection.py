@@ -360,3 +360,35 @@ async def test_schema_selection_empty_schemas(service, mock_flow):
     terms = call_args.terms
     schemas_data = json.loads(terms["schemas"])
     assert len(schemas_data) == 0
+
+
+def test_config_handler_uses_default_config_type():
+    """Default config_type registers on_schema_config for 'schema'"""
+    processor = Processor(
+        taskgroup=MagicMock(),
+        id="test-processor",
+    )
+
+    schema_handlers = [
+        entry for entry in processor.config_handlers
+        if entry["handler"] == processor.on_schema_config
+    ]
+    assert len(schema_handlers) == 1
+    assert schema_handlers[0]["types"] == {"schema"}
+
+
+def test_config_handler_uses_custom_config_type():
+    """Custom config_type registers on_schema_config for self.config_key"""
+    processor = Processor(
+        taskgroup=MagicMock(),
+        id="test-processor",
+        config_type="custom-schema",
+    )
+
+    assert processor.config_key == "custom-schema"
+    schema_handlers = [
+        entry for entry in processor.config_handlers
+        if entry["handler"] == processor.on_schema_config
+    ]
+    assert len(schema_handlers) == 1
+    assert schema_handlers[0]["types"] == {"custom-schema"}

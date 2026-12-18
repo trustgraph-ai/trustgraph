@@ -47,13 +47,13 @@ async def fetch_de(running, queue, collection, url):
                         {
                             "m": {
                                 "i": data["metadata"]["id"],
-                                "m": data["metadata"]["metadata"],
+                                "m": data["metadata"].get("root", ""),
                                 "c": data["metadata"]["collection"],
                             },
                             "c": [
                                 {
                                     "c": chunk["chunk_id"],
-                                    "v": chunk["vectors"],
+                                    "v": chunk["vector"],
                                 }
                                 for chunk in data["chunks"]
                             ]
@@ -133,10 +133,10 @@ async def run(running, **args):
 
     print("Exiting")
 
-async def main(running):
+async def main_async(running):
     
     parser = argparse.ArgumentParser(
-        prog='tg-save-kg-core',
+        prog='tg-save-doc-embeds',
         description=__doc__,
     )
 
@@ -184,7 +184,10 @@ def interrupt(sig, frame):
     running.stop()
     print('Interrupt')
 
-signal.signal(signal.SIGINT, interrupt)
+def main():
+    signal.signal(signal.SIGINT, interrupt)
+    asyncio.run(main_async(running))
 
-asyncio.run(main(running))
+if __name__ == "__main__":
+    main()
 

@@ -1,0 +1,37 @@
+@prefix sh:          <http://www.w3.org/ns/shacl#> .
+@prefix rdfs:        <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:         <http://www.w3.org/2001/XMLSchema#> .
+@prefix tg-exec:     <https://trustgraph.ai/ontology/exec/> .
+@prefix tg-exec-pol: <https://trustgraph.ai/ontology/exec-pol/> .
+@prefix eval:        <urn:tg:eval:> .
+
+tg-exec-pol:DenyBlockedCapability a sh:NodeShape ;
+    rdfs:label "Deny steps invoking a blocked capability" ;
+    sh:order 20 ;
+    sh:target [
+        a sh:SPARQLTarget ;
+        sh:select """
+            SELECT $this
+            WHERE {
+                $this a tg-exec:Step .
+                $this tg-exec-pol:evaluationType tg-exec-pol:StepIngress .
+            }
+        """
+    ] ;
+    sh:rule [
+        a sh:SPARQLRule ;
+        sh:construct """
+            CONSTRUCT {
+                [ a sh:ValidationResult ;
+                  tg-exec-pol:verdict tg-exec-pol:Deny ;
+                  sh:resultMessage ?msg ]
+            }
+            WHERE {
+                $this tg-exec:invokesCapability ?cap .
+                ?cap tg-exec:capabilityId ?capId .
+                FILTER (?capId = "shell-exec")
+                BIND(CONCAT("Capability '", ?capId,
+                     "' is blocked by policy") AS ?msg)
+            }
+        """
+    ] .

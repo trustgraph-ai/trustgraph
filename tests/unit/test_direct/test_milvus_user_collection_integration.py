@@ -149,9 +149,9 @@ class TestMilvusUserCollectionIntegration:
         collection_names = set(doc_vectors.collections.values())
         # All vectors are 3-dimensional, so all names should have _3 suffix
         expected_names = {
-            "doc_user1_collection1_3",
-            "doc_user2_collection2_3",
-            "doc_user1_collection2_3"
+            f"{make_safe_collection_name('user1', 'collection1', 'doc')}_3",
+            f"{make_safe_collection_name('user2', 'collection2', 'doc')}_3",
+            f"{make_safe_collection_name('user1', 'collection2', 'doc')}_3",
         }
         assert collection_names == expected_names
 
@@ -175,9 +175,9 @@ class TestMilvusUserCollectionIntegration:
         collection_names = set(entity_vectors.collections.values())
         # All vectors are 3-dimensional, so all names should have _3 suffix
         expected_names = {
-            "entity_user1_collection1_3",
-            "entity_user2_collection2_3",
-            "entity_user1_collection2_3"
+            f"{make_safe_collection_name('user1', 'collection1', 'entity')}_3",
+            f"{make_safe_collection_name('user2', 'collection2', 'entity')}_3",
+            f"{make_safe_collection_name('user1', 'collection2', 'entity')}_3",
         }
         assert collection_names == expected_names
 
@@ -202,10 +202,11 @@ class TestMilvusUserCollectionIntegration:
 
         collection_names = set(doc_vectors.collections.values())
         # Different dimensions now create different collections with dimension suffixes
+        base = make_safe_collection_name(user, collection, "doc")
         expected_names = {
-            "doc_test_user_test_collection_2",  # 2D vector
-            "doc_test_user_test_collection_3",  # 3D vector
-            "doc_test_user_test_collection_4"   # 4D vector
+            f"{base}_2",  # 2D vector
+            f"{base}_3",  # 3D vector
+            f"{base}_4",  # 4D vector
         }
         # Each dimension gets its own collection
         assert len(collection_names) == 3  # Three unique collection names
@@ -232,7 +233,7 @@ class TestMilvusUserCollectionIntegration:
         assert len(doc_vectors.collections) == 1
 
         # Collection name now includes dimension suffix
-        expected_collection_name = "doc_test_user_test_collection_3"
+        expected_collection_name = f"{make_safe_collection_name(user, collection, 'doc')}_3"
         assert doc_vectors.collections[(3, user, collection)] == expected_collection_name
 
     @patch('trustgraph.direct.milvus_doc_embeddings.MilvusClient')
@@ -246,18 +247,19 @@ class TestMilvusUserCollectionIntegration:
         # Test various special character combinations
         # All expected names now include dimension suffix _3
         test_cases = [
-            ("user@domain.com", "test-collection.v1", "doc_user_domain_com_test_collection_v1_3"),
-            ("user_123", "collection_456", "doc_user_123_collection_456_3"),
-            ("user with spaces", "collection with spaces", "doc_user_with_spaces_collection_with_spaces_3"),
-            ("user@@@test", "collection---test", "doc_user_test_collection_test_3"),
+            ("user@domain.com", "test-collection.v1"),
+            ("user_123", "collection_456"),
+            ("user with spaces", "collection with spaces"),
+            ("user@@@test", "collection---test"),
         ]
 
         vector = [0.1, 0.2, 0.3]
 
-        for user, collection, expected_name in test_cases:
+        for user, collection in test_cases:
             doc_vectors_instance = DocVectors(uri="http://test:19530", prefix="doc")
             doc_vectors_instance.insert(vector, "test doc", user, collection)
 
+            expected_name = f"{make_safe_collection_name(user, collection, 'doc')}_3"
             assert doc_vectors_instance.collections[(3, user, collection)] == expected_name
 
     def test_collection_name_backward_compatibility(self):
@@ -309,13 +311,11 @@ class TestMilvusUserCollectionIntegration:
         assert doc_name1 != doc_name2, "Document collections should be isolated"
         assert entity_name1 != entity_name2, "Entity collections should be isolated"
         
-        # Verify names match expected pattern from new API
-        # Qdrant uses: d_{user}_{collection}_{dimension}, t_{user}_{collection}_{dimension}
-        # New Milvus API uses: doc_{safe_user}_{safe_collection}, entity_{safe_user}_{safe_collection}
-        assert doc_name1 == "doc_my_user_test_coll_1"
-        assert doc_name2 == "doc_other_user_production_data"
-        assert entity_name1 == "entity_my_user_test_coll_1"
-        assert entity_name2 == "entity_other_user_production_data"
+        # Verify names match expected hex-encoded pattern
+        assert doc_name1 == f"doc_{user1.encode('utf-8').hex()}_{collection1.encode('utf-8').hex()}"
+        assert doc_name2 == f"doc_{user2.encode('utf-8').hex()}_{collection2.encode('utf-8').hex()}"
+        assert entity_name1 == f"entity_{user1.encode('utf-8').hex()}_{collection1.encode('utf-8').hex()}"
+        assert entity_name2 == f"entity_{user2.encode('utf-8').hex()}_{collection2.encode('utf-8').hex()}"
         
         # This test would have FAILED with the old implementation that used:
         # - doc_384 for all document embeddings (no user/collection differentiation)

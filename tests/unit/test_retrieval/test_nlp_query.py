@@ -329,6 +329,36 @@ class TestNLPQueryProcessor:
         assert processor.config_key == "schema"
         assert processor.schemas == {}
 
+    def test_config_handler_uses_default_config_type(self, mock_pulsar_client):
+        """Default config_type registers on_schema_config for 'schema'"""
+        processor = Processor(
+            taskgroup=MagicMock(),
+            pulsar_client=mock_pulsar_client,
+        )
+
+        schema_handlers = [
+            entry for entry in processor.config_handlers
+            if entry["handler"] == processor.on_schema_config
+        ]
+        assert len(schema_handlers) == 1
+        assert schema_handlers[0]["types"] == {"schema"}
+
+    def test_config_handler_uses_custom_config_type(self, mock_pulsar_client):
+        """Custom config_type registers on_schema_config for self.config_key"""
+        processor = Processor(
+            taskgroup=MagicMock(),
+            pulsar_client=mock_pulsar_client,
+            config_type="custom-schema",
+        )
+
+        assert processor.config_key == "custom-schema"
+        schema_handlers = [
+            entry for entry in processor.config_handlers
+            if entry["handler"] == processor.on_schema_config
+        ]
+        assert len(schema_handlers) == 1
+        assert schema_handlers[0]["types"] == {"custom-schema"}
+
     def test_add_args(self):
         """Test command-line argument parsing"""
         import argparse

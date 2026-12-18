@@ -1327,3 +1327,92 @@ class TestExistsOuterBindings:
         )
         got = {sol["x"].iri for sol in solutions}
         assert got == {"http://ex/alice", "http://ex/bob"}
+
+class TestAskQuery:
+    """Regression tests for AskQuery evaluation in the SPARQL algebra evaluator."""
+
+    @pytest.mark.asyncio
+    async def test_ask_empty_store_returns_no_solutions_and_queries_triples_client(self):
+        queries_issued = []
+
+        async def mock_query(**kwargs):
+            queries_issued.append(kwargs)
+            return []
+
+        tc = make_tc(query_side_effect=mock_query)
+        parsed = parse_sparql("ASK { <http://ex/alice> <http://ex/knows> ?o }")
+
+        solutions = await materialise(parsed.algebra, tc, collection="default")
+
+        assert solutions == []
+        assert len(queries_issued) == 1
+        assert queries_issued[0]["s"].iri == "http://ex/alice"
+        assert queries_issued[0]["p"].iri == "http://ex/knows"
+
+    @pytest.mark.asyncio
+    async def test_ask_matching_store_returns_single_solution(self):
+        queries_issued = []
+        triples = [
+            make_triple(iri("http://ex/alice"), iri("http://ex/knows"), iri("http://ex/bob")),
+            make_triple(iri("http://ex/alice"), iri("http://ex/knows"), iri("http://ex/charlie")),
+        ]
+
+        async def mock_query(**kwargs):
+            queries_issued.append(kwargs)
+            return triples
+
+        tc = make_tc(query_side_effect=mock_query)
+        parsed = parse_sparql("ASK { <http://ex/alice> <http://ex/knows> ?o }")
+
+        solutions = await materialise(parsed.algebra, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert len(queries_issued) == 1
+
+    @pytest.mark.asyncio
+    async def test_ask_with_failing_filter_returns_no_solutions(self):
+        triples = [
+            make_triple(iri("http://ex/alice"), iri("http://ex/age"), lit("25")),
+            make_triple(iri("http://ex/bob"), iri("http://ex/age"), lit("30")),
+        ]
+        tc = make_tc(query_return=triples)
+        parsed = parse_sparql(
+            "ASK { ?s <http://ex/age> ?a . FILTER(?a > 100) }"
+        )
+
+        solutions = await materialise(parsed.algebra, tc, collection="default")
+
+        assert solutions == []
+
+    @pytest.mark.asyncio
+    async def test_service_execute_sparql_ask_results(self):
+        from trustgraph.schema import SparqlQueryRequest
+        from trustgraph.query.sparql.service import Processor
+
+        proc = Processor.__new__(Processor)
+        age_triples = [
+            make_triple(iri("http://ex/alice"), iri("http://ex/age"), lit("25")),
+        ]
+
+        empty_resp = await proc.execute_sparql(
+            SparqlQueryRequest(query="ASK { ?s <http://ex/age> ?a }"),
+            lambda _name: make_tc(query_return=[]),
+        )
+        assert empty_resp.query_type == "ask"
+        assert empty_resp.ask_result is False
+
+        match_resp = await proc.execute_sparql(
+            SparqlQueryRequest(query="ASK { ?s <http://ex/age> ?a }"),
+            lambda _name: make_tc(query_return=age_triples),
+        )
+        assert match_resp.query_type == "ask"
+        assert match_resp.ask_result is True
+
+        filtered_resp = await proc.execute_sparql(
+            SparqlQueryRequest(
+                query="ASK { ?s <http://ex/age> ?a . FILTER(?a > 100) }"
+            ),
+            lambda _name: make_tc(query_return=age_triples),
+        )
+        assert filtered_resp.query_type == "ask"
+        assert filtered_resp.ask_result is False

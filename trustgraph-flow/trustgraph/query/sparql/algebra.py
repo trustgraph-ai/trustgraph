@@ -119,6 +119,13 @@ async def _eval_select_query(node, tc, collection, limit, user_context,
         yield sol
 
 
+async def _eval_ask_query(node, tc, collection, limit, user_context, graph):
+    async for sol in evaluate(node.p, tc, collection, limit, user_context,
+                              graph):
+        yield sol
+        return
+
+
 async def _eval_construct_query(node, tc, collection, limit, user_context,
                                 graph):
     async for sol in evaluate(node.p, tc, collection, limit, user_context,
@@ -1037,6 +1044,7 @@ def _try_numeric(val):
 
 _HANDLERS = {
     "SelectQuery": _eval_select_query,
+    "AskQuery": _eval_ask_query,
     "ConstructQuery": _eval_construct_query,
     "Project": _eval_project,
     "BGP": _eval_bgp,

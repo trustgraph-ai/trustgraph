@@ -18,20 +18,49 @@ vectors).
 import argparse
 import json
 import os
+import re
 import sys
 import tarfile
 import uuid
 from urllib.parse import unquote
 
 from trustgraph.api import Api
+from trustgraph.api.library import to_value
 from trustgraph.api.types import ConfigValue, Triple
 from trustgraph.cli.nquads import parse_nquads
+from trustgraph.knowledge import Literal, Uri
 
 default_url = os.getenv("TRUSTGRAPH_URL", 'http://localhost:8888/')
 default_token = os.getenv("TRUSTGRAPH_TOKEN", None)
 
 SUPPORTED_FORMAT = "tgx"
 SUPPORTED_FORMAT_VERSION = 1
+
+_IRI_PREFIXES = ("http://", "https://", "urn:")
+_BAD_IRI_CHARS = re.compile(r'[\x00-\x20<>"{}|^\x60\\]')
+
+
+def _is_iri(value):
+    if not isinstance(value, str) or _BAD_IRI_CHARS.search(value):
+        return False
+    return any(
+        value.startswith(prefix) and len(value) > len(prefix)
+        for prefix in _IRI_PREFIXES
+    )
+
+
+def _metadata_term(value, is_object=False):
+    """Restore a library metadata triple term as knowledge.Uri or Literal.
+
+    Library.add_document / add_child_document use library.from_value(), which
+    checks isinstance(v, trustgraph.knowledge.Uri) to distinguish IRIs from
+    literals; plain str values are encoded as literals.
+    """
+    if isinstance(value, dict):
+        return to_value(value)
+    if not is_object or _is_iri(value):
+        return Uri(value)
+    return Literal(value)
 
 
 def _read_bundle(path):
@@ -240,7 +269,11 @@ def _import_documents(
             library.remove_document(meta["id"])
 
         metadata = [
-            Triple(s=t["s"], p=t["p"], o=t["o"])
+            Triple(
+                s=_metadata_term(t["s"]),
+                p=_metadata_term(t["p"]),
+                o=_metadata_term(t["o"], is_object=True),
+            )
             for t in meta.get("metadata", [])
         ]
         if meta.get("parent_id"):
