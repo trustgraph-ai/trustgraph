@@ -39,11 +39,20 @@ class AsyncBulkClient:
             ws_url = f"{ws_url}?{'&'.join(params)}"
         return ws_url
 
-    async def import_triples(self, flow: str, triples: AsyncIterator[Triple], **kwargs: Any) -> None:
+    async def import_triples(
+        self, flow: str, triples: AsyncIterator[Triple],
+        metadata: Optional[Dict[str, Any]] = None,
+        batch_size: int = 100,
+        **kwargs: Any,
+    ) -> None:
         """Bulk import triples via WebSocket"""
         ws_url = self._build_ws_url(f"/api/v1/flow/{flow}/import/triples")
 
+        if metadata is None:
+            metadata = {"id": "", "metadata": [], "collection": "default"}
+
         async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
+            batch = []
             async for triple in triples:
                 t = {
                     "s": _value_to_term(triple.s),
@@ -52,7 +61,20 @@ class AsyncBulkClient:
                 }
                 if triple.g:
                     t["g"] = triple.g
-                await websocket.send(json.dumps(t))
+                batch.append(t)
+                if len(batch) >= batch_size:
+                    message = {
+                        "metadata": metadata,
+                        "triples": batch,
+                    }
+                    await websocket.send(json.dumps(message))
+                    batch = []
+            if batch:
+                message = {
+                    "metadata": metadata,
+                    "triples": batch,
+                }
+                await websocket.send(json.dumps(message))
 
     async def export_triples(self, flow: str, **kwargs: Any) -> AsyncIterator[Triple]:
         """Bulk export triples via WebSocket"""
@@ -100,13 +122,35 @@ class AsyncBulkClient:
             async for raw_message in websocket:
                 yield json.loads(raw_message)
 
-    async def import_entity_contexts(self, flow: str, contexts: AsyncIterator[Dict[str, Any]], **kwargs: Any) -> None:
+    async def import_entity_contexts(
+        self, flow: str, contexts: AsyncIterator[Dict[str, Any]],
+        metadata: Optional[Dict[str, Any]] = None,
+        batch_size: int = 100,
+        **kwargs: Any,
+    ) -> None:
         """Bulk import entity contexts via WebSocket"""
         ws_url = self._build_ws_url(f"/api/v1/flow/{flow}/import/entity-contexts")
 
+        if metadata is None:
+            metadata = {"id": "", "metadata": [], "collection": "default"}
+
         async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
+            batch = []
             async for context in contexts:
-                await websocket.send(json.dumps(context))
+                batch.append(context)
+                if len(batch) >= batch_size:
+                    message = {
+                        "metadata": metadata,
+                        "entities": batch,
+                    }
+                    await websocket.send(json.dumps(message))
+                    batch = []
+            if batch:
+                message = {
+                    "metadata": metadata,
+                    "entities": batch,
+                }
+                await websocket.send(json.dumps(message))
 
     async def export_entity_contexts(self, flow: str, **kwargs: Any) -> AsyncIterator[Dict[str, Any]]:
         """Bulk export entity contexts via WebSocket"""
