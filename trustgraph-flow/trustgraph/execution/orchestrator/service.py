@@ -39,6 +39,7 @@ from . explain import (
     build_step_completed_triples,
     build_step_failed_triples,
     build_policy_action_triples,
+    build_verification_triples,
 )
 
 logger = logging.getLogger(__name__)
@@ -211,7 +212,6 @@ class Processor(FlowProcessor):
             VerificationClientSpec(
                 request_name="verification-request",
                 response_name="verification-response",
-                optional=True,
             )
         )
 
@@ -582,10 +582,12 @@ class Processor(FlowProcessor):
         sessions = {}
         policy = flow("policy-request")
         action = flow("action-request")
+        verification = flow("verification-request")
 
         step_dispatched = defaultdict(int)
         step_processed = defaultdict(int)
         step_total_final = {}
+        verified_ports = set()
         step_exec_uris = {}
 
         async def send_orch_response(step_id, artifacts, is_final):
@@ -992,6 +994,46 @@ class Processor(FlowProcessor):
                                 )
 
                         egress_key = (step_id, output_name)
+
+                        if egress_key not in verified_ports:
+                            verified_ports.add(egress_key)
+                            artifact_type = (
+                                entry.get("artifact-type", "")
+                                if isinstance(entry, dict) else ""
+                            )
+                            if artifact_type:
+                                artifact_payload = (
+                                    entry.get("artifact", entry)
+                                    if isinstance(entry, dict) else {}
+                                )
+                                vr = await verification.verify(
+                                    run_id=run_id,
+                                    step_id=step_id,
+                                    expected_type=artifact_type,
+                                    artifact=artifact_payload,
+                                )
+                                if vr.violations:
+                                    await send_explain(
+                                        build_verification_triples(
+                                            exec_uri, step_id,
+                                            artifact_type,
+                                            output_name,
+                                            vr.valid, vr.tier,
+                                            vr.violations,
+                                        ),
+                                    )
+                                if not vr.valid:
+                                    messages = [
+                                        v.message
+                                        for v in vr.violations
+                                        if v.severity == "error"
+                                    ]
+                                    raise RuntimeError(
+                                        f"Step output failed structural "
+                                        f"verification: "
+                                        f"{'; '.join(messages)}"
+                                    )
+
                         if egress_verdicts.get(egress_key) == "INLINE_POLICY":
                             egress_buffers[egress_key].append(entry)
                             continue
@@ -1123,6 +1165,48 @@ class Processor(FlowProcessor):
                                         ),
                                     ),
                                 )
+                            first_chunk = chunks[0]
+                            artifact_type = (
+                                first_chunk.get("artifact-type", "")
+                                if isinstance(first_chunk, dict)
+                                else ""
+                            )
+                            if artifact_type:
+                                artifact_payload = (
+                                    first_chunk.get(
+                                        "artifact", first_chunk,
+                                    )
+                                    if isinstance(first_chunk, dict)
+                                    else {}
+                                )
+                                vr = await verification.verify(
+                                    run_id=run_id,
+                                    step_id=step_id,
+                                    expected_type=artifact_type,
+                                    artifact=artifact_payload,
+                                )
+                                if vr.violations:
+                                    await send_explain(
+                                        build_verification_triples(
+                                            exec_uri, step_id,
+                                            artifact_type,
+                                            port_name,
+                                            vr.valid, vr.tier,
+                                            vr.violations,
+                                        ),
+                                    )
+                                if not vr.valid:
+                                    messages = [
+                                        v.message
+                                        for v in vr.violations
+                                        if v.severity == "error"
+                                    ]
+                                    raise RuntimeError(
+                                        f"Step output failed structural "
+                                        f"verification: "
+                                        f"{'; '.join(messages)}"
+                                    )
+
                             last_idx = len(chunks) - 1
                             for i, entry in enumerate(chunks):
                                 if art_directives:

@@ -40,6 +40,14 @@ TG_POL_REDACTION_METHOD = TG_EXEC_POL + "redactionMethod"
 TG_POL_APPLIED_TO_STEP = TG_EXEC_POL + "appliedToStep"
 TG_POL_APPLIED_TO_PORT = TG_EXEC_POL + "appliedToPort"
 TG_POL_MESSAGE = TG_EXEC_POL + "message"
+
+TG_VERIFICATION = TG + "VerificationResult"
+TG_VER_VALID = TG + "valid"
+TG_VER_TIER = TG + "tier"
+TG_VER_ARTIFACT_TYPE = TG + "artifactType"
+TG_VER_VIOLATION_FIELD = TG + "violationField"
+TG_VER_VIOLATION_MESSAGE = TG + "violationMessage"
+TG_VER_VIOLATION_SEVERITY = TG + "violationSeverity"
 TG_TOTAL = TG + "total"
 TG_TOTAL_FINAL = TG + "totalFinal"
 TG_DURATION_MS = TG + "durationMs"
@@ -215,5 +223,38 @@ def build_policy_action_triples(
             TG_POL_REDACTION_METHOD: [_literal(directive.method)],
         }
         triples.append(rd_node)
+
+    return triples
+
+
+def build_verification_triples(
+    exec_uri, step_id, artifact_type, port,
+    valid, tier, violations,
+):
+    ver_uri = _mint_uri("verification")
+    node = {
+        "@id": ver_uri,
+        "@type": [TG_VERIFICATION],
+        PROV_WAS_DERIVED_FROM: [_iri(exec_uri)],
+        TG_STEP_ID: [_literal(step_id)],
+        TG_VER_ARTIFACT_TYPE: [_literal(artifact_type)],
+        TG_POL_APPLIED_TO_PORT: [_literal(port)],
+        TG_VER_VALID: [_literal(str(valid).lower())],
+        TG_VER_TIER: [_literal(str(tier))],
+    }
+
+    triples = [node]
+
+    for v in violations:
+        viol_uri = _mint_uri("violation")
+        viol_node = {
+            "@id": viol_uri,
+            "@type": [TG_VERIFICATION],
+            PROV_WAS_DERIVED_FROM: [_iri(ver_uri)],
+            TG_VER_VIOLATION_FIELD: [_literal(v.field)],
+            TG_VER_VIOLATION_MESSAGE: [_literal(v.message)],
+            TG_VER_VIOLATION_SEVERITY: [_literal(v.severity)],
+        }
+        triples.append(viol_node)
 
     return triples
