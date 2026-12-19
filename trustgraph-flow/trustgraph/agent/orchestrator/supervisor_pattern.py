@@ -153,36 +153,42 @@ class SupervisorPattern(PatternBase):
             collection, respond, streaming,
         )
 
-        # Fan out: emit a subagent request for each goal
-        for i, goal in enumerate(goals):
-            subagent_session = str(uuid.uuid4())
-            sub_request = AgentRequest(
-                question=goal,
-                state="",
-                group=getattr(request, 'group', []),
-                history=[],
-                collection=collection,
-                streaming=False,  # Subagents don't stream
-                session_id=subagent_session,
-                conversation_id=getattr(request, 'conversation_id', ''),
-                pattern="react",  # Subagents use react by default
-                task_type=getattr(request, 'task_type', ''),
-                framing=getattr(request, 'framing', ''),
-                correlation_id=correlation_id,
-                parent_session_id=session_id,
-                subagent_goal=goal,
-                expected_siblings=len(goals),
-            )
-            await next(sub_request)
-            logger.info(f"Fan-out: emitted subagent {i} for goal: {goal}")
-
-        # Register with aggregator for fan-in tracking
+        # Register with aggregator before emitting any subagent requests so
+        # fast completions arriving while the fan-out loop is yielding on
+        # next(sub_request) are never dropped as unknown correlation IDs.
         self.processor.aggregator.register_fanout(
             correlation_id=correlation_id,
             parent_session_id=session_id,
             expected_siblings=len(goals),
             request_template=request,
         )
+
+        # Fan out: emit a subagent request for each goal
+        try:
+            for i, goal in enumerate(goals):
+                subagent_session = str(uuid.uuid4())
+                sub_request = AgentRequest(
+                    question=goal,
+                    state="",
+                    group=getattr(request, 'group', []),
+                    history=[],
+                    collection=collection,
+                    streaming=False,  # Subagents don't stream
+                    session_id=subagent_session,
+                    conversation_id=getattr(request, 'conversation_id', ''),
+                    pattern="react",  # Subagents use react by default
+                    task_type=getattr(request, 'task_type', ''),
+                    framing=getattr(request, 'framing', ''),
+                    correlation_id=correlation_id,
+                    parent_session_id=session_id,
+                    subagent_goal=goal,
+                    expected_siblings=len(goals),
+                )
+                await next(sub_request)
+                logger.info(f"Fan-out: emitted subagent {i} for goal: {goal}")
+        except BaseException:
+            self.processor.aggregator.correlations.pop(correlation_id, None)
+            raise
 
         logger.info(
             f"Supervisor fan-out complete: {len(goals)} subagents, "
