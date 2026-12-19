@@ -79,12 +79,13 @@ class BlobStore:
     async def add(self, object_id, blob, kind):
 
         await self._with_retry(
-            self.client.put_object,
-            bucket_name = self.bucket_name,
-            object_name = "doc/" + str(object_id),
-            length = len(blob),
-            data = io.BytesIO(blob),
-            content_type = kind,
+            lambda: self.client.put_object(
+                bucket_name = self.bucket_name,
+                object_name = "doc/" + str(object_id),
+                length = len(blob),
+                data = io.BytesIO(blob),
+                content_type = kind,
+            )
         )
 
         logger.debug("Add blob complete")

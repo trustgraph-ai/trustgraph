@@ -117,3 +117,24 @@ async def test_runs_in_executor():
         await store.get(uuid4())
         
         mock_loop_instance.run_in_executor.assert_called_once()
+
+@pytest.mark.asyncio
+async def test_add_retry_provides_fresh_bytesio_stream():
+    """Each put_object retry attempt must receive an unread BytesIO stream."""
+    store, mock_minio = _make_blob_store()
+    store.base_delay = 0
+    payload = b"hello world"
+    observed_payloads = []
+
+    def fake_put_object(**kwargs):
+        observed_payloads.append(kwargs["data"].read())
+        if len(observed_payloads) == 1:
+            raise Exception("Transient upload failure")
+        return MagicMock()
+
+    mock_minio.put_object.side_effect = fake_put_object
+
+    await store.add(uuid4(), payload, "text/plain")
+
+    assert mock_minio.put_object.call_count == 2
+    assert observed_payloads == [payload, payload]
