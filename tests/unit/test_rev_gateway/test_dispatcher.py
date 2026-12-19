@@ -6,6 +6,7 @@ import pytest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch, ANY
 
+from trustgraph.gateway.auth import Identity
 from trustgraph.rev_gateway.dispatcher import MessageDispatcher
 
 
@@ -76,7 +77,12 @@ class TestMessageDispatcher:
         dispatcher = MessageDispatcher()
         dispatcher.auth = MagicMock()
         dispatcher.auth.authenticate = AsyncMock(
-            return_value=MagicMock(workspace="default")
+            return_value=Identity(
+                handle="user-1",
+                default_workspace="default",
+                principal_id="user-1",
+                source="api-key",
+            )
         )
 
         sender = AsyncMock()
@@ -124,7 +130,12 @@ class TestMessageDispatcher:
         dispatcher.dispatcher_manager = mock_dm
         dispatcher.auth = MagicMock()
         dispatcher.auth.authenticate = AsyncMock(
-            return_value=MagicMock(workspace="ws1")
+            return_value=Identity(
+                handle="user-1",
+                default_workspace="ws1",
+                principal_id="user-1",
+                source="api-key",
+            )
         )
 
         sender = AsyncMock()
@@ -158,7 +169,12 @@ class TestMessageDispatcher:
         dispatcher.dispatcher_manager = mock_dm
         dispatcher.auth = MagicMock()
         dispatcher.auth.authenticate = AsyncMock(
-            return_value=MagicMock(workspace="ws2")
+            return_value=Identity(
+                handle="user-1",
+                default_workspace="ws2",
+                principal_id="user-1",
+                source="api-key",
+            )
         )
 
         sender = AsyncMock()
@@ -195,7 +211,12 @@ class TestMessageDispatcher:
         dispatcher.dispatcher_manager = mock_dm
         dispatcher.auth = MagicMock()
         dispatcher.auth.authenticate = AsyncMock(
-            return_value=MagicMock(workspace="ws1")
+            return_value=Identity(
+                handle="user-1",
+                default_workspace="ws1",
+                principal_id="user-1",
+                source="api-key",
+            )
         )
 
         sender = AsyncMock()
@@ -234,7 +255,12 @@ class TestMessageDispatcher:
         dispatcher.dispatcher_manager = mock_dm
         dispatcher.auth = MagicMock()
         dispatcher.auth.authenticate = AsyncMock(
-            return_value=MagicMock(workspace="derived-ws")
+            return_value=Identity(
+                handle="user-1",
+                default_workspace="derived-ws",
+                principal_id="user-1",
+                source="api-key",
+            )
         )
 
         sender = AsyncMock()
@@ -255,6 +281,82 @@ class TestMessageDispatcher:
 
         args = mock_dm.invoke_flow_service.call_args[0]
         assert args[2] == "derived-ws"
+
+    @pytest.mark.asyncio
+    async def test_process_message_flow_service_uses_identity_default_workspace(self):
+        mock_dm = MagicMock()
+        mock_dm.invoke_flow_service = AsyncMock()
+
+        dispatcher = MessageDispatcher()
+        dispatcher.dispatcher_manager = mock_dm
+        dispatcher.auth = MagicMock()
+        dispatcher.auth.authenticate = AsyncMock(
+            return_value=Identity(
+                handle="alice",
+                default_workspace="ws-1",
+                principal_id="alice",
+                source="api-key",
+            )
+        )
+
+        sender = AsyncMock()
+
+        with patch(
+            'trustgraph.gateway.dispatch.manager.global_dispatchers', {},
+        ):
+            await dispatcher._process_message(
+                {
+                    "id": "proc-flow-1",
+                    "token": "tg_key",
+                    "service": "agent",
+                    "request": {"question": "hi"},
+                    "flow": "flow-1",
+                },
+                sender,
+            )
+
+        sender.assert_not_called()
+        mock_dm.invoke_flow_service.assert_called_once_with(
+            {"question": "hi"}, ANY, "ws-1", "flow-1", "agent",
+        )
+
+    @pytest.mark.asyncio
+    async def test_process_message_global_service_uses_identity_default_workspace(self):
+        mock_dm = MagicMock()
+        mock_dm.invoke_global_service = AsyncMock()
+
+        dispatcher = MessageDispatcher()
+        dispatcher.dispatcher_manager = mock_dm
+        dispatcher.auth = MagicMock()
+        dispatcher.auth.authenticate = AsyncMock(
+            return_value=Identity(
+                handle="alice",
+                default_workspace="ws-1",
+                principal_id="alice",
+                source="jwt",
+            )
+        )
+
+        sender = AsyncMock()
+
+        with patch(
+            'trustgraph.gateway.dispatch.manager.global_dispatchers',
+            {"config": True},
+        ):
+            await dispatcher._process_message(
+                {
+                    "id": "proc-global-1",
+                    "token": "jwt.tok.en",
+                    "service": "config",
+                    "request": {"operation": "list"},
+                },
+                sender,
+            )
+
+        sender.assert_not_called()
+        mock_dm.invoke_global_service.assert_called_once_with(
+            {"operation": "list"}, ANY, "config", workspace="ws-1",
+        )
 
     @pytest.mark.asyncio
     async def test_shutdown(self):
