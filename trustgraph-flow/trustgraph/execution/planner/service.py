@@ -126,13 +126,21 @@ class Processor(PlannerService):
             capabilities=prepare_capabilities(capabilities),
         )
 
-        steps = self.parse_plan(result.objects, capabilities)
+        plan_obj = result.objects
+        if isinstance(plan_obj, list):
+            plan_obj = {"steps": plan_obj}
+
+        steps = self.parse_plan(plan_obj, capabilities)
+        plan_inputs = plan_obj.get("inputs", {})
+        plan_outputs = plan_obj.get("outputs", {})
 
         plan_id = f"plan-{uuid.uuid4().hex[:8]}"
 
         logger.info(
             f"Plan {plan_id} for run {request.run_id}: "
-            f"{len(steps)} steps"
+            f"{len(steps)} steps, "
+            f"{len(plan_inputs)} inputs, "
+            f"{len(plan_outputs)} outputs"
         )
 
         return PlannerResponse(
@@ -141,18 +149,28 @@ class Processor(PlannerService):
                 plan_id=plan_id,
                 goal=request.goal,
                 steps=steps,
+                inputs=plan_inputs,
+                outputs=plan_outputs,
             ),
         )
 
     def parse_plan(self, raw, capabilities):
 
-        if not isinstance(raw, list):
+        if isinstance(raw, dict):
+            raw_steps = raw.get("steps", [])
+        elif isinstance(raw, list):
+            raw_steps = raw
+        else:
             raise ValueError(
-                f"Expected JSON array, got {type(raw).__name__}"
+                f"Expected JSON object or array, "
+                f"got {type(raw).__name__}"
             )
 
+        plan_inputs = raw.get("inputs", {}) if isinstance(raw, dict) else {}
+        plan_outputs = raw.get("outputs", {}) if isinstance(raw, dict) else {}
+
         steps = []
-        for item in raw:
+        for item in raw_steps:
             capability = str(item.get("capability", ""))
             cap = capabilities.get(capability)
             raw_params = item.get("params", {})
@@ -160,6 +178,8 @@ class Processor(PlannerService):
             params = {}
             for key, value in raw_params.items():
                 if isinstance(value, str) and value.startswith("ref:"):
+                    params[key] = value
+                elif isinstance(value, str) and value.startswith("input:"):
                     params[key] = value
                 elif isinstance(value, str):
                     params[key] = self._wrap_literal(
@@ -188,6 +208,8 @@ class Processor(PlannerService):
                 cap.get("input-transforms", {}) if cap else {}
             )
 
+            step_outputs = item.get("outputs", {})
+
             step = ExecutionPlanStep(
                 step_id=str(item.get("step_id", "")),
                 capability=capability,
@@ -196,12 +218,13 @@ class Processor(PlannerService):
                     str(d) for d in item.get("depends_on", [])
                 ],
                 params=params,
+                outputs=step_outputs,
                 output_transforms=output_transforms,
                 input_transforms=input_transforms,
             )
             steps.append(step)
 
-        self.validate_plan(steps, capabilities)
+        self.validate_plan(steps, capabilities, plan_inputs, plan_outputs)
 
         return steps
 
@@ -257,9 +280,16 @@ class Processor(PlannerService):
             return None
         return None
 
-    def validate_plan(self, steps, capabilities):
+    def validate_plan(
+        self, steps, capabilities, plan_inputs=None, plan_outputs=None,
+    ):
 
+        plan_inputs = plan_inputs or {}
+        plan_outputs = plan_outputs or {}
         step_ids = {s.step_id for s in steps}
+
+        referenced_inputs = set()
+        referenced_outputs = set()
 
         for step in steps:
             cap = capabilities.get(step.capability)
@@ -279,6 +309,17 @@ class Processor(PlannerService):
             for key, value in step.params.items():
                 if not isinstance(value, str):
                     continue
+
+                if value.startswith("input:"):
+                    input_name = value[6:]
+                    if input_name not in plan_inputs:
+                        raise ValueError(
+                            f"Step {step.step_id}: references "
+                            f"undeclared plan input '{input_name}'"
+                        )
+                    referenced_inputs.add(input_name)
+                    continue
+
                 if not value.startswith("ref:"):
                     continue
 
@@ -317,6 +358,23 @@ class Processor(PlannerService):
                         step.step_id, key,
                         source_type, expected_type,
                     )
+
+            for port, target in step.outputs.items():
+                if isinstance(target, str) and target.startswith("output:"):
+                    output_name = target[7:]
+                    if output_name not in plan_outputs:
+                        raise ValueError(
+                            f"Step {step.step_id}: references "
+                            f"undeclared plan output '{output_name}'"
+                        )
+                    referenced_outputs.add(output_name)
+
+        for name in plan_inputs:
+            if name not in referenced_inputs:
+                logger.warning(
+                    f"Plan input '{name}' is declared but "
+                    f"not referenced by any step"
+                )
 
     def _check_type_compat(
         self, step_id, port, source_type, expected_type,

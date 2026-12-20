@@ -329,6 +329,8 @@ class Processor(FlowProcessor):
             return
 
         steps = parsed.get("steps", [])
+        plan_inputs = parsed.get("inputs", {})
+        plan_outputs = parsed.get("outputs", {})
         bindings = parsed.get("bindings", {})
 
         if request.bindings:
@@ -351,6 +353,7 @@ class Processor(FlowProcessor):
         await self._execute_plan(
             run_id, plan_id, response_id, steps, flow,
             request.user_context, bindings=bindings,
+            plan_outputs=plan_outputs,
         )
 
         duration = time.monotonic() - t0
@@ -412,9 +415,12 @@ class Processor(FlowProcessor):
             f"{plan_id}: {len(steps)} steps"
         )
 
+        plan_outputs = workflow.get("outputs", {})
+
         await self._execute_plan(
             run_id, plan_id, response_id, steps, flow,
             request.user_context, bindings=bindings,
+            plan_outputs=plan_outputs,
         )
 
         duration = time.monotonic() - t0
@@ -485,6 +491,7 @@ class Processor(FlowProcessor):
                 "action": s.action,
                 "depends-on": s.depends_on,
                 "params": s.params,
+                "outputs": s.outputs,
             }
             if s.output_transforms:
                 step["output-transforms"] = s.output_transforms
@@ -492,9 +499,18 @@ class Processor(FlowProcessor):
                 step["input-transforms"] = s.input_transforms
             steps.append(step)
 
+        plan_inputs = plan.inputs or {}
+        plan_outputs = plan.outputs or {}
+
+        bindings = {}
+        if plan_inputs and request.goal:
+            first_input = next(iter(plan_inputs))
+            bindings[first_input] = request.goal
+
         await self._execute_plan(
             run_id, plan_id, response_id, steps, flow,
-            request.user_context, goal=request.goal,
+            request.user_context, bindings=bindings,
+            plan_outputs=plan_outputs, goal=request.goal,
         )
 
         duration = time.monotonic() - t0
@@ -504,11 +520,23 @@ class Processor(FlowProcessor):
 
     async def _execute_plan(
         self, run_id, plan_id, response_id, steps, flow,
-        user_context, bindings=None, goal="",
+        user_context, bindings=None, plan_outputs=None, goal="",
     ):
 
         step_map = {s["step-id"]: s for s in steps}
-        terminal = self._find_terminal_steps(steps)
+        plan_outputs = plan_outputs or {}
+
+        output_routes = defaultdict(set)
+        for step in steps:
+            for port, target in step.get("outputs", {}).items():
+                if isinstance(target, str) and target.startswith("output:"):
+                    output_routes[(step["step-id"], port)].add(
+                        target[7:]
+                    )
+
+        delivering_steps = {
+            sid for sid, _ in output_routes
+        }
 
         ref_edges = defaultdict(list)
         step_ref_sources = defaultdict(dict)
@@ -554,7 +582,13 @@ class Processor(FlowProcessor):
                 elif isinstance(value, str) and value.startswith("input:"):
                     input_name = value[6:]
                     if bindings and input_name in bindings:
-                        literal_params[sid][port] = bindings[input_name]
+                        binding_value = bindings[input_name]
+                        if isinstance(binding_value, str):
+                            binding_value = {
+                                "artifact-type": "TextBlobArtifact",
+                                "artifact": {"text": binding_value},
+                            }
+                        literal_params[sid][port] = binding_value
                     else:
                         raise RuntimeError(
                             f"No binding for input '{input_name}' "
@@ -578,7 +612,7 @@ class Processor(FlowProcessor):
         ingress_inline_ports = {}
         ingress_buffers = defaultdict(list)
         ingress_port_done = defaultdict(set)
-        terminal_done = set()
+        delivered_outputs = set()
         sessions = {}
         policy = flow("policy-request")
         action = flow("action-request")
@@ -1078,9 +1112,19 @@ class Processor(FlowProcessor):
                             properties={"id": response_id},
                         )
 
-                    if step_id in terminal:
+                    if step_id in delivering_steps:
+                        routed = {}
+                        for port, art in artifacts.items():
+                            if (step_id, port) in output_routes:
+                                routed[port] = art
                         if resp.is_final:
-                            terminal_done.add(step_id)
+                            delivered_outputs.update(
+                                name
+                                for port in artifacts
+                                for name in output_routes.get(
+                                    (step_id, port), set()
+                                )
+                            )
                             duration = time.monotonic() - t0
                             completed = build_step_completed_triples(
                                 exec_uri, step_id,
@@ -1089,12 +1133,13 @@ class Processor(FlowProcessor):
                             await send_explain(
                                 completed, events=[exec_uri],
                             )
-                        if artifacts or resp.is_final:
+                        if routed or resp.is_final:
                             is_plan_final = (
-                                terminal_done == terminal
-                            )
+                                delivered_outputs
+                                == set(plan_outputs.keys())
+                            ) if plan_outputs else resp.is_final
                             await send_orch_response(
-                                step_id, artifacts, is_plan_final,
+                                step_id, routed, is_plan_final,
                             )
 
                     if resp.is_final and policy:
@@ -1285,7 +1330,7 @@ class Processor(FlowProcessor):
                     processor=self.id, status="completed",
                 ).inc()
 
-                if step_id not in terminal:
+                if step_id not in delivering_steps:
                     completed_triples = build_step_completed_triples(
                         exec_uri, step_id, duration * 1000,
                     )
@@ -1322,7 +1367,8 @@ class Processor(FlowProcessor):
 
         logger.info(
             f"Executing plan {plan_id}: {len(steps)} steps, "
-            f"{len(terminal)} terminal"
+            f"{len(delivering_steps)} delivering, "
+            f"{len(plan_outputs)} plan outputs"
         )
 
         run_uri, run_triples = build_run_triples(run_id, goal)
@@ -1357,20 +1403,6 @@ class Processor(FlowProcessor):
                 "step-failed", "; ".join(messages),
             )
 
-    def _find_terminal_steps(self, steps):
-        referenced = set()
-        for step in steps:
-            for dep in step.get("depends-on", []):
-                referenced.add(dep)
-            for value in step.get("params", {}).values():
-                if isinstance(value, str) and value.startswith("ref:"):
-                    parts = value[4:].split(":", 1)
-                    if len(parts) == 2:
-                        referenced.add(parts[0])
-        return {
-            step["step-id"] for step in steps
-            if step["step-id"] not in referenced
-        }
 
     async def _send_error(
         self, flow, response_id, run_id, plan_id, error_type, message,
