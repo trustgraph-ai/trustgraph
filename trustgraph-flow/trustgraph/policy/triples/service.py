@@ -46,7 +46,7 @@ class Processor(FlowProcessor):
 
         self._query_caches = {}
         self._sparql_cache = SparqlCache()
-        self._node_cache = NodeDeterminationCache()
+        self._node_caches = {}
         self._policy_cache = {}
 
         self.register_specification(
@@ -249,6 +249,10 @@ class Processor(FlowProcessor):
             self._query_caches[workspace] = QueryCache(query_fn)
         query_cache = self._query_caches[workspace]
 
+        if workspace not in self._node_caches:
+            self._node_caches[workspace] = NodeDeterminationCache()
+        node_cache = self._node_caches[workspace]
+
         collection = request.collection or "default"
         policy_key = (workspace, collection)
         cached = self._policy_cache.get(policy_key)
@@ -260,7 +264,7 @@ class Processor(FlowProcessor):
             on_evaluation=on_evaluation,
             query_cache=query_cache,
             sparql_cache=self._sparql_cache,
-            node_cache=self._node_cache,
+            node_cache=node_cache,
             policies=policies,
             required_predicates=required_predicates,
         )

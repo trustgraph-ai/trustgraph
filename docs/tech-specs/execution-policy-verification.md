@@ -23,10 +23,10 @@ Rules are SHACL-AF shapes (Turtle), loaded from config per workspace.
 
 | Concept | Values | Status |
 |---|---|---|
-| Verdict | Allow, Filter, RequireApproval, Deny | Only Allow/Deny acted on |
-| Disclosure | Silent, Opaque, Transparent | Not acted on |
-| Redaction method | strip, mask, generalise, synthetic-replace | Not acted on |
-| Evaluation type | plan-preflight, step-ingress, step-egress, artifact-egress | First two wired |
+| Verdict | Allow, Filter, RequireApproval, Deny | Allow/Deny/Filter acted on; INLINE_POLICY two-phase pattern on input+output |
+| Disclosure | Silent, Opaque, Transparent | Implemented at all checkpoints |
+| Redaction method | strip, mask, generalise, synthetic-replace | strip and mask implemented; generalise and synthetic-replace deferred |
+| Evaluation type | plan-preflight, step-ingress, step-egress, artifact-ingress, artifact-egress | All five wired |
 
 **Orchestrator integration points:**
 
@@ -84,18 +84,33 @@ rules — hardcoded checks.
 
 **What it validates:**
 
-- TabularArtifact: columns list present, rows list present, row keys
-  match declared columns
-- TextBlobArtifact: text field present and is a string
-- SubgraphArtifact: graph field present and is a list
-- ReportArtifact: narrative field present
-- QuerySpecArtifact: version and type fields present
-- ExternalReferenceArtifact: uri field present
-- CompositeArtifact: parts list present
+- TabularArtifact: columns list present, rows list present, column
+  entries have `name`, row keys match declared columns (warnings for
+  undeclared columns)
+- TextBlobArtifact: text field present and is a string (warning if
+  empty)
+- SubgraphArtifact: graph field present and is a list of objects
+- ReportArtifact: format field present (warning for unknown formats),
+  narrative field present and is a string (warning if empty)
+- QuerySpecArtifact: version "1", type select/join, recursive
+  validation of join sub-specs and on-clauses
+- ExternalReferenceArtifact: uri field present and non-empty
+- CompositeArtifact: components list present (warning if empty),
+  each component has `role` and `artifact`
 
-**Integration:** Client spec registered in orchestrator but never
-called.  The `VerificationRequest` has a `shape` field (empty today)
-suggesting custom validation shapes were envisioned.
+**Integration:** Mandatory client in orchestrator.  Called on first
+chunk per output port, before policy egress checks.  Invalid
+artifacts (error-severity violations) block delivery with a
+RuntimeError.  Warnings emit `VerificationResult` explain triples
+with child violation nodes, linked via `prov:wasDerivedFrom`.
+
+Both direct-delivery and INLINE_POLICY buffered paths are covered:
+- Direct path: verified before INLINE_POLICY buffer check
+- Buffered path: verified on first chunk when buffer is released
+  at artifact-egress
+
+The `VerificationRequest.shape` field exists but is unused — a
+hook for future custom validation shapes per capability.
 
 ## Use cases
 
@@ -111,20 +126,21 @@ A user asks a question that the planner decomposes into a
 duckdb-query step targeting the `hr_payroll` schema.  Policy should
 deny that step for users without the `payroll-reader` role.
 
-**Gap:** step-ingress subject doesn't include step params (schema
-name comes from the step's input artifacts, not the capability).
-Either enrich the ingress subject with params, or add artifact-level
-policy that inspects the QuerySpecArtifact before it reaches the
-action worker.
+**Status: implemented.**  Step-ingress subject includes literal
+params from the planner, so SHACL rules can match on schema name
+directly.  For params that arrive as upstream step output (ref:
+bindings), use INLINE_POLICY to buffer and inspect at
+artifact-ingress.
 
 #### UC-2: Block sensitive column access
 
 A query targets `employees.salary` or `employees.ssn`.  Policy
 should deny or redact based on schema+column combination.
 
-**Gap:** Same as UC-1 for blocking.  For redaction: the
-RedactionDirective schema exists and can name fields, but nothing
-applies it.  Needs artifact-egress + redaction application code.
+**Status: implemented.**  Step-egress FILTER with redaction
+directives applies strip/mask per-chunk as output streams.
+INLINE_POLICY + artifact-egress handles content-dependent
+decisions.  Blocking works via step-ingress with enriched params.
 
 #### UC-3: Sanitise output (remove sensitive columns)
 
@@ -132,10 +148,9 @@ The query runs, but the result has columns the user shouldn't see.
 Policy returns FILTER verdict with redaction directives to strip
 named columns from the TabularArtifact before forwarding.
 
-**Gap:** Orchestrator ignores FILTER verdict and redaction
-directives.  Needs: (a) orchestrator handles FILTER, (b) redaction
-application code that mutates TabularArtifact/SubgraphArtifact
-based on directives.
+**Status: implemented.**  FILTER verdict with strip/mask directives
+applied per-chunk at step-egress.  Orchestrator's `apply_redaction`
+mutates artifacts based on directives before forwarding.
 
 #### UC-4: Filter rows and columns
 
@@ -143,28 +158,33 @@ Similar to UC-3 but also removes rows matching criteria (e.g. rows
 where `department = "Executive"`).  Row-level filtering needs
 richer directives than field+method.
 
-**Gap:** RedactionDirective only has field + method.  Row filtering
-would need a predicate/condition field, or a separate mechanism.
+**Partial.**  Column-level strip/mask works today.  Row-level
+filtering would need a predicate/condition field on
+RedactionDirective, or a separate mechanism.  Possible approach:
+extend RedactionDirective with a `predicate` field (e.g.
+`{"field": "department", "method": "row-filter",
+"predicate": {"eq": "Executive"}}`) and apply as a streaming
+row filter in the orchestrator.
 
 #### UC-5: Silent denial (don't tell the user why)
 
 A query is blocked but the user shouldn't know the data exists.
 Response should look like "no results" rather than "access denied."
 
-**Gap:** Disclosure model (Silent/Opaque/Transparent) exists in
-the response schema.  Orchestrator always sends the policy message
-in the error.  Needs: orchestrator respects disclosure — SILENT
-returns a generic error or empty result, OPAQUE says "denied" with
-no reason, TRANSPARENT gives full detail.
+**Status: implemented.**  `_deny_message` helper varies error text
+by disclosure level.  Explain triples respect disclosure: SILENT
+emits nothing, OPAQUE omits rule ID and message, TRANSPARENT
+includes everything.
 
 #### UC-6: Transparent filtering
 
 Columns are redacted but the user is told which columns were
 removed and why.  "3 columns redacted per data access policy."
 
-**Gap:** Needs FILTER + TRANSPARENT + redaction applied.  The
-explain/provenance system could carry the redaction notice as an
-explain node.
+**Status: implemented.**  FILTER + TRANSPARENT emits
+`PolicyAction` explain triples with redaction directives as child
+nodes (affected field, redaction method), linked via
+`prov:wasDerivedFrom`.  Queryable via SPARQL.
 
 #### UC-7: Block a step mid-flight
 
@@ -187,9 +207,13 @@ complexity per user tier — by step count, estimated token usage, or
 estimated cost.  Plan-preflight sees step-count today but has no
 cost dimension.
 
-**Gap:** Subject would need estimated cost or token budget.  The
-planner could annotate steps with cost estimates, or the policy
-engine could look up per-capability cost weights.
+**Gap:** Subject would need estimated cost or token budget.
+Possible approach: planner annotates each step with an estimated
+cost (token count or weighted score per capability).
+`build_eval_graph` sums these into a plan-level `estimatedCost`
+property.  SPARQL rules compare against per-user-tier budgets in
+user context.  The step-count cap pattern already works; cost is
+the same mechanism with a richer metric.
 
 #### UC-10: Output size limits
 
@@ -197,9 +221,14 @@ A step returns 100k rows.  Policy at egress should enforce maximum
 result sizes before the data floods downstream steps or the user's
 session.
 
-**Gap:** Needs step-egress wired.  The subject would need to include
-result row count or payload size.  Could also be a verification
-check (structural, not access-control).
+**Partial.**  Step-egress is wired, but the subject doesn't include
+row count or payload size (those aren't known on the first chunk).
+Two approaches: (1) verification tier 1 — add a row-count cap
+validator to the verification service (structural, not policy), or
+(2) INLINE_POLICY + artifact-egress — buffer output, policy sees
+total row count, returns DENY or FILTER with a truncation
+directive.  Approach 1 is simpler for hard caps; approach 2 allows
+per-user-tier limits via SHACL rules.
 
 #### UC-11: Composite plan safety
 
@@ -210,17 +239,26 @@ see the full DAG structure including which schemas/tables are
 referenced across steps.
 
 **Gap:** Plan-preflight subject only carries step-count and goal
-text.  Would need the full step list with capabilities and params
-so the SPARQL rule can reason about step combinations.
+text.  Needs the full step list with capabilities and params so
+SPARQL rules can reason about step combinations.  Approach:
+`build_eval_graph` represents each step as an RDF sub-node with
+capability, params, and dependency edges.  A chinese-wall rule
+would be a SPARQL CONSTRUCT matching `?plan tg:hasStep ?s1, ?s2 .
+?s1 tg:capability "wealth-query" . ?s2 tg:capability
+"investment-intel" .` — the SHACL-AF evaluator already supports
+full SPARQL, so the machinery is ready.  The gap is enriching the
+plan-preflight subject.
 
 #### UC-12: Cross-collection boundaries
 
 User's workspace permits collections "public-data" and "sales-data"
 but a step targets "hr-data".  Policy should deny at step-ingress.
 
-**Gap:** Step-ingress subject doesn't include step params.  Same
-root cause as UC-1 — enrich the ingress subject with collection
-name from the step's input artifacts.
+**Status: partially implemented.**  Step-ingress now includes
+literal params, so collection name is available when the planner
+sets it as a literal param.  When the collection comes from an
+upstream step output (ref: binding), use INLINE_POLICY to buffer
+the input and inspect at artifact-ingress.
 
 #### UC-13: Audit without blocking
 
@@ -229,9 +267,13 @@ An ALLOW-with-audit-flag: the execution continues, but a record is
 emitted for compliance.
 
 **Gap:** PolicyEngineResponse has no audit/notification side-channel.
-Could use a new verdict (ALLOW_AUDIT), or a separate field.  The
-explain/provenance system could carry audit events as provenance
-nodes — a natural fit.
+Approach: add an `ALLOW_AUDIT` verdict to the policy engine.
+Orchestrator treats it as ALLOW (execution continues) but emits
+an audit event to a dedicated audit topic (separate from explain —
+see "Audit is a separate channel" design note).  The audit event
+carries timestamp, user context, capability, verdict, rule ID.
+The explain channel is NOT used for audit — SILENT disclosure
+would contradict audit visibility to the user.
 
 #### UC-14: Approval workflows
 
@@ -249,10 +291,14 @@ An LLM synthesis step produces text containing a phone number or
 SSN.  Structural verification (tier 1) won't catch this — it needs
 content-level PII detection.
 
-**Gap:** This is tier 2 verification.  The `tier` field on
-VerificationResponse was designed for this.  Would need either a
-regex/NER-based detector or an LLM judge call, plus the
-verification service wired into the orchestrator at step-egress.
+**Partial.**  Verification service is now wired at step-egress
+(first chunk per port, mandatory).  Tier 1 structural checks
+run today.  Tier 2 would add content-level PII detection
+(regex/NER for SSNs, phone numbers, emails; LLM judge for
+contextual PII).  The `tier` field on VerificationResponse
+already supports this — the verification service routes to
+tier 2 validators when configured.  Tier 2 may need buffering
+(full text for LLM judge) or can run per-chunk for regex patterns.
 
 #### UC-16: Time/context-based access
 
@@ -260,10 +306,12 @@ Data is only accessible during business hours, or access expires
 after a date.  Policy rules should be able to express temporal
 constraints.
 
-**Gap:** The SHACL evaluator could handle this if the evaluation
-context graph included a timestamp.  The rule would be a SPARQL
-condition comparing the current time against allowed windows.
-`build_eval_graph` doesn't add a timestamp today.
+**Gap:** The SHACL evaluator can handle this if the evaluation
+context graph includes a timestamp.  Approach: `build_eval_graph`
+adds `tg:evaluationTimestamp` (ISO-8601) to the subject node.
+SPARQL rules use `xsd:dateTime` comparisons:
+`FILTER(?now >= "09:00:00"^^xsd:time && ?now <= "17:00:00"^^xsd:time)`.
+Small change to `build_eval_graph`, no new infrastructure.
 
 #### UC-17: Context-bound data scoping
 
@@ -296,35 +344,50 @@ binding is end-to-end.
 
 ## Rough roadmap
 
-Ordered by value and dependency:
+### Implemented (v3.2)
 
-1. **Enrich step-ingress subject** — include step params so policy
-   can see schema names, collection names, etc.  Unblocks UC-1,
-   UC-12.
-2. **Enrich plan-preflight subject** — include full step list with
-   capabilities and params.  Unblocks UC-9, UC-11.
-3. **Wire step-egress** — policy checkpoint after step output,
-   before forwarding.  Unblocks UC-2 through UC-6, UC-10.
-4. **Handle FILTER verdict** — orchestrator applies redaction
-   directives to artifacts.  Start with column stripping on
-   TabularArtifact.  Unblocks UC-3, UC-4, UC-6.
-5. **Respect disclosure model** — orchestrator varies error/result
-   presentation based on Silent/Opaque/Transparent.  Unblocks UC-5,
-   UC-6.
-6. **Wire verification** — call after step output, before
-   forwarding.  Catches malformed artifacts before they propagate.
-   Foundation for UC-10, UC-15.
-7. **Audit side-channel** — ALLOW with audit flag, emitted as
-   provenance nodes via explain.  Unblocks UC-13.
-8. **Add timestamp to eval context** — `build_eval_graph` includes
-   current time.  Unblocks UC-16.
-9. **Richer redaction** — row-level filtering, SubgraphArtifact
-   triple filtering, synthetic replacement.  Extends UC-4.
-10. **Tier 2 verification** — content-level checks (PII detection).
-    Unblocks UC-15.
-11. **RequireApproval verdict** — step pauses, waits for human
-    approval before proceeding.  Needs async hold, notification,
-    resume.  Unblocks UC-14.
+1. **Step-ingress params enrichment** — literal params included in
+   step-ingress subject.  UC-1, UC-12 (literal param path).
+2. **All five checkpoints wired** — plan-preflight, step-ingress,
+   step-egress, artifact-ingress, artifact-egress.
+3. **INLINE_POLICY two-phase pattern** — input and output sides,
+   port-specific buffering.
+4. **FILTER verdict + redaction** — strip/mask directives applied
+   per-chunk or to buffered output.  UC-2, UC-3, UC-6.
+5. **Disclosure model** — SILENT/OPAQUE/TRANSPARENT on all
+   checkpoints, both error messages and explain triples.  UC-5.
+6. **Semantic explain triples** — PolicyAction nodes with verdict,
+   checkpoint, matched rule, affected fields, redaction method.
+7. **Verification wiring** — mandatory, first-chunk-per-port
+   structural validation.  Explain triples for warnings and errors.
+
+### Next up (ordered by value)
+
+8. **Enrich plan-preflight subject** — include full step list with
+   capabilities, params, and DAG edges so SPARQL rules can reason
+   about step combinations.  Unblocks UC-9, UC-11.
+9. **Add timestamp to eval context** — `build_eval_graph` adds
+   `tg:evaluationTimestamp`.  Small change, unblocks UC-16.
+10. **Audit side-channel** — ALLOW_AUDIT verdict, dedicated audit
+    topic separate from explain.  Unblocks UC-13.
+11. **Richer redaction** — row-level filtering (predicate field on
+    RedactionDirective), SubgraphArtifact triple filtering.
+    Extends UC-4.
+12. **Output size limits** — either verification tier 1 row-count
+    cap or INLINE_POLICY + artifact-egress with per-user budgets.
+    UC-10.
+
+### Future (need new infrastructure)
+
+13. **Tier 2 verification** — content-level PII detection
+    (regex/NER, LLM judge).  UC-15.
+14. **RequireApproval verdict** — async hold, notification, resume.
+    Needs plan checkpoint/restart infrastructure.  UC-14.
+15. **generalise / synthetic-replace redaction** — type-aware
+    generalisation, faker-based replacement with session-level
+    consistency.
+16. **Context scoping (UC-17)** — user context as pipeline-wide
+    input, not just policy.
 
 ## Design notes
 
@@ -546,7 +609,7 @@ itself happens in the data and output layers.
 
 Working through each roadmap item one at a time.
 
-### Plan preflight policy (roadmap items 1, 2)
+### Plan preflight policy (partially implemented)
 
 **Flow today:**
 1. Orchestrator receives planner output (`planner_resp.steps`)
@@ -612,7 +675,7 @@ is there (rdflib, BNodes), just needs the schema defined.]
 disclosure model, message.  No new outcome types needed for
 plan preflight.
 
-### Step input policy (roadmap item 1)
+### Step input policy (implemented)
 
 **Problem:** Step-ingress currently only sees capability name.
 We want policy to see step inputs (schema names, query specs,
@@ -671,7 +734,7 @@ from rule metadata alone.]
 - Phase 2: policy inspects QuerySpec, sees `employees.ssn` →
   DENY (or FILTER with redaction directives).
 
-### Step output policy (roadmap item 3)
+### Step output policy (implemented)
 
 **Problem:** After a step produces output, policy may need to
 block, redact, or inspect the results before they flow
@@ -852,14 +915,18 @@ no field names or reasons.
 column strip/mask, row filtering, truncation.  Should align
 with RedactionDirective schema.]
 
-**Where applied:**
+**Where applied (all implemented):**
 - Plan preflight: DENY only (no FILTER on plans).
-  Disclosure varies the error message.
+  Disclosure varies the error message via `_deny_message`.
 - Step-ingress: DENY only (gate, no transformation).
   Disclosure varies the error message.
+- Artifact-ingress: DENY or FILTER after buffered input
+  inspection.  Disclosure varies error and explain triples.
 - Step-egress: DENY or FILTER.  Disclosure controls both
   the error/result presentation and whether a redaction
   report is emitted on the explain channel.
+- Artifact-egress: DENY or FILTER after buffered output
+  inspection.  Same disclosure behaviour as step-egress.
 
 ### Audit channel
 
@@ -900,13 +967,12 @@ policy evaluation.  One message per policy verdict that
 triggers audit.  Fire and forget — the orchestrator doesn't
 wait for acknowledgement.
 
-### Verification (roadmap item 6)
+### Verification (implemented)
 
-**Current state:** Verification service exists as a standalone
-FlowProcessor with Pulsar queues.  It runs deterministic structural
-validators per artifact type (tier 1).  The client spec is registered
-in the orchestrator (`optional=True`) but never called — the service
-has no caller.
+**Current state:** Verification service is mandatory and wired into
+the orchestrator.  First chunk per output port is sent to the
+verification service before delivery.  Invalid output blocks the
+step; warnings are emitted as explain triples.
 
 **Relationship to output policy:** Verification and output policy
 are separate concerns that fire at the same point (after step output,
@@ -917,49 +983,56 @@ before forwarding):
 
 Verification fires first — no point policy-checking broken data.
 
-**Validation policy:** Configurable per capability or artifact type,
-with three depth tiers:
-
-| Tier | What it checks | Data needed | Buffering |
-|---|---|---|---|
-| Type check | Artifact claims correct type | Metadata only (port declaration) | None |
-| Structure check | Schema valid, columns declared, first rows match schema | First 1-2 chunks | Small head window |
-| Full data check | Every row validates, PII scan, content checks | All chunks | Full buffer |
-
-**Structure check and streaming:** The structure tier is naturally
-streaming-compatible.  Buffer a small window at the head of the
-output, validate, then:
-- **Pass** — release buffered chunks and stream the rest through.
-- **Fail** — abort early without consuming the full output.
-
-This catches malformed output with minimal latency impact.
-
 **Validator autonomy:** The validator decides pass/fail.  The
 orchestrator trusts the decision — no second-guessing, no
 "allow it anyway."  Validation is binary: the data is well-formed
 or it isn't.  No redaction, no filtering, no disclosure model.
 
-**What the orchestrator knows at plan time:** Action services
-declare output ports with artifact types in their capability
-registration.  The planner resolves output types via
-`_get_output_type`.  So the orchestrator knows before execution
-which steps produce which artifact types on which ports — enough
-to pre-determine which validation tier applies.
+**Explain triples:** `VerificationResult` nodes carry valid/invalid
+flag, tier, artifact type, port name.  Child `Violation` nodes
+carry field, message, severity, linked via `prov:wasDerivedFrom`.
+Emitted for both errors (before raising RuntimeError) and warnings
+(before continuing delivery).
 
-**Implementation status:** Deferred.  The design direction is
-clear but output policy is higher priority.  When we wire it:
-1. Orchestrator calls verification client after step output
-2. Validation policy (per capability/artifact type) determines
-   the tier
-3. Tier determines how much data the validator sees
-4. Pass → continue to output policy.  Fail → abort step.
+**Future tiers:**
+
+| Tier | What it checks | Data needed | Status |
+|---|---|---|---|
+| 1 — Structure | Schema valid, required fields, type constraints | First chunk | Implemented |
+| 2 — Content | PII patterns (regex/NER), format validation | Per-chunk or buffered | Future |
+| 3 — Semantic | LLM judge, cross-field consistency | Full buffer | Future |
+
+Tier 2 could add regex-based PII detection (SSN, phone, email
+patterns) running per-chunk.  Tier 3 would need buffering for
+LLM-based content checks.  The `tier` field on
+VerificationResponse already supports routing to the right level.
 
 ## Implementation blocks
 
 Service-first approach: build and test each service change via CLI
 before integrating into the orchestrator.
 
-### Block 1: Enrich `build_eval_graph` for nested subjects
+### Completed blocks (v3.2)
+
+- **Step-ingress params enrichment** — literal params included in
+  step-ingress subject for metadata-only policy decisions
+- **All five checkpoints wired** — plan-preflight, step-ingress,
+  step-egress, artifact-ingress, artifact-egress
+- **INLINE_POLICY two-phase pattern** — input and output sides,
+  port-specific buffering, with artifact-ingress and
+  artifact-egress as the phase 2 evaluation points
+- **FILTER verdict + redaction** — `apply_redaction` applies
+  strip/mask directives per-chunk or to buffered output
+- **Disclosure model** — `_deny_message` varies error text,
+  `build_policy_action_triples` respects disclosure for explain
+- **Semantic explain triples** — PolicyAction and
+  VerificationResult types with full RDF vocabulary
+- **Verification wiring** — mandatory, first-chunk-per-port,
+  both direct and buffered paths
+
+### Next blocks
+
+#### Enrich plan-preflight subject
 
 `build_eval_graph` currently flattens unknown keys into simple RDF
 literals.  It can't represent a plan with nested step objects as
@@ -967,96 +1040,37 @@ RDF sub-nodes.
 
 - Extend `build_eval_graph` to handle nested dicts/lists as BNodes
   with properties (the rdflib machinery is already there)
-- Add timestamp to evaluation context (`build_eval_graph` doesn't
-  include one today; unblocks UC-16)
-- Test via CLI: send a plan-preflight with a full step list,
-  verify the evaluation graph is constructed correctly and SPARQL
-  rules can match across steps
+- Orchestrator sends full step list in the plan-preflight subject
+- Test with SHACL rules that match across steps (chinese wall,
+  cost caps)
 
-**Unblocks:** richer plan-preflight (item 2), timestamp (item 8).
+**Unblocks:** UC-9, UC-11.
 
-### Block 2: Example SHACL rules for richer subjects
+#### Add timestamp to eval context
 
-Write rules that exercise the nested subject structure from
-Block 1.  Load via config, test via CLI.
+- `build_eval_graph` adds `tg:evaluationTimestamp` to subject node
+- Small, isolated change
 
-Example rules:
-- **Chinese wall** — deny plan combining capability A + capability
-  B (e.g. wealth accounts + investment intelligence)
-- **Step-count cap** — deny plans exceeding N steps per user tier
-- **Schema blocking** — deny step with literal param
-  `schema: "hr_payroll"` for users without `payroll-reader` role
+**Unblocks:** UC-16.
 
-Proves the policy engine handles richer subjects end-to-end
-before touching the orchestrator.
+#### Audit channel
 
-**Unblocks:** UC-1, UC-9, UC-11, UC-12 (at the policy engine
-level — orchestrator integration is Block 3).
+- Add `ALLOW_AUDIT` verdict to policy engine
+- Orchestrator emits to a dedicated audit topic (not explain)
+- Fire and forget — no latency impact on execution
+- Persistent topic for compliance (audit logs survive broker restart)
 
-### Block 3: Orchestrator integration — plan preflight + step ingress
+**Unblocks:** UC-13.
 
-Wire the richer subjects into the orchestrator:
+### Future blocks (not yet sequenced)
 
-- **Plan preflight:** send the full step list in the subject
-  (the proposed subject dict is defined in the plan preflight
-  design section above)
-- **Step ingress:** include `literal_params[step_id]` in the
-  step subject (code location: line 615-623 in
-  `orchestrator/service.py`, params already assembled)
-
-Small orchestrator changes — the policy engine already handles
-the richer subjects after Blocks 1-2.
-
-**Unblocks:** UC-1, UC-9, UC-11, UC-12 end-to-end.
-
-### Block 4: Step-egress policy in the policy engine
-
-New evaluation type, built and tested in the policy engine
-before orchestrator integration.
-
-- Add `step-egress` evaluation type to the evaluator
-- Define artifact metadata subjects: capability that produced
-  the output, artifact type (TabularArtifact etc.), output port
-  name, structural metadata (column names for tabular, predicates
-  for subgraph)
-- Write SHACL rules: deny output from certain capabilities, flag
-  certain column names
-- Test via CLI
-
-**Unblocks:** UC-2, UC-3, UC-5, UC-10 (at the policy engine
-level).
-
-### Block 5: Orchestrator integration — step egress
-
-Wire step-egress into the orchestrator receive loop after step
-output, before forwarding to dependent steps or the user.
-
-- Start with metadata-only evaluation (phase 1 of the two-phase
-  model) — no INLINE_POLICY, no buffering yet
-- Handle ALLOW and DENY verdicts only — no FILTER/redaction
-  in this block
-- Respect disclosure model on DENY (SILENT returns empty result,
-  OPAQUE returns generic denial, TRANSPARENT returns full detail)
-
-Already useful for blocking sensitive output without redaction.
-FILTER, INLINE_POLICY, and redaction application are subsequent
-blocks.
-
-**Unblocks:** UC-2 (block), UC-5 (silent denial), UC-7/UC-8
-(already work but now with disclosure).
-
-### Later blocks (not yet sequenced)
-
-- **FILTER verdict + redaction application** — orchestrator
-  applies redaction directives to streaming output.  Start with
-  column strip/mask on TabularArtifact (items 4, 9)
-- **INLINE_POLICY (phase 2)** — buffered input/output evaluation
-  for content-dependent policy rules
-- **Audit channel** — separate pubsub topic for security events
-  (item 7)
-- **Verification wiring** — design captured above, deferred
-  behind output policy (item 6)
-- **Richer redaction, tier 2 verification, approval workflows**
-  — items 9-11, need further design
+- **Row-level filtering** — extend RedactionDirective with
+  predicate field for streaming row filters
+- **Output size limits** — verification tier 1 row-count cap
+  or INLINE_POLICY + artifact-egress with per-user budgets
+- **Tier 2 verification** — regex/NER PII detection per-chunk
+- **Tier 3 verification** — LLM judge, needs full buffering
+- **RequireApproval** — async hold, plan checkpoint/restart
+- **generalise / synthetic-replace** — type-aware redaction
 - **Context scoping (UC-17)** — user context as pipeline-wide
   input, not just policy

@@ -97,7 +97,7 @@ class MessageDispatcher:
                 )
 
             identity = await self._authenticate(token)
-            workspace = identity.workspace
+            workspace = identity.default_workspace
 
             async def responder(resp, fin):
                 await sender({

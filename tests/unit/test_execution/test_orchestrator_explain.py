@@ -38,6 +38,13 @@ from trustgraph.execution.orchestrator.explain import (
     TG_POL_APPLIED_TO_PORT,
     TG_POL_AFFECTED_FIELD,
     TG_POL_REDACTION_METHOD,
+    TG_VERIFICATION,
+    TG_VER_VALID,
+    TG_VER_TIER,
+    TG_VER_ARTIFACT_TYPE,
+    TG_VER_VIOLATION_FIELD,
+    TG_VER_VIOLATION_MESSAGE,
+    TG_VER_VIOLATION_SEVERITY,
     build_run_triples,
     build_plan_triples,
     build_step_started_triples,
@@ -45,6 +52,7 @@ from trustgraph.execution.orchestrator.explain import (
     build_step_completed_triples,
     build_step_failed_triples,
     build_policy_action_triples,
+    build_verification_triples,
 )
 
 from trustgraph.execution.orchestrator.service import _deny_message
@@ -597,3 +605,112 @@ class TestPolicyActionTriples:
         action_id = triples[0]["@id"]
         rd_derived = triples[1][PROV_WAS_DERIVED_FROM][0]["@id"]
         assert rd_derived == action_id
+
+
+# -----------------------------------------------------------------------
+# Verification explain triples
+# -----------------------------------------------------------------------
+
+class TestVerificationTriples:
+
+    def test_valid_no_violations(self):
+        triples = build_verification_triples(
+            "urn:tg:exec:e1", "s1", "TabularArtifact", "data",
+            valid=True, tier=1, violations=[],
+        )
+        assert len(triples) == 1
+        node = triples[0]
+        assert TG_VERIFICATION in node["@type"]
+        assert val(node, TG_VER_VALID) == "true"
+        assert val(node, TG_VER_TIER) == "1"
+        assert val(node, TG_VER_ARTIFACT_TYPE) == "TabularArtifact"
+        assert val(node, TG_POL_APPLIED_TO_PORT) == "data"
+
+    def test_invalid_with_error_violations(self):
+        @dataclass
+        class Violation:
+            field: str = ""
+            message: str = ""
+            severity: str = ""
+        violations = [
+            Violation(
+                field="columns",
+                message="TabularArtifact missing 'columns'",
+                severity="error",
+            ),
+        ]
+        triples = build_verification_triples(
+            "urn:tg:exec:e1", "s1", "TabularArtifact", "data",
+            valid=False, tier=1, violations=violations,
+        )
+        assert len(triples) == 2
+        assert val(triples[0], TG_VER_VALID) == "false"
+        viol = triples[1]
+        assert val(viol, TG_VER_VIOLATION_FIELD) == "columns"
+        assert val(viol, TG_VER_VIOLATION_MESSAGE) == (
+            "TabularArtifact missing 'columns'"
+        )
+        assert val(viol, TG_VER_VIOLATION_SEVERITY) == "error"
+
+    def test_warning_violations_included(self):
+        @dataclass
+        class Violation:
+            field: str = ""
+            message: str = ""
+            severity: str = ""
+        violations = [
+            Violation(
+                field="rows[0]",
+                message="Row has undeclared columns: ['extra']",
+                severity="warning",
+            ),
+        ]
+        triples = build_verification_triples(
+            "urn:tg:exec:e1", "s1", "TabularArtifact", "data",
+            valid=True, tier=1, violations=violations,
+        )
+        assert len(triples) == 2
+        assert val(triples[0], TG_VER_VALID) == "true"
+        assert val(triples[1], TG_VER_VIOLATION_SEVERITY) == "warning"
+
+    def test_violation_links_to_parent(self):
+        @dataclass
+        class Violation:
+            field: str = ""
+            message: str = ""
+            severity: str = ""
+        triples = build_verification_triples(
+            "urn:tg:exec:e1", "s1", "TextBlobArtifact", "output",
+            valid=False, tier=1,
+            violations=[
+                Violation(field="text", message="missing", severity="error"),
+            ],
+        )
+        parent_id = triples[0]["@id"]
+        derived = triples[1][PROV_WAS_DERIVED_FROM][0]["@id"]
+        assert derived == parent_id
+
+    def test_prov_links_to_exec_uri(self):
+        triples = build_verification_triples(
+            "urn:tg:exec:e1", "s1", "TabularArtifact", "data",
+            valid=True, tier=1, violations=[],
+        )
+        derived = triples[0][PROV_WAS_DERIVED_FROM][0]["@id"]
+        assert derived == "urn:tg:exec:e1"
+
+    def test_multiple_violations_produce_child_nodes(self):
+        @dataclass
+        class Violation:
+            field: str = ""
+            message: str = ""
+            severity: str = ""
+        violations = [
+            Violation(field="columns", message="missing", severity="error"),
+            Violation(field="rows", message="missing", severity="error"),
+            Violation(field="rows[0]", message="extra col", severity="warning"),
+        ]
+        triples = build_verification_triples(
+            "urn:tg:exec:e1", "s1", "TabularArtifact", "data",
+            valid=False, tier=1, violations=violations,
+        )
+        assert len(triples) == 4

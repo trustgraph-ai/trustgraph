@@ -18,8 +18,9 @@ extensible capability registry.
 Three services cooperate: the **orchestrator** receives goals and
 drives execution, the **planner** decomposes goals into step DAGs
 using an LLM, and the **action worker** dispatches steps to
-capability handlers.  Optional **policy engine** and
-**verification** services plug in without changing the core flow.
+capability handlers.  An optional **policy engine** provides access
+control and redaction, and a mandatory **verification** service
+validates output structure before delivery.
 
 ## Service Topology
 
@@ -28,8 +29,8 @@ capability handlers.  Optional **policy engine** and
 | **Orchestrator** | Entry point.  Receives goals (or inline plans, or workflow names), calls the planner, executes the resulting DAG, streams terminal output to the caller. |
 | **Planner** | Consumes a goal + capability registry, asks the LLM to produce a step DAG, validates it, and returns `ExecutionPlanStep` objects. |
 | **Action Worker** | Dispatches steps to built-in or remote capability handlers.  Manages invocation lifecycle, streaming I/O, and idle timeouts. |
-| **Policy Engine** | *(Optional.)* Evaluates plans (pre-flight) and steps (ingress) against workspace policy.  Returns ALLOW or DENY verdicts. |
-| **Verification** | *(Optional.)* Post-step structural checks. |
+| **Policy Engine** | *(Optional.)* Evaluates plans and steps at five checkpoints (plan-preflight, step-ingress, artifact-ingress, step-egress, artifact-egress).  Returns ALLOW, DENY, FILTER (with redaction directives), or INLINE_POLICY (two-phase buffered evaluation) verdicts.  Disclosure model (SILENT/OPAQUE/TRANSPARENT) controls user-visible messages and explain triples.  See [execution-policy-verification.md](execution-policy-verification.md). |
+| **Verification** | Mandatory structural validation.  Called on first chunk per output port before delivery.  Invalid artifacts block delivery.  Warnings emit explain triples.  See [execution-policy-verification.md](execution-policy-verification.md). |
 
 All services communicate over Pulsar using request/response
 multiplexing (message property `id` identifies the stream).
@@ -479,17 +480,26 @@ These are areas identified for future development.  They are
 directional, not commitments — the actual design will be shaped by
 what we learn from real usage.
 
-- **Richer policy integration** — the policy engine currently
-  supports ALLOW/DENY verdicts.  Future work may add FILTER
-  (redaction splicing) and REQUIRE_APPROVAL (HITL gating) verdicts
-  with graduated disclosure
-- **Re-planning** — when a step fails, the orchestrator could
-  invoke the planner to produce a revised plan rather than aborting
-- **Verification service** — deterministic post-step validation
-  (structural checks, schema conformance) before accepting step
-  output
+- **Policy integration** — ✅ implemented.  Five checkpoints,
+  ALLOW/DENY/FILTER/INLINE_POLICY verdicts, strip/mask redaction,
+  disclosure model (SILENT/OPAQUE/TRANSPARENT), semantic explain
+  triples.  See
+  [execution-policy-verification.md](execution-policy-verification.md)
+- **Verification** — ✅ implemented.  Mandatory structural validation
+  on first chunk per output port.  Explain triples for warnings and
+  errors.  See
+  [execution-policy-verification.md](execution-policy-verification.md)
 - **Provenance** — ✅ implemented.  See
   [execution-explainability.md](execution-explainability.md) for the
   three-tier explainability model with PROV-O linkage
+- **Re-planning** — when a step fails, the orchestrator could
+  invoke the planner to produce a revised plan rather than aborting
 - **Dynamic plan mutation** — inserting or reordering steps
   mid-execution based on intermediate results
+- **REQUIRE_APPROVAL** — human-in-the-loop gating.  Needs async
+  hold, notification, resume, and plan checkpoint/restart
+  infrastructure
+- **Richer redaction** — row-level filtering, SubgraphArtifact
+  triple filtering, generalise/synthetic-replace methods
+- **Tier 2/3 verification** — content-level PII detection
+  (regex/NER), LLM-based semantic checks

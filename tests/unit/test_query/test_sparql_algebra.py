@@ -996,6 +996,95 @@ class TestAggregates:
         )
         assert await self.single_value(query, rows) == "2"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("aggregate, expected", [
+        ("SUM(?v)", "40"),
+        ("SUM(DISTINCT ?v)", "30"),
+        ("AVG(DISTINCT ?v)", "15.0"),
+    ])
+    async def test_sum_and_avg_distinct(self, aggregate, expected):
+        rows = [
+            make_triple(iri("http://ex/p1"), iri("http://ex/val"), lit("10")),
+            make_triple(iri("http://ex/p2"), iri("http://ex/val"), lit("10")),
+            make_triple(iri("http://ex/p3"), iri("http://ex/val"), lit("20")),
+        ]
+        query = (
+            f"SELECT ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/val> ?v }"
+        )
+        assert await self.single_value(query, rows) == expected
+
+    @pytest.mark.asyncio
+    async def test_sample_skips_leading_unbound_rows(self):
+        type_pred = iri("http://ex/type")
+        nick_pred = iri("http://ex/nick")
+        person = iri("http://ex/Person")
+
+        type_triples = [
+            make_triple(iri("http://ex/p1"), type_pred, person),
+            make_triple(iri("http://ex/p2"), type_pred, person),
+            make_triple(iri("http://ex/p3"), type_pred, person),
+        ]
+        nick_triples = [
+            make_triple(iri("http://ex/p2"), nick_pred, lit("Bo")),
+            make_triple(iri("http://ex/p3"), nick_pred, lit("Ch")),
+        ]
+
+        async def mock_query(**kwargs):
+            p = kwargs.get("p")
+            if p and p.iri == "http://ex/type":
+                return type_triples
+            if p and p.iri == "http://ex/nick":
+                return nick_triples
+            return []
+
+        query = (
+            "SELECT (SAMPLE(?opt) AS ?n) "
+            "WHERE { "
+            "  ?s <http://ex/type> <http://ex/Person> . "
+            "  OPTIONAL { ?s <http://ex/nick> ?opt } "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            make_tc(query_side_effect=mock_query),
+            collection="default",
+        )
+        assert len(solutions) == 1
+        assert "n" in solutions[0]
+        assert solutions[0]["n"].value == "Bo"
+
+    @pytest.mark.asyncio
+    async def test_sample_all_unbound_leaves_variable_unbound(self):
+        type_pred = iri("http://ex/type")
+        person = iri("http://ex/Person")
+
+        type_triples = [
+            make_triple(iri("http://ex/p1"), type_pred, person),
+            make_triple(iri("http://ex/p2"), type_pred, person),
+        ]
+
+        async def mock_query(**kwargs):
+            p = kwargs.get("p")
+            if p and p.iri == "http://ex/type":
+                return type_triples
+            return []
+
+        query = (
+            "SELECT (SAMPLE(?opt) AS ?n) "
+            "WHERE { "
+            "  ?s <http://ex/type> <http://ex/Person> . "
+            "  OPTIONAL { ?s <http://ex/nick> ?opt } "
+            "}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            make_tc(query_side_effect=mock_query),
+            collection="default",
+        )
+        assert len(solutions) == 1
+        assert "n" not in solutions[0]
+
 
 class TestGroupConcat:
     """GROUP_CONCAT over real parsed SPARQL, as the query service runs it."""
@@ -1029,6 +1118,37 @@ class TestGroupConcat:
     @pytest.mark.asyncio
     async def test_empty_separator(self):
         assert await self.concat('GROUP_CONCAT(?v; SEPARATOR="")') == "ab"
+
+    @pytest.mark.asyncio
+    async def test_distinct_deduplicates_preserving_order(self):
+        rows = [
+            make_triple(iri("http://ex/p1"), iri("http://ex/val"), lit("10")),
+            make_triple(iri("http://ex/p1"), iri("http://ex/val"), lit("10")),
+            make_triple(iri("http://ex/p1"), iri("http://ex/val"), lit("20")),
+        ]
+        q_distinct = (
+            'SELECT ?s (GROUP_CONCAT(DISTINCT ?v; SEPARATOR=",") AS ?n) '
+            "WHERE { ?s <http://ex/val> ?v } GROUP BY ?s"
+        )
+        sols_distinct = await materialise(
+            parse_sparql(q_distinct).algebra,
+            make_tc(query_return=rows),
+            collection="default",
+        )
+        assert len(sols_distinct) == 1
+        assert sols_distinct[0]["n"].value == "10,20"
+
+        q_all = (
+            'SELECT ?s (GROUP_CONCAT(?v; SEPARATOR=",") AS ?n) '
+            "WHERE { ?s <http://ex/val> ?v } GROUP BY ?s"
+        )
+        sols_all = await materialise(
+            parse_sparql(q_all).algebra,
+            make_tc(query_return=rows),
+            collection="default",
+        )
+        assert len(sols_all) == 1
+        assert sols_all[0]["n"].value == "10,10,20"
 
 
 class TestExistsCachePerSolution:

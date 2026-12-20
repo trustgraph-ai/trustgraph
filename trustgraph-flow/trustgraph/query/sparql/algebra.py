@@ -898,22 +898,36 @@ def _compute_aggregate(agg, group):
                    datatype="http://www.w3.org/2001/XMLSchema#integer")
 
     if agg_name == "Aggregate_Sum":
+        is_distinct = bool(getattr(agg, "distinct", False))
+        seen = set()
         total = 0
         for sol in group:
             val = evaluate_expression(expr, sol) if expr else None
             num = _try_numeric(val)
             if num is not None:
+                if is_distinct:
+                    key = _term_key(val) if isinstance(val, Term) else val
+                    if key in seen:
+                        continue
+                    seen.add(key)
                 total += num
         return Term(type=LITERAL, value=str(total),
                    datatype="http://www.w3.org/2001/XMLSchema#decimal")
 
     if agg_name == "Aggregate_Avg":
+        is_distinct = bool(getattr(agg, "distinct", False))
+        seen = set()
         total = 0
         count = 0
         for sol in group:
             val = evaluate_expression(expr, sol) if expr else None
             num = _try_numeric(val)
             if num is not None:
+                if is_distinct:
+                    key = _term_key(val) if isinstance(val, Term) else val
+                    if key in seen:
+                        continue
+                    seen.add(key)
                 total += num
                 count += 1
         avg = total / count if count > 0 else 0
@@ -956,10 +970,17 @@ def _compute_aggregate(agg, group):
         # given. SPARQL's default is a single space; SEPARATOR="" stays
         # empty.
         separator = agg["separator"] if "separator" in agg else " "
+        is_distinct = bool(getattr(agg, "distinct", False))
+        seen = set()
         vals = []
         for sol in group:
             val = evaluate_expression(expr, sol) if expr else None
             if val is not None:
+                if is_distinct:
+                    key = _term_key(val) if isinstance(val, Term) else val
+                    if key in seen:
+                        continue
+                    seen.add(key)
                 if isinstance(val, Term):
                     vals.append(val.value if val.type == LITERAL else val.iri)
                 else:
@@ -967,11 +988,11 @@ def _compute_aggregate(agg, group):
         return Term(type=LITERAL, value=separator.join(vals))
 
     if agg_name == "Aggregate_Sample":
-        if group:
-            val = evaluate_expression(expr, group[0]) if expr else None
-            if isinstance(val, Term):
-                return val
+        for sol in group:
+            val = evaluate_expression(expr, sol) if expr else None
             if val is not None:
+                if isinstance(val, Term):
+                    return val
                 return Term(type=LITERAL, value=str(val))
         return None
 

@@ -336,11 +336,18 @@ def _make_flow(action_client):
     response_producer = MagicMock()
     response_producer.send = AsyncMock()
 
+    verification_client = AsyncMock()
+    verification_client.verify = AsyncMock(return_value=MagicMock(
+        valid=True, violations=[], tier=1,
+    ))
+
     def flow(name):
         if name == "policy-request":
             return None
         if name == "action-request":
             return action_client
+        if name == "verification-request":
+            return verification_client
         if name == "response":
             return response_producer
         raise KeyError(name)
