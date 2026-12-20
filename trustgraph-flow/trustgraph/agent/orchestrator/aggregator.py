@@ -47,7 +47,7 @@ class Aggregator:
     def register_fanout(self, correlation_id, parent_session_id,
                         expected_siblings, request_template=None):
         """
-        Register a new fan-out. Called by the supervisor after emitting
+        Register a new fan-out. Called by the supervisor before emitting
         subagent requests.
         """
         self.correlations[correlation_id] = {
