@@ -171,7 +171,7 @@ def check_processors(url: str, min_processors: int, timeout: int, tr, token: Opt
         # Construct metrics URL from API URL
         if not url.endswith('/'):
             url += '/'
-        metrics_url = f"{url}api/metrics/query?query=processor_info"
+        metrics_url = f"{url}api/metrics/query?query=tg_processor_info"
 
         headers = {}
         if token:
