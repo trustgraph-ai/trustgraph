@@ -154,7 +154,10 @@ def main():
 
         try:
             json_chunks = [] if args.json else None
-            seen_ports = set()
+            active_port = None
+            port_order = []
+            buffers = {}
+            seen_headers = set()
 
             for chunk in socket._send_request_sync(
                 "action", args.flow_id,
@@ -181,10 +184,31 @@ def main():
                 if args.json:
                     if artifacts:
                         json_chunks.append(artifacts)
-                else:
-                    _print_streaming_artifacts(
-                        artifacts, seen_ports,
-                    )
+                    continue
+
+                for name, entry in artifacts.items():
+                    atype = entry.get("artifact-type")
+                    if atype == "ExecutionProgressArtifact":
+                        continue
+                    if atype == "ExplainArtifact":
+                        sig = entry.get("artifact", {}).get("signal")
+                        if sig != "explain":
+                            continue
+
+                    if name not in buffers:
+                        buffers[name] = []
+                        port_order.append(name)
+
+                    if active_port is None:
+                        active_port = name
+
+                    if name == active_port:
+                        _print_artifact_entry(
+                            name, entry, name not in seen_headers,
+                        )
+                        seen_headers.add(name)
+                    else:
+                        buffers[name].append(entry)
 
         finally:
             socket.close()
@@ -193,6 +217,14 @@ def main():
             print(json.dumps(json_chunks, indent=2))
 
         if not args.json:
+            for name in port_order:
+                if name == active_port:
+                    continue
+                for entry in buffers[name]:
+                    _print_artifact_entry(
+                        name, entry, name not in seen_headers,
+                    )
+                    seen_headers.add(name)
             print()
 
     except Exception as e:
@@ -273,28 +305,85 @@ def _print_report(artifact):
     print(narrative)
 
 
-def _print_streaming_artifacts(artifacts, seen_ports):
-    for name, entry in artifacts.items():
-        artifact_type = entry.get("artifact-type", "?")
-        artifact = entry.get("artifact", {})
+def _print_artifact_entry(name, entry, show_header):
+    artifact_type = entry.get("artifact-type", "?")
+    artifact = entry.get("artifact", {})
 
-        if name not in seen_ports:
-            seen_ports.add(name)
-            print(f"--- {name} ({artifact_type}) ---")
-            print()
+    if show_header:
+        print(f"--- {name} ({artifact_type}) ---")
+        print()
 
-        if artifact_type == "ReportArtifact":
-            print(artifact.get("narrative", ""), end="", flush=True)
-        elif artifact_type == "TextBlobArtifact":
-            print(artifact.get("text", ""), end="", flush=True)
-        elif artifact_type == "TabularArtifact":
-            _print_tabular(artifact)
-        elif artifact_type == "SubgraphArtifact":
+    if artifact_type == "ExecutionProgressArtifact":
+        return
+    elif artifact_type == "ExplainArtifact":
+        if artifact.get("signal") == "explain":
             _print_subgraph(artifact)
-        elif artifact_type == "GeoJsonArtifact":
-            _print_geojson(artifact)
-        else:
-            print(json.dumps(artifact), flush=True)
+        return
+    elif artifact_type == "QuerySpecArtifact":
+        _print_query_spec(artifact)
+    elif artifact_type == "ReportArtifact":
+        print(artifact.get("narrative", ""), end="", flush=True)
+    elif artifact_type == "TextBlobArtifact":
+        print(artifact.get("text", ""), end="", flush=True)
+    elif artifact_type == "TabularArtifact":
+        _print_tabular(artifact)
+    elif artifact_type == "SubgraphArtifact":
+        _print_subgraph(artifact)
+    elif artifact_type == "GeoJsonArtifact":
+        _print_geojson(artifact)
+    else:
+        print(json.dumps(artifact), flush=True)
+
+
+def _print_query_spec(artifact):
+    query_type = artifact.get("type", "select")
+    table = artifact.get("table", "?")
+    columns = artifact.get("columns", [])
+    filters = artifact.get("filters", [])
+    order_by = artifact.get("order_by", [])
+    group_by = artifact.get("group_by", [])
+    aggregations = artifact.get("aggregations", [])
+    limit = artifact.get("limit")
+    join = artifact.get("join")
+
+    print(f"Type:    {query_type}")
+    print(f"Table:   {table}")
+
+    if join:
+        join_table = join.get("table", "?")
+        join_type = join.get("type", "inner")
+        join_on = join.get("on", {})
+        on_str = " AND ".join(
+            f"{k} = {v}" for k, v in join_on.items()
+        ) if isinstance(join_on, dict) else str(join_on)
+        print(f"Join:    {join_type.upper()} JOIN {join_table} ON {on_str}")
+
+    if columns:
+        print(f"Columns: {', '.join(columns)}")
+
+    for f in filters:
+        col = f.get("column", "?")
+        op = f.get("op", "?")
+        val = f.get("value", "?")
+        print(f"Filter:  {col} {op} {val}")
+
+    if group_by:
+        print(f"Group:   {', '.join(group_by)}")
+
+    for agg in aggregations:
+        func = agg.get("function", "?")
+        col = agg.get("column", "?")
+        alias = agg.get("alias", "")
+        alias_str = f" AS {alias}" if alias else ""
+        print(f"Agg:     {func.upper()}({col}){alias_str}")
+
+    for o in order_by:
+        col = o.get("column", o) if isinstance(o, dict) else o
+        direction = o.get("direction", "asc") if isinstance(o, dict) else "asc"
+        print(f"Order:   {col} {direction.upper()}")
+
+    if limit:
+        print(f"Limit:   {limit}")
 
 
 def _print_geojson(artifact):

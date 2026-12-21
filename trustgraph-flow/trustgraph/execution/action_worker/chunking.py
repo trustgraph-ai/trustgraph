@@ -151,6 +151,6 @@ class ChunkHandler(ActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         await invocation.close("document-id")

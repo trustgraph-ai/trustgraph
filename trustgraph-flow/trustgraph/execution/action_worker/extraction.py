@@ -176,5 +176,5 @@ class ExtractionHandler(ActionHandler):
                 {"@value": document_id},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 

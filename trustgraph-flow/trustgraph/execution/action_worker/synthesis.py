@@ -263,4 +263,4 @@ class LlmSynthesisHandler(ActionHandler):
                 {"@value": ", ".join(active_ports)},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})

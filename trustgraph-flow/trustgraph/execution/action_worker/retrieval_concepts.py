@@ -78,7 +78,7 @@ class ConceptExtractionHandler(BufferingActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         return {
             "keywords": {
@@ -277,7 +277,7 @@ class KnowledgeRetrievalHandler(ActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         batch = []
         for i, e in enumerate(response.edges):

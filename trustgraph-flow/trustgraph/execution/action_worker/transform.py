@@ -183,7 +183,7 @@ class RerankHandler(BufferingActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         result = dict(merged)
         result[items_key] = reranked_items
@@ -337,7 +337,7 @@ class TabularRedactHandler(ActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         if not invocation.all_outputs_closed:
             await invocation.close("data")
