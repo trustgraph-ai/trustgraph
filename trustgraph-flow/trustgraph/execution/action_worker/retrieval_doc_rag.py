@@ -79,7 +79,7 @@ class DocumentRagQueryHandler(ActionHandler):
         async def on_explain(explain_id, explain_graph, explain_triples):
             if explain_triples:
                 jsonld = triples_to_jsonld(explain_triples)
-                await invocation.send("explain", {"graph": jsonld})
+                await invocation.send_explain({"graph": jsonld})
 
         response = await doc_rag.rag(
             query=query,

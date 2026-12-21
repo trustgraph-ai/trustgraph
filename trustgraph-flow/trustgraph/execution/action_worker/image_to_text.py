@@ -168,4 +168,4 @@ class ImageToTextHandler(ActionHandler):
                 {"@value": result.model},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})

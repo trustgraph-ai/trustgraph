@@ -91,7 +91,7 @@ class ClozeHandler(BufferingActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         return {
             "classification": {
@@ -178,7 +178,7 @@ class DecisionScoringHandler(BufferingActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         return {
             "decision": {
@@ -265,7 +265,7 @@ class FieldExtractionHandler(BufferingActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         return {
             "extracted": {

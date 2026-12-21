@@ -126,6 +126,6 @@ class QueryFormulationHandler(BufferingActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         return {"query-spec": query_spec}
