@@ -126,7 +126,7 @@ class Processor(PlannerService):
             capabilities=prepare_capabilities(capabilities),
         )
 
-        plan_obj = result.objects
+        plan_obj = result.object if result.object is not None else result.objects
         if isinstance(plan_obj, list):
             plan_obj = {"steps": plan_obj}
 
