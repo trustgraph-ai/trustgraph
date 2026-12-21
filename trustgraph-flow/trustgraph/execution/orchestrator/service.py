@@ -538,6 +538,11 @@ class Processor(FlowProcessor):
             sid for sid, _ in output_routes
         }
 
+        output_expected = defaultdict(int)
+        for (sid, port), names in output_routes.items():
+            for name in names:
+                output_expected[name] += 1
+
         ref_edges = defaultdict(list)
         step_ref_sources = defaultdict(dict)
         literal_params = defaultdict(dict)
@@ -612,7 +617,7 @@ class Processor(FlowProcessor):
         ingress_inline_ports = {}
         ingress_buffers = defaultdict(list)
         ingress_port_done = defaultdict(set)
-        delivered_outputs = set()
+        output_completed = defaultdict(int)
         sessions = {}
         policy = flow("policy-request")
         action = flow("action-request")
@@ -1118,13 +1123,10 @@ class Processor(FlowProcessor):
                             if (step_id, port) in output_routes:
                                 routed[port] = art
                         if resp.is_final:
-                            delivered_outputs.update(
-                                name
-                                for port in artifacts
-                                for name in output_routes.get(
-                                    (step_id, port), set()
-                                )
-                            )
+                            for port in output_routes:
+                                if port[0] == step_id:
+                                    for name in output_routes[port]:
+                                        output_completed[name] += 1
                             duration = time.monotonic() - t0
                             completed = build_step_completed_triples(
                                 exec_uri, step_id,
@@ -1135,8 +1137,11 @@ class Processor(FlowProcessor):
                             )
                         if routed or resp.is_final:
                             is_plan_final = (
-                                delivered_outputs
-                                == set(plan_outputs.keys())
+                                all(
+                                    output_completed[name]
+                                    >= output_expected[name]
+                                    for name in plan_outputs
+                                )
                             ) if plan_outputs else resp.is_final
                             await send_orch_response(
                                 step_id, routed, is_plan_final,
