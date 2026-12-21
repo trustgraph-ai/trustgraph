@@ -93,7 +93,7 @@ class TestHandlerOutputs:
         handler = processor.handlers["streaming"]
         outputs = processor._handler_outputs(handler)
         assert "explain" in outputs
-        assert outputs["explain"]["artifact-type"] == "SubgraphArtifact"
+        assert outputs["explain"]["artifact-type"] == "ExplainArtifact"
 
     def test_preserves_existing_ports(self, processor):
         handler = processor.handlers["streaming"]
@@ -125,7 +125,7 @@ class TestEmitExplain:
             run_id="r1", step_id="s1", user_context=None,
             input_ports={}, sender=sender, flow=None,
             output_ports={
-                "explain": {"artifact-type": "SubgraphArtifact"},
+                "explain": {"artifact-type": "ExplainArtifact"},
             },
         )
 
@@ -139,20 +139,24 @@ class TestEmitExplain:
         assert arts["explain"]["artifact"]["count"] == 1
 
     @pytest.mark.asyncio
-    async def test_skips_when_port_closed(self, processor):
+    async def test_sends_even_when_port_closed(self, processor):
+        """Progress signals bypass the port system and are always sent."""
         sender = AsyncMock()
         inv = Invocation(
             run_id="r1", step_id="s1", user_context=None,
             input_ports={}, sender=sender, flow=None,
             output_ports={
-                "explain": {"artifact-type": "SubgraphArtifact"},
+                "explain": {"artifact-type": "ExplainArtifact"},
             },
         )
         inv._output_closed["explain"] = True
 
         await processor._emit_explain(inv)
 
-        sender.assert_not_called()
+        sender.assert_called_once()
+        resp = sender.call_args[0][0]
+        arts = json.loads(resp.artifacts)
+        assert arts["explain"]["artifact"]["signal"] == "input-consumed"
 
 
 class TestExplainDuringStreaming:
