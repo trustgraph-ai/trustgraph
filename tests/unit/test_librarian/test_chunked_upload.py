@@ -5,11 +5,16 @@ list_uploads, and stream_document.
 """
 
 import base64
+import io
 import json
 import math
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from minio import Minio
+from minio.error import InvalidResponseError, S3Error
+from urllib3 import HTTPResponse
+from trustgraph.librarian.blob_store import BlobStore
 from trustgraph.librarian.librarian import Librarian, DEFAULT_CHUNK_SIZE
 from trustgraph.exceptions import RequestError
 
@@ -88,6 +93,12 @@ def _make_session(
         "document_metadata": document_metadata,
         "document_id": document_id,
     }
+
+
+def _mock_stream_chunks(lib, total_size, chunks):
+    first = chunks[0] if chunks else b""
+    lib.blob_store.get_first_range = AsyncMock(return_value=(total_size, first))
+    lib.blob_store.get_range = AsyncMock(side_effect=chunks[1:])
 
 
 # ---------------------------------------------------------------------------
@@ -542,12 +553,135 @@ class TestGetUploadStatus:
 
 class TestStreamDocument:
 
+    @pytest.fixture
+    def streaming_store(self):
+        with patch("trustgraph.librarian.blob_store.Minio"):
+            store = BlobStore("localhost:9000", "access", "secret", "test-bucket")
+        lib = _make_librarian()
+        lib.blob_store = store
+        lib.table_store.get_document_object_id.return_value = "obj-1"
+        return lib
+
+    @pytest.mark.asyncio
+    async def test_real_blob_store_streams_valid_first_range_without_stat(self, streaming_store):
+        lib = streaming_store
+        mock_minio = lib.blob_store.client
+        payload = b"0123456789"
+        chunk_size = 4
+        range_calls = []
+        responses = []
+
+        def fake_get_object(**kwargs):
+            offset = kwargs["offset"]
+            length = kwargs["length"]
+            end = min(offset + length, len(payload))
+            body = payload[offset:end]
+            response = MagicMock(
+                status=206,
+                headers={
+                    "Content-Range": f"bytes {offset}-{end - 1}/{len(payload)}"
+                },
+            )
+            response.read.side_effect = io.BytesIO(body).read
+            range_calls.append((offset, length))
+            responses.append(response)
+            return response
+
+        mock_minio.get_object.side_effect = fake_get_object
+        mock_minio.stat_object.return_value.size = len(payload)
+
+        req = MagicMock(document_id="doc-1", chunk_size=chunk_size)
+        chunks = [r async for r in lib.stream_document(req, "alice")]
+
+        assert all(chunk.error is None for chunk in chunks)
+        assert [base64.b64decode(chunk.content) for chunk in chunks] == [
+            b"0123", b"4567", b"89"
+        ]
+        assert [
+            (
+                chunk.chunk_index, chunk.chunks_received, chunk.total_chunks,
+                chunk.bytes_received, chunk.total_bytes, chunk.is_final,
+            )
+            for chunk in chunks
+        ] == [
+            (0, 1, 3, 4, 10, False),
+            (1, 2, 3, 8, 10, False),
+            (2, 3, 3, 10, 10, True),
+        ]
+        assert range_calls == [(0, 4), (4, 4), (8, 2)]
+        mock_minio.stat_object.assert_not_called()
+        for response in responses:
+            response.close.assert_called_once()
+            response.release_conn.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_real_blob_store_empty_stream_uses_invalid_range_stat_fallback(self, streaming_store):
+        lib = streaming_store
+        store = lib.blob_store
+        mock_minio = store.client
+        store.base_delay = 0
+        mock_minio.get_object.side_effect = S3Error(
+            MagicMock(), "InvalidRange", "range not satisfiable",
+            "resource", "request", "host",
+        )
+        mock_minio.stat_object.return_value.size = 0
+        req = MagicMock(document_id="doc-empty", chunk_size=2000)
+        chunks = [r async for r in lib.stream_document(req, "alice")]
+
+        assert len(chunks) == 1
+        assert chunks[0].error is None
+        assert chunks[0].content == b""
+        assert chunks[0].chunk_index == 0
+        assert chunks[0].chunks_received == 0
+        assert chunks[0].total_chunks == 0
+        assert chunks[0].bytes_received == 0
+        assert chunks[0].total_bytes == 0
+        assert chunks[0].is_final is True
+        assert mock_minio.get_object.call_count == 1
+        mock_minio.stat_object.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [416, 503])
+    async def test_bodyless_range_error(self, streaming_store, status):
+        lib = streaming_store
+        store = lib.blob_store
+        store.client = Minio("localhost:9000", region="us-east-1", secure=False)
+        store.max_retries = 2
+        store.base_delay = 0
+        calls = []
+
+        def respond(method, url, **kwargs):
+            calls.append((method, kwargs["headers"].get("Range")))
+            headers = {"Content-Length": "0"}
+            if method == "GET" and status == 416:
+                headers["Content-Range"] = "bytes */0"
+            return HTTPResponse(
+                body=io.BytesIO(), status=status if method == "GET" else 200,
+                headers=headers, preload_content=False,
+            )
+
+        req = MagicMock(document_id="doc-empty", chunk_size=0)
+        with patch.object(store.client._http, "urlopen", side_effect=respond):
+            stream = lib.stream_document(req, "alice")
+            if status == 503:
+                with pytest.raises(InvalidResponseError):
+                    await anext(stream)
+                assert calls == [("GET", "bytes=0-1048575")] * 2
+                return
+            frames = [frame async for frame in stream]
+
+        assert calls == [("GET", "bytes=0-1048575"), ("HEAD", None)]
+        assert [(f.content, f.total_bytes, f.is_final) for f in frames] == [
+            (b"", 0, True)
+        ]
+
     @pytest.mark.asyncio
     async def test_streams_chunks_with_progress(self):
         lib = _make_librarian()
         lib.table_store.get_document_object_id.return_value = "obj-1"
-        lib.blob_store.get_size = AsyncMock(return_value=5000)
-        lib.blob_store.get_range = AsyncMock(return_value=b"x" * 2000)
+        _mock_stream_chunks(
+            lib, 5000, [b"x" * 2000, b"x" * 2000, b"x" * 1000]
+        )
 
         req = MagicMock()
         req.document_id = "doc-1"
@@ -568,8 +702,7 @@ class TestStreamDocument:
     async def test_single_chunk_document(self):
         lib = _make_librarian()
         lib.table_store.get_document_object_id.return_value = "obj-1"
-        lib.blob_store.get_size = AsyncMock(return_value=500)
-        lib.blob_store.get_range = AsyncMock(return_value=b"x" * 500)
+        _mock_stream_chunks(lib, 500, [b"x" * 500])
 
         req = MagicMock()
         req.document_id = "doc-1"
@@ -588,8 +721,9 @@ class TestStreamDocument:
     async def test_byte_ranges_correct(self):
         lib = _make_librarian()
         lib.table_store.get_document_object_id.return_value = "obj-1"
-        lib.blob_store.get_size = AsyncMock(return_value=5000)
-        lib.blob_store.get_range = AsyncMock(return_value=b"x" * 100)
+        _mock_stream_chunks(
+            lib, 5000, [b"x" * 2000, b"x" * 2000, b"x" * 1000]
+        )
 
         req = MagicMock()
         req.document_id = "doc-1"
@@ -599,18 +733,17 @@ class TestStreamDocument:
         async for resp in lib.stream_document(req, "alice"):
             chunks.append(resp)
 
-        # Verify the byte ranges passed to get_range
+        lib.blob_store.get_first_range.assert_awaited_once_with("obj-1", 2000)
         calls = lib.blob_store.get_range.call_args_list
-        assert calls[0][0] == ("obj-1", 0, 2000)
-        assert calls[1][0] == ("obj-1", 2000, 2000)
-        assert calls[2][0] == ("obj-1", 4000, 1000)  # Last chunk: 5000-4000
+        assert calls[0][0] == ("obj-1", 2000, 2000)
+        assert calls[1][0] == ("obj-1", 4000, 1000)  # Last chunk: 5000-4000
 
     @pytest.mark.asyncio
     async def test_default_chunk_size(self):
         lib = _make_librarian()
         lib.table_store.get_document_object_id.return_value = "obj-1"
-        lib.blob_store.get_size = AsyncMock(return_value=2_000_000)
-        lib.blob_store.get_range = AsyncMock(return_value=b"x")
+        one_mb = b"x" * (1024 * 1024)
+        _mock_stream_chunks(lib, 2 * 1024 * 1024, [one_mb, one_mb])
 
         req = MagicMock()
         req.document_id = "doc-1"
@@ -626,9 +759,8 @@ class TestStreamDocument:
     async def test_content_is_base64_encoded(self):
         lib = _make_librarian()
         lib.table_store.get_document_object_id.return_value = "obj-1"
-        lib.blob_store.get_size = AsyncMock(return_value=100)
         raw = b"hello world"
-        lib.blob_store.get_range = AsyncMock(return_value=raw)
+        _mock_stream_chunks(lib, len(raw), [raw])
 
         req = MagicMock()
         req.document_id = "doc-1"
@@ -644,7 +776,6 @@ class TestStreamDocument:
     async def test_rejects_chunk_below_minimum(self):
         lib = _make_librarian(min_chunk_size=1024)
         lib.table_store.get_document_object_id.return_value = "obj-1"
-        lib.blob_store.get_size = AsyncMock(return_value=5000)
 
         req = MagicMock()
         req.document_id = "doc-1"
@@ -658,8 +789,7 @@ class TestStreamDocument:
     async def test_empty_document_yields_single_final_chunk(self):
         lib = _make_librarian()
         lib.table_store.get_document_object_id.return_value = "obj-1"
-        lib.blob_store.get_size = AsyncMock(return_value=0)
-        lib.blob_store.get_range = AsyncMock()
+        _mock_stream_chunks(lib, 0, [])
 
         req = MagicMock()
         req.document_id = "doc-empty"
@@ -678,6 +808,7 @@ class TestStreamDocument:
         assert chunks[0].bytes_received == 0
         assert chunks[0].total_bytes == 0
         assert chunks[0].is_final is True
+        lib.blob_store.get_first_range.assert_awaited_once_with("obj-1", 2000)
         lib.blob_store.get_range.assert_not_awaited()
 
 

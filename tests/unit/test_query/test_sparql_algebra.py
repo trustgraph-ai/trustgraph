@@ -907,6 +907,44 @@ class TestAggregates:
         )
         assert await self.single_value(query, rows) == expected
 
+    EXPONENTS = [
+        make_triple(
+            iri(f"http://ex/{s}"), iri("http://ex/val"),
+            Term(type=LITERAL, value=v,
+                 datatype="http://www.w3.org/2001/XMLSchema#double"),
+        )
+        for s, v in [("a", "1e3"), ("b", "5"), ("c", "2E1")]
+    ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("aggregate, expected", [
+        ("SUM(?v)", 1025), ("AVG(?v)", 1025 / 3),
+        ("MIN(?v)", 5), ("MAX(?v)", 1000),
+    ])
+    async def test_aggregates_read_exponent_doubles(self, aggregate, expected):
+        query = (
+            f"SELECT ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/val> ?v }"
+        )
+        value = await self.single_value(query, self.EXPONENTS)
+        assert float(value) == pytest.approx(expected)
+
+    @pytest.mark.asyncio
+    async def test_order_by_reads_exponent_doubles(self):
+        solutions = await self.run(
+            "SELECT ?v WHERE { ?s <http://ex/val> ?v } ORDER BY ?v",
+            self.EXPONENTS,
+        )
+        assert [sol["v"].value for sol in solutions] == ["5", "2E1", "1e3"]
+
+    @pytest.mark.asyncio
+    async def test_filter_reads_exponent_doubles(self):
+        solutions = await self.run(
+            "SELECT ?v WHERE { ?s <http://ex/val> ?v FILTER(?v < 100) }",
+            self.EXPONENTS,
+        )
+        assert [sol["v"].value for sol in solutions] == ["5", "2E1"]
+
     @pytest.mark.asyncio
     async def test_count_var_ignores_unbound_rows_while_count_star_includes_all(
         self,
@@ -1662,3 +1700,61 @@ class TestAskQuery:
         )
         assert filtered_resp.query_type == "ask"
         assert filtered_resp.ask_result is False
+
+
+class TestComputedNumberDatatype:
+    """Numbers computed by an expression keep a numeric datatype."""
+
+    XSD = "http://www.w3.org/2001/XMLSchema#"
+    ROWS = [
+        make_triple(iri("http://ex/a"), iri("http://ex/val"), lit("5")),
+        make_triple(iri("http://ex/b"), iri("http://ex/val"), lit("7")),
+    ]
+
+    async def run(self, query):
+        return await materialise(
+            parse_sparql(query).algebra, make_tc(query_return=self.ROWS),
+            collection="default",
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("expr, value, datatype", [
+        ("1 + 2", "3", "integer"),
+        ("STRLEN('abc')", "3", "integer"),
+        ("1 / 2", "0.5", "double"),
+        ("1 < 2", "true", "boolean"),
+    ])
+    async def test_bind(self, expr, value, datatype):
+        [sol] = await self.run(f"SELECT ?n WHERE {{ BIND({expr} AS ?n) }}")
+        assert (sol["n"].value, sol["n"].datatype) == (
+            value, self.XSD + datatype,
+        )
+
+    @pytest.mark.asyncio
+    async def test_filter_on_computed_zero_is_false(self):
+        assert await self.run(
+            "SELECT ?s WHERE { ?s <http://ex/val> ?v "
+            "BIND(?v - ?v AS ?z) FILTER(?z) }"
+        ) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("aggregate, value", [
+        ("MIN(?v * 2)", "10"), ("MAX(?v * 2)", "14"), ("SAMPLE(?v * 2)", "10"),
+    ])
+    async def test_aggregate_of_expression(self, aggregate, value):
+        [sol] = await self.run(
+            f"SELECT ({aggregate} AS ?n) WHERE {{ ?s <http://ex/val> ?v }}"
+        )
+        assert (sol["n"].value, sol["n"].datatype) == (
+            value, self.XSD + "integer",
+        )
+
+    @pytest.mark.asyncio
+    async def test_group_by_expression(self):
+        solutions = await self.run(
+            "SELECT ?d (COUNT(*) AS ?n) WHERE { ?s <http://ex/val> ?v } "
+            "GROUP BY (?v * 2 AS ?d)"
+        )
+        assert sorted((s["d"].value, s["d"].datatype) for s in solutions) == [
+            ("10", self.XSD + "integer"), ("14", self.XSD + "integer"),
+        ]

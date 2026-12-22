@@ -268,6 +268,39 @@ class TestRecursiveChunkerSimple(IsolatedAsyncioTestCase):
             assert text[r.char_offset:r.char_offset + r.char_length] == chunk
 
     @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    async def test_chunk_request_offset_of_chunk_also_inside_previous_chunk(self):
+        """Test a chunk whose text also occurs in the previous chunk gets its own offset"""
+        # Arrange
+        processor = Processor(
+            id='test-chunker', chunk_size=2, chunk_overlap=1,
+            concurrency=1, taskgroup=AsyncMock(),
+        )
+
+        text = "ab\n\nb"
+
+        mock_message = MagicMock()
+        mock_message.properties.return_value = {"id": "req-1"}
+        mock_message.value.return_value = ChunkerRequest(
+            document_id="doc-1", chunk_size=2, chunk_overlap=1,
+        )
+
+        mock_response = AsyncMock()
+        mock_flow = MagicMock()
+        mock_flow.side_effect = lambda key: mock_response
+        mock_flow.librarian.fetch_document_text = AsyncMock(return_value=text)
+        mock_flow.librarian.save_child_document = AsyncMock()
+
+        # Act
+        await processor.on_chunk_request(mock_message, MagicMock(), mock_flow)
+
+        # Assert
+        offsets = [
+            c[0][0].char_offset for c in mock_response.send.call_args_list
+            if not c[0][0].end_of_stream
+        ]
+        assert offsets == [0, 4]
+
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
     async def test_chunk_request_inline_text_saves_standalone_chunks(self):
         """Test on_chunk_request with inline text chunks without fetching from librarian"""
         config = {

@@ -26,6 +26,11 @@ logger = logging.getLogger(__name__)
 
 _exists_callback_var = ContextVar("_exists_callback", default=None)
 
+_EXPONENT_DATATYPES = (
+    "http://www.w3.org/2001/XMLSchema#double",
+    "http://www.w3.org/2001/XMLSchema#float",
+)
+
 
 def _expand_replacement(match, replacement):
     r"""
@@ -709,7 +714,11 @@ def _to_numeric(val):
         return val
     if isinstance(val, Term) and val.type == LITERAL:
         try:
-            if "." in val.value:
+            # Untyped literals such as "12e5" may be identifiers.
+            if "." in val.value or (
+                val.datatype in _EXPONENT_DATATYPES
+                and "e" in val.value.lower()
+            ):
                 return float(val.value)
             return int(val.value)
         except (ValueError, TypeError):

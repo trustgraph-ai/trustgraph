@@ -27,8 +27,10 @@ Example remote-action config (two capabilities, same queue):
 }
 """
 
+import ipaddress
 import re
 import logging
+import socket
 import time
 import urllib.parse
 from datetime import datetime, timedelta
@@ -257,6 +259,68 @@ class Processor(RemoteActionService):
 
         return {"output": {"text": text}}
 
+    @staticmethod
+    def _validate_fetch_url(url):
+        # Action services making outbound HTTP requests on caller-supplied
+        # URLs are an SSRF attack surface: a crafted URL can target internal
+        # services, cloud metadata endpoints (169.254.169.254), or loopback
+        # addresses. Redirects can bypass URL-only checks, so they are
+        # disabled entirely.
+        #
+        # Residual risk: DNS rebinding — a hostname could resolve to a public
+        # IP here but to a private IP when the HTTP client connects moments
+        # later. Mitigating this requires a custom transport that pins the
+        # resolved IP through to the connection. Deferred until this service
+        # is in active production use.
+
+        parsed = urllib.parse.urlparse(url)
+
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(
+                f"Only http and https schemes are allowed, "
+                f"got '{parsed.scheme}'"
+            )
+
+        hostname = parsed.hostname
+        if not hostname:
+            raise ValueError("URL has no hostname")
+
+        try:
+            addrinfos = socket.getaddrinfo(hostname, None)
+        except socket.gaierror as e:
+            raise ValueError(
+                f"Could not resolve hostname '{hostname}': {e}"
+            )
+
+        for _family, _type, _proto, _canonname, sockaddr in addrinfos:
+            ip = ipaddress.ip_address(sockaddr[0])
+            if (
+                ip.is_private
+                or ip.is_loopback
+                or ip.is_link_local
+                or ip.is_reserved
+                or ip.is_multicast
+            ):
+                raise ValueError(
+                    "URL resolves to a non-public IP address. "
+                    "Requests to private, loopback, link-local, and "
+                    "reserved addresses are blocked."
+                )
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+                mapped = ip.ipv4_mapped
+                if (
+                    mapped.is_private
+                    or mapped.is_loopback
+                    or mapped.is_link_local
+                    or mapped.is_reserved
+                    or mapped.is_multicast
+                ):
+                    raise ValueError(
+                        "URL resolves to a non-public IP address. "
+                        "Requests to private, loopback, link-local, and "
+                        "reserved addresses are blocked."
+                    )
+
     async def _fetch(self, inputs):
 
         if "url" not in inputs:
@@ -266,6 +330,8 @@ class Processor(RemoteActionService):
         if not url:
             raise ValueError("Missing required input: url")
 
+        self._validate_fetch_url(url)
+
         await self.fetch_limiter.acquire()
 
         logger.info(f"Fetching content from: {url}")
@@ -274,7 +340,7 @@ class Processor(RemoteActionService):
             response = await client.get(
                 url,
                 headers={"User-Agent": USER_AGENT},
-                follow_redirects=True,
+                follow_redirects=False,
                 timeout=30.0,
             )
             response.raise_for_status()

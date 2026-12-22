@@ -4,9 +4,10 @@ from .. exceptions import RequestError
 
 from minio import Minio
 from minio.datatypes import Part
-from minio.error import S3Error
+from minio.error import InvalidResponseError, S3Error
 import io
 import logging
+import re
 from typing import Iterator, List, Tuple
 from uuid import UUID
 import asyncio
@@ -111,6 +112,80 @@ class BlobStore:
 
         return resp.read()
 
+    @staticmethod
+    def _first_range_size(resp, length: int) -> int | None:
+        if resp.status != 206:
+            return None
+        header = resp.headers.get("Content-Range", "")
+        match = re.fullmatch(r"bytes 0-([0-9]{1,20})/([0-9]{1,20})", header.strip())
+        if not match:
+            return None
+        end, size = map(int, match.groups())
+        if end + 1 != min(length, size):
+            return None
+        return size
+
+    @staticmethod
+    def _read_exact(resp, length: int) -> bytes:
+        data = resp.read(length)
+        if len(data) == length:
+            return data
+        parts = [data]
+        remaining = length - len(data)
+        while data and remaining > 0:
+            data = resp.read(remaining)
+            parts.append(data)
+            remaining -= len(data)
+        if remaining:
+            raise EOFError("Unexpected range response length")
+        return b"".join(parts)
+
+    async def get_first_range(self, object_id, length: int) -> tuple[int, bytes]:
+        """Return the object size and first frame from a single ranged GET."""
+        if length <= 0:
+            raise ValueError("length must be positive")
+
+        def open_first_range():
+            try:
+                return self.client.get_object(
+                    bucket_name=self.bucket_name,
+                    object_name="doc/" + str(object_id),
+                    offset=0,
+                    length=length,
+                )
+            except S3Error as exc:
+                # An empty object can reject every range. Check its size without
+                # retrying the same unsatisfiable request.
+                if exc.code == "InvalidRange" or getattr(exc.response, "status", None) == 416:
+                    return None
+                raise
+            except InvalidResponseError as exc:
+                # MinIO exposes a non-XML response's status only as _code.
+                if getattr(exc, "_code", None) == 416:
+                    return None
+                raise
+
+        resp = await self._with_retry(open_first_range)
+        if resp is not None:
+            try:
+                size = self._first_range_size(resp, length)
+                if size is not None:
+                    return size, self._read_exact(resp, min(length, size))
+            except EOFError:
+                pass
+            finally:
+                try:
+                    resp.close()
+                finally:
+                    resp.release_conn()
+
+        # Fall back to an exact range when the server ignored Range or did
+        # not provide a usable Content-Range.
+        size = await self.get_size(object_id)
+        if not size:
+            return 0, b""
+        return size, await self.get_range(object_id, 0, min(length, size))
+
     async def get_range(self, object_id, offset: int, length: int) -> bytes:
         """Fetch a specific byte range from an object."""
         resp = await self._with_retry(
@@ -121,10 +196,14 @@ class BlobStore:
             length=length,
         )
         try:
-            return resp.read()
+            if offset and resp.status != 206:
+                raise ValueError("Object store ignored a nonzero byte range")
+            return self._read_exact(resp, length)
         finally:
-            resp.close()
-            resp.release_conn()
+            try:
+                resp.close()
+            finally:
+                resp.release_conn()
 
     async def get_size(self, object_id) -> int:
         """Get the size of an object without downloading it."""
