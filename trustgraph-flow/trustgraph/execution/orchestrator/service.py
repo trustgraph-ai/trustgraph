@@ -18,7 +18,7 @@ from prometheus_client import Counter, Histogram
 
 from ... schema import (
     OrchestratorRequest, OrchestratorResponse,
-    ExecutionPlanStep,
+    ExecutionPlan, ExecutionPlanStep,
     Error,
 )
 from ... base import (
@@ -344,11 +344,50 @@ class Processor(FlowProcessor):
                 )
                 return
 
-        plan_id = str(uuid.uuid4())
+        plan_id = parsed.get("plan-id", "") or str(uuid.uuid4())
 
         logger.info(
             f"Executing inline plan {plan_id}: {len(steps)} steps"
         )
+
+        policy = flow("policy-request")
+        if policy:
+            plan_obj = ExecutionPlan(
+                plan_id=plan_id,
+                goal=parsed.get("goal", ""),
+                steps=[
+                    ExecutionPlanStep(
+                        step_id=s.get("step-id", ""),
+                        capability=s.get("capability", ""),
+                        action=s.get("action", ""),
+                        depends_on=s.get("depends-on", []),
+                        params=s.get("params", {}),
+                    )
+                    for s in steps
+                ],
+            )
+
+            policy_resp = await policy.evaluate(
+                run_id=run_id,
+                step_id="",
+                evaluation_type="plan-preflight",
+                plan=plan_obj,
+                user_context=request.user_context,
+            )
+
+            if policy_resp.verdict == "DENY":
+                __class__.plan_fail_metric.labels(
+                    processor=self.id, reason="policy-denied",
+                ).inc()
+                msg = _deny_message(
+                    policy_resp.disclosure, policy_resp.message,
+                    "Plan",
+                )
+                await self._send_error(
+                    flow, response_id, run_id, plan_id,
+                    "policy-denied", msg,
+                )
+                return
 
         await self._execute_plan(
             run_id, plan_id, response_id, steps, flow,
@@ -414,6 +453,45 @@ class Processor(FlowProcessor):
             f"Executing workflow '{request.workflow}' as plan "
             f"{plan_id}: {len(steps)} steps"
         )
+
+        policy = flow("policy-request")
+        if policy:
+            plan_obj = ExecutionPlan(
+                plan_id=plan_id,
+                goal=f"workflow:{request.workflow}",
+                steps=[
+                    ExecutionPlanStep(
+                        step_id=s.get("step-id", ""),
+                        capability=s.get("capability", ""),
+                        action=s.get("action", ""),
+                        depends_on=s.get("depends-on", []),
+                        params=s.get("params", {}),
+                    )
+                    for s in steps
+                ],
+            )
+
+            policy_resp = await policy.evaluate(
+                run_id=run_id,
+                step_id="",
+                evaluation_type="plan-preflight",
+                plan=plan_obj,
+                user_context=request.user_context,
+            )
+
+            if policy_resp.verdict == "DENY":
+                __class__.plan_fail_metric.labels(
+                    processor=self.id, reason="policy-denied",
+                ).inc()
+                msg = _deny_message(
+                    policy_resp.disclosure, policy_resp.message,
+                    "Plan",
+                )
+                await self._send_error(
+                    flow, response_id, run_id, plan_id,
+                    "policy-denied", msg,
+                )
+                return
 
         plan_outputs = workflow.get("outputs", {})
 
@@ -1389,6 +1467,16 @@ class Processor(FlowProcessor):
             async with asyncio.TaskGroup() as tg:
                 for step in steps:
                     tg.create_task(run_step(step["step-id"]))
+
+            if not delivering_steps:
+                await flow("response").send(
+                    OrchestratorResponse(
+                        run_id=run_id,
+                        plan_id=plan_id,
+                        is_final=True,
+                    ),
+                    properties={"id": response_id},
+                )
 
         except* Exception as eg:
             __class__.plan_fail_metric.labels(

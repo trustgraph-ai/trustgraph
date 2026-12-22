@@ -178,9 +178,9 @@ class TestParsePlanFixedParams:
 
         raw = [
             {
-                "step_id": "1",
+                "step-id": "1",
                 "capability": "prompt",
-                "depends_on": [],
+                "depends-on": [],
                 "params": {"variables": "some text"},
             },
         ]
@@ -206,9 +206,9 @@ class TestParsePlanFixedParams:
 
         raw = [
             {
-                "step_id": "1",
+                "step-id": "1",
                 "capability": "prompt",
-                "depends_on": [],
+                "depends-on": [],
                 "params": {
                     "id": "custom-template",
                     "variables": "data",
@@ -251,9 +251,9 @@ class TestParsePlanTransforms:
 
         raw = [
             {
-                "step_id": "1",
+                "step-id": "1",
                 "capability": "extract",
-                "depends_on": [],
+                "depends-on": [],
                 "params": {"state": "some text"},
             },
         ]
@@ -283,9 +283,9 @@ class TestParsePlanTransforms:
 
         raw = [
             {
-                "step_id": "1",
+                "step-id": "1",
                 "capability": "merge",
-                "depends_on": [],
+                "depends-on": [],
                 "params": {"data": "placeholder"},
             },
         ]
@@ -304,9 +304,9 @@ class TestParsePlanTransforms:
 
         raw = [
             {
-                "step_id": "1",
+                "step-id": "1",
                 "capability": "simple",
-                "depends_on": [],
+                "depends-on": [],
                 "params": {"in": "data"},
             },
         ]
