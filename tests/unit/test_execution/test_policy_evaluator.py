@@ -116,6 +116,10 @@ class TestEvaluateRules:
         assert result["message"] == "revoked write"
 
 
+def _text_artifact(text):
+    return {"artifact-type": "TextBlobArtifact", "artifact": {"text": text}}
+
+
 PARAM_RULES = """
 @prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix tg-exec: <https://trustgraph.ai/ontology/exec/> .
@@ -135,7 +139,9 @@ ex:deny-hr-payroll-schema a sh:NodeShape ;
             ?cap tg-exec:capabilityId "duckdb-query" .
             eval:subject tg-exec:param ?p .
             ?p tg-exec:paramKey "schema" ;
-               tg-exec:paramValue "hr_payroll" .
+               tg-exec:artifact ?a .
+            ?a a tg-exec:TextBlobArtifact ;
+               tg-exec:text "hr_payroll" .
         }
     ''' ] .
 """
@@ -146,7 +152,7 @@ class TestStepIngressWithParams:
     def test_deny_by_schema_param(self):
         step = ExecutionPlanStep(
             step_id="s1", capability="duckdb-query",
-            params={"schema": "hr_payroll"},
+            params={"schema": _text_artifact("hr_payroll")},
         )
         result = evaluate_rules(
             parse_rules(PARAM_RULES), "step-ingress",
@@ -158,7 +164,7 @@ class TestStepIngressWithParams:
     def test_allow_other_schema(self):
         step = ExecutionPlanStep(
             step_id="s1", capability="duckdb-query",
-            params={"schema": "public"},
+            params={"schema": _text_artifact("public")},
         )
         result = evaluate_rules(
             parse_rules(PARAM_RULES), "step-ingress",
@@ -179,7 +185,7 @@ class TestStepIngressWithParams:
     def test_allow_different_capability(self):
         step = ExecutionPlanStep(
             step_id="s1", capability="text-gen",
-            params={"schema": "hr_payroll"},
+            params={"schema": _text_artifact("hr_payroll")},
         )
         result = evaluate_rules(
             parse_rules(PARAM_RULES), "step-ingress",
@@ -187,10 +193,47 @@ class TestStepIngressWithParams:
         )
         assert result["verdict"] == "ALLOW"
 
-    def test_params_in_graph(self):
+    def test_bare_string_param_rejected(self):
         step = ExecutionPlanStep(
             step_id="s1", capability="x",
-            params={"schema": "hr_payroll", "limit": 100},
+            params={"schema": "hr_payroll"},
+        )
+        import pytest
+        with pytest.raises(ValueError, match="Bare string param"):
+            build_eval_graph("step-ingress", None, step, None)
+
+    def test_ref_param_in_graph(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="x",
+            params={"query": "ref:step-0:query-spec"},
+        )
+        g = build_eval_graph("step-ingress", None, step, None)
+        param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.param))
+        assert len(param_nodes) == 1
+        node = param_nodes[0]
+        assert str(g.value(node, TG_EXEC.paramKey)) == "query"
+        assert str(g.value(node, TG_EXEC.paramRef)) == "step-0:query-spec"
+
+    def test_input_param_in_graph(self):
+        step = ExecutionPlanStep(
+            step_id="s1", capability="x",
+            params={"question": "input:user-question"},
+        )
+        g = build_eval_graph("step-ingress", None, step, None)
+        param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.param))
+        assert len(param_nodes) == 1
+        node = param_nodes[0]
+        assert str(g.value(node, TG_EXEC.paramKey)) == "question"
+        assert str(g.value(node, TG_EXEC.paramBinding)) == "user-question"
+
+    def test_artifact_param_in_graph(self):
+        from rdflib import RDF
+        step = ExecutionPlanStep(
+            step_id="s1", capability="x",
+            params={
+                "schema": _text_artifact("hr_payroll"),
+                "question": _text_artifact("show employees"),
+            },
         )
         g = build_eval_graph("step-ingress", None, step, None)
         param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.param))
@@ -199,7 +242,15 @@ class TestStepIngressWithParams:
         for node in param_nodes:
             key = str(g.value(node, TG_EXEC.paramKey))
             keys.add(key)
-        assert keys == {"schema", "limit"}
+            art = g.value(node, TG_EXEC.artifact)
+            assert art is not None
+            assert (art, RDF.type, TG_EXEC.TextBlobArtifact) in g
+            text = str(g.value(art, TG_EXEC.text))
+            if key == "schema":
+                assert text == "hr_payroll"
+            elif key == "question":
+                assert text == "show employees"
+        assert keys == {"schema", "question"}
 
 
 EGRESS_RULES = """

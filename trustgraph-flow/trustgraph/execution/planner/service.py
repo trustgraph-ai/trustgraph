@@ -211,11 +211,11 @@ class Processor(PlannerService):
             step_outputs = item.get("outputs", {})
 
             step = ExecutionPlanStep(
-                step_id=str(item.get("step_id", "")),
+                step_id=str(item.get("step-id", "")),
                 capability=capability,
                 action=action,
                 depends_on=[
-                    str(d) for d in item.get("depends_on", [])
+                    str(d) for d in item.get("depends-on", [])
                 ],
                 params=params,
                 outputs=step_outputs,

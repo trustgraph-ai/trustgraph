@@ -174,24 +174,77 @@ def _extract_rules(g, shape_iri):
     return rules
 
 
+def _add_artifact(g, parent, artifact_dict):
+    """Emit typed artifact triples from a canonical artifact dict."""
+    artifact_type = artifact_dict.get("artifact-type", "")
+    artifact_body = artifact_dict.get("artifact", {})
+
+    art_node = BNode()
+    g.add((parent, TG_EXEC.artifact, art_node))
+
+    type_iri = ARTIFACT_TYPE_MAP.get(artifact_type)
+    if type_iri:
+        g.add((art_node, RDF.type, type_iri))
+    else:
+        g.add((art_node, TG_EXEC.artifactType, Literal(artifact_type)))
+
+    if isinstance(artifact_body, dict):
+        for k, v in artifact_body.items():
+            if isinstance(v, str):
+                g.add((art_node, TG_EXEC[k], Literal(v)))
+            elif isinstance(v, (int, float)):
+                g.add((art_node, TG_EXEC[k], Literal(v)))
+            elif isinstance(v, dict):
+                _add_artifact_field(g, art_node, k, v)
+            elif isinstance(v, list):
+                for item in v:
+                    if isinstance(item, dict):
+                        _add_artifact_field(g, art_node, k, item)
+                    else:
+                        g.add((art_node, TG_EXEC[k], Literal(str(item))))
+
+
+def _add_artifact_field(g, parent, key, value):
+    """Emit a nested dict field within an artifact body."""
+    field_node = BNode()
+    g.add((parent, TG_EXEC[key], field_node))
+    for k, v in value.items():
+        if isinstance(v, str):
+            g.add((field_node, TG_EXEC[k], Literal(v)))
+        elif isinstance(v, (int, float)):
+            g.add((field_node, TG_EXEC[k], Literal(v)))
+        elif isinstance(v, dict):
+            _add_artifact_field(g, field_node, k, v)
+        elif isinstance(v, list):
+            for item in v:
+                if isinstance(item, dict):
+                    _add_artifact_field(g, field_node, k, item)
+                else:
+                    g.add((field_node, TG_EXEC[k], Literal(str(item))))
+
+
 def _add_param_value(g, parent, key, value):
-    """Add a step parameter to the graph, handling nested dicts."""
+    """Add a step parameter to the graph as a typed artifact."""
     param_node = BNode()
     g.add((parent, TG_EXEC.param, param_node))
     g.add((param_node, TG_EXEC.paramKey, Literal(key)))
-    if isinstance(value, dict):
-        for k, v in value.items():
-            _add_param_value(g, param_node, k, v)
-    elif isinstance(value, list):
-        for item in value:
-            g.add((param_node, TG_EXEC.paramValue, Literal(str(item))))
-    elif isinstance(value, bool):
-        g.add((param_node, TG_EXEC.paramValue,
-               Literal(value, datatype=XSD.boolean)))
-    elif isinstance(value, (int, float)):
-        g.add((param_node, TG_EXEC.paramValue, Literal(value)))
+    if isinstance(value, dict) and "artifact-type" in value:
+        _add_artifact(g, param_node, value)
+    elif isinstance(value, str) and value.startswith("ref:"):
+        g.add((param_node, TG_EXEC.paramRef, Literal(value[4:])))
+    elif isinstance(value, str) and value.startswith("input:"):
+        g.add((param_node, TG_EXEC.paramBinding, Literal(value[6:])))
     elif isinstance(value, str):
-        g.add((param_node, TG_EXEC.paramValue, Literal(value)))
+        raise ValueError(
+            f"Bare string param '{key}': '{value}'. "
+            f"Params must be artifact dicts, ref: or input: strings."
+        )
+    else:
+        raise ValueError(
+            f"Unsupported param type for '{key}': "
+            f"{type(value).__name__}. "
+            f"Params must be artifact dicts, ref: or input: strings."
+        )
 
 
 def _add_plan_step(g, plan_iri, step, index):
