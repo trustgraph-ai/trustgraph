@@ -20,9 +20,7 @@ import logging
 from prometheus_client import Counter
 
 from .. schema import RemoteActionRequest, RemoteActionResponse, Error
-from .. schema import UserContext
 from .. schema.core.topic import queue
-from .. base.serialization import dict_to_dataclass
 from .. exceptions import TooManyRequests
 from . async_processor import AsyncProcessor
 from . remote_action_invocation import RemoteActionInvocation
@@ -103,13 +101,6 @@ class RemoteActionService(AsyncProcessor):
 
             if key not in self._invocations:
 
-                user_context = None
-                if request.user_context:
-                    uc_dict = json.loads(request.user_context)
-                    user_context = dict_to_dataclass(
-                        uc_dict, UserContext,
-                    )
-
                 async def sender(response):
                     await self._producer_handle.send(
                         response, properties={"id": msg_id},
@@ -118,7 +109,7 @@ class RemoteActionService(AsyncProcessor):
                 invocation = RemoteActionInvocation(
                     run_id=request.run_id,
                     step_id=request.step_id,
-                    user_context=user_context,
+                    user_context=request.user_context,
                     input_ports=self.inputs,
                     output_ports=self.outputs,
                     sender=sender,

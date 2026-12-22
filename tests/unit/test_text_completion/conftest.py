@@ -354,7 +354,7 @@ def vllm_processor_config(base_processor_config):
     """Default configuration for vLLM processor"""
     config = base_processor_config.copy()
     config.update({
-        'model': 'TheBloke/Mistral-7B-v0.1-AWQ',
+        'model': 'Qwen/Qwen2.5-7B-Instruct-AWQ',
         'url': 'http://vllm-service:8899/v1',
         'temperature': 0.0,
         'max_output': 2048

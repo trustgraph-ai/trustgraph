@@ -85,7 +85,7 @@ class McpToolHandler(BufferingActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         if isinstance(result, str):
             return {"result": {"text": result}}

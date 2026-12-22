@@ -67,10 +67,27 @@ class RemoteActionInvocation:
         await self._sender(response)
 
     async def send_explain(self, detail):
+        artifact = {"signal": "explain"}
+        artifact.update(detail)
         wrapped = {
             "explain": {
-                "artifact-type": "SubgraphArtifact",
-                "artifact": detail,
+                "artifact-type": "ExplainArtifact",
+                "artifact": artifact,
+            },
+        }
+        response = RemoteActionResponse(
+            run_id=self.run_id,
+            step_id=self.step_id,
+            artifacts=json.dumps(wrapped),
+            is_final=False,
+        )
+        await self._sender(response)
+
+    async def send_progress(self, signal, count=1):
+        wrapped = {
+            "explain": {
+                "artifact-type": "ExplainArtifact",
+                "artifact": {"signal": signal, "count": count},
             },
         }
         response = RemoteActionResponse(

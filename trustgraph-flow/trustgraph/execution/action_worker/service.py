@@ -299,7 +299,7 @@ class Processor(ActionService):
             f"for workspace {workspace}"
         )
 
-    EXPLAIN_PORT = {"artifact-type": "SubgraphArtifact"}
+    EXPLAIN_PORT = {"artifact-type": "ExplainArtifact"}
 
     def _handler_outputs(self, handler):
         outputs = dict(handler.outputs)
@@ -487,10 +487,7 @@ class Processor(ActionService):
             request.inputs_complete = True
 
     async def _emit_explain(self, invocation):
-        if not invocation._output_closed.get("explain"):
-            await invocation.send(
-                "explain", {"signal": "input-consumed", "count": 1},
-            )
+        await invocation.send_progress("input-consumed", count=1)
 
     def _reset_timer(self, key, handler):
         old = self._timers.pop(key, None)

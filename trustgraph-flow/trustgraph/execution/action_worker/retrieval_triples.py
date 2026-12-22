@@ -205,7 +205,7 @@ class EntityTriplesQueryHandler(ActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         if not invocation.all_outputs_closed:
             await invocation.close("subgraph")
@@ -383,7 +383,7 @@ class TriplesQueryHandler(ActionHandler):
                 {"@id": invocation.parent_uri},
             ]
 
-        await invocation.send("explain", {"graph": [node]})
+        await invocation.send_explain({"graph": [node]})
 
         if not invocation.all_outputs_closed:
             await invocation.close("subgraph")

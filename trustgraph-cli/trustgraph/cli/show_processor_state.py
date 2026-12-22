@@ -11,7 +11,7 @@ DEFAULT_TOKEN = os.getenv("TRUSTGRAPH_TOKEN", None)
 
 def dump_status(metrics_url, token=None):
 
-    url = f"{metrics_url}/query?query=processor_info"
+    url = f"{metrics_url}/query?query=tg_processor_info"
 
     headers = {}
     if token:

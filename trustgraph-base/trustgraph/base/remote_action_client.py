@@ -22,7 +22,7 @@ class RemoteActionSession:
 
     async def send_input(
         self, run_id, step_id, capability, port, artifact,
-        is_final, user_context="", artifact_type=None,
+        is_final, user_context=None, artifact_type=None,
         parent_uri="",
     ):
         params = ""
