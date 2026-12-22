@@ -20,7 +20,9 @@ default_ident = "text-completion"
 default_temperature = 0.0
 default_max_output = 2048
 default_base_url = os.getenv("VLLM_BASE_URL")
-default_model = "TheBloke/Mistral-7B-v0.1-AWQ"
+# An instruction-tuned model with a chat template, as the default chat API
+# needs. For a base model, also pass --api completions.
+default_model = "Qwen/Qwen2.5-7B-Instruct-AWQ"
 default_api = "chat"
 
 if default_base_url == "" or default_base_url is None:

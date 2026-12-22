@@ -234,7 +234,7 @@ class TestVLLMProcessorSimple(IsolatedAsyncioTestCase):
         processor = Processor(**config)
 
         # Assert
-        assert processor.default_model == 'TheBloke/Mistral-7B-v0.1-AWQ'  # default_model
+        assert processor.default_model == 'Qwen/Qwen2.5-7B-Instruct-AWQ'  # default_model
         assert processor.base_url == 'http://vllm-service:8899/v1'  # default_base_url
         assert processor.temperature == 0.0  # default_temperature
         assert processor.max_output == 2048  # default_max_output
@@ -701,6 +701,25 @@ class TestVLLMChatAPI(IsolatedAsyncioTestCase):
     async def test_chat_is_the_default(self, _llm, _async, mock_session_class):
         processor = _make_processor(mock_session_class)
         assert processor.api == 'chat'
+
+    async def test_default_model_is_sent_to_chat_endpoint(
+            self, _llm, _async, mock_session_class):
+        # The default model must be instruction-tuned: the default chat
+        # API needs a chat template, which base models do not have.
+        mock_session = _mock_json_response(mock_session_class, {
+            'choices': [{'message': {'content': 'ok'}}],
+            'usage': {'prompt_tokens': 5, 'completion_tokens': 1},
+        })
+        processor = Processor(
+            concurrency=1, taskgroup=AsyncMock(), id='test-processor'
+        )
+
+        await processor.generate_content("sys", "prompt")
+
+        url = mock_session.post.call_args[0][0]
+        request = mock_session.post.call_args[1]['json']
+        assert url == 'http://vllm-service:8899/v1/chat/completions'
+        assert request['model'] == 'Qwen/Qwen2.5-7B-Instruct-AWQ'
 
     async def test_unknown_api_is_rejected(self, _llm, _async, mock_session_class):
         with pytest.raises(ValueError):
