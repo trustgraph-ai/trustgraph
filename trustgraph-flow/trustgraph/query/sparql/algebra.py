@@ -30,6 +30,8 @@ from . expressions import evaluate_expression, _effective_boolean
 
 logger = logging.getLogger(__name__)
 
+XSD = "http://www.w3.org/2001/XMLSchema#"
+
 
 def _parse_graph_version(iri):
     """Parse ?version= suffix from a graph IRI.
@@ -678,21 +680,7 @@ async def _eval_extend(node, tc, collection, limit, user_context, graph,
         )
         val = evaluate_expression(expr, sol, exists_cb=exists_cb)
         new_sol = dict(sol)
-        if isinstance(val, Term):
-            bound_val = val
-        elif isinstance(val, bool):
-            bound_val = Term(
-                type=LITERAL, value=str(val).lower(),
-                datatype="http://www.w3.org/2001/XMLSchema#boolean"
-            )
-        elif isinstance(val, (int, float)):
-            bound_val = Term(type=LITERAL, value=str(val))
-        elif isinstance(val, str):
-            bound_val = Term(type=LITERAL, value=val)
-        elif val is not None:
-            bound_val = Term(type=LITERAL, value=str(val))
-        else:
-            bound_val = None
+        bound_val = _value_to_term(val)
         if bound_val is not None:
             if (
                 bindings is not None
@@ -943,10 +931,7 @@ def _compute_aggregate(agg, group):
                 if min_val is None or cmp < min_val[0]:
                     min_val = (cmp, val)
         if min_val:
-            val = min_val[1]
-            if isinstance(val, Term):
-                return val
-            return Term(type=LITERAL, value=str(val))
+            return _value_to_term(min_val[1])
         return None
 
     if agg_name == "Aggregate_Max":
@@ -958,10 +943,7 @@ def _compute_aggregate(agg, group):
                 if max_val is None or cmp > max_val[0]:
                     max_val = (cmp, val)
         if max_val:
-            val = max_val[1]
-            if isinstance(val, Term):
-                return val
-            return Term(type=LITERAL, value=str(val))
+            return _value_to_term(max_val[1])
         return None
 
     if agg_name == "Aggregate_GroupConcat":
@@ -991,9 +973,7 @@ def _compute_aggregate(agg, group):
         for sol in group:
             val = evaluate_expression(expr, sol) if expr else None
             if val is not None:
-                if isinstance(val, Term):
-                    return val
-                return Term(type=LITERAL, value=str(val))
+                return _value_to_term(val)
         return None
 
     logger.warning(f"Unsupported aggregate: {agg_name}")
@@ -1001,6 +981,20 @@ def _compute_aggregate(agg, group):
 
 
 # --- Helper functions ---
+
+def _value_to_term(val):
+    """Convert an evaluate_expression() result to a Term, or None if unbound."""
+    if val is None or isinstance(val, Term):
+        return val
+    if isinstance(val, bool):
+        return Term(type=LITERAL, value=str(val).lower(),
+                    datatype=XSD + "boolean")
+    if isinstance(val, int):
+        return Term(type=LITERAL, value=str(val), datatype=XSD + "integer")
+    if isinstance(val, float):
+        return Term(type=LITERAL, value=str(val), datatype=XSD + "double")
+    return Term(type=LITERAL, value=str(val))
+
 
 def _to_term(val):
     """
