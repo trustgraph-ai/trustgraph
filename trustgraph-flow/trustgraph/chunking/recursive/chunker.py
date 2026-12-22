@@ -76,12 +76,21 @@ class Processor(ChunkingService):
     SEPARATORS = ["\n\n", "\n", " ", ""]
 
     def split_text(self, text, chunk_size, chunk_overlap):
+        return [
+            chunk for _, chunk
+            in self.split_text_with_offsets(text, chunk_size, chunk_overlap)
+        ]
+
+    def split_text_with_offsets(self, text, chunk_size, chunk_overlap):
         return self._recursive_split(text, chunk_size, chunk_overlap)
 
     def _recursive_split(self, text, chunk_size, chunk_overlap):
-        return self._split_text(text, self.SEPARATORS, chunk_size, chunk_overlap)
+        return self._split_text(text, 0, self.SEPARATORS, chunk_size, chunk_overlap)
 
-    def _split_text(self, text, separators, chunk_size, chunk_overlap):
+    # Each split carries its offset into the source text, so a chunk's
+    # offset is known exactly rather than searched for afterwards: a search
+    # finds the first match, which can sit inside the previous chunk.
+    def _split_text(self, text, base, separators, chunk_size, chunk_overlap):
         final_chunks = []
         separator = separators[-1]
         new_separators = []
@@ -95,12 +104,20 @@ class Processor(ChunkingService):
                 new_separators = separators[i + 1:]
                 break
 
-        splits = list(text) if separator == "" else text.split(separator)
+        if separator == "":
+            splits = [(base + i, ch) for i, ch in enumerate(text)]
+        else:
+            splits = []
+            pos = base
+            for s in text.split(separator):
+                splits.append((pos, s))
+                pos += len(s) + len(separator)
 
         good_splits = []
-        for s in splits:
+        for split in splits:
+            offset, s = split
             if len(s) < chunk_size:
-                good_splits.append(s)
+                good_splits.append(split)
             else:
                 if good_splits:
                     final_chunks.extend(
@@ -108,10 +125,10 @@ class Processor(ChunkingService):
                     )
                     good_splits = []
                 if not new_separators:
-                    final_chunks.append(s)
+                    final_chunks.append(split)
                 else:
                     final_chunks.extend(
-                        self._split_text(s, new_separators, chunk_size, chunk_overlap)
+                        self._split_text(s, offset, new_separators, chunk_size, chunk_overlap)
                     )
 
         if good_splits:
@@ -119,7 +136,7 @@ class Processor(ChunkingService):
                 self._merge_splits(good_splits, separator, chunk_size, chunk_overlap)
             )
 
-        return [c for c in final_chunks if c.strip()]
+        return [(o, c) for o, c in final_chunks if c.strip()]
 
     @staticmethod
     def _merge_splits(splits, separator, chunk_size, chunk_overlap):
@@ -127,25 +144,28 @@ class Processor(ChunkingService):
         current = []
         total = 0
 
-        for s in splits:
-            s_len = len(s)
+        def joined():
+            return (current[0][0], separator.join(s for _, s in current))
+
+        for split in splits:
+            s_len = len(split[1])
             sep_len = len(separator) if current else 0
 
             if total + s_len + sep_len > chunk_size and current:
-                chunks.append(separator.join(current))
+                chunks.append(joined())
                 while current and (
                     total > chunk_overlap
                     or total + s_len + len(separator) > chunk_size
                 ):
-                    dropped = current.pop(0)
+                    _, dropped = current.pop(0)
                     total -= len(dropped) + (len(separator) if current else 0)
 
-            current.append(s)
+            current.append(split)
             total += s_len + (len(separator) if len(current) > 1 else 0)
 
         if current:
-            chunk = separator.join(current)
-            if chunk.strip():
+            chunk = joined()
+            if chunk[1].strip():
                 chunks.append(chunk)
 
         return chunks
@@ -171,16 +191,13 @@ class Processor(ChunkingService):
         if isinstance(chunk_overlap, str):
             chunk_overlap = int(chunk_overlap)
 
-        chunks = self._recursive_split(text, chunk_size, chunk_overlap)
+        chunks = self.split_text_with_offsets(text, chunk_size, chunk_overlap)
 
         # Get parent document ID for provenance linking
         # This could be a page URI (doc/p3) or document URI (doc) - we don't need to parse it
         parent_doc_id = v.document_id or v.metadata.id
 
-        # Track character offset for provenance
-        search_from = 0
-
-        for ix, chunk_text in enumerate(chunks):
+        for ix, (char_offset, chunk_text) in enumerate(chunks):
             chunk_index = ix + 1  # 1-indexed
 
             logger.debug(f"Created chunk of size {len(chunk_text)}")
@@ -192,11 +209,6 @@ class Processor(ChunkingService):
 
             chunk_content = chunk_text.encode("utf-8")
             chunk_length = len(chunk_text)
-
-            char_offset = text.find(chunk_text, search_from)
-            if char_offset < 0:
-                char_offset = search_from
-            search_from = char_offset + 1
 
             # Save chunk to librarian as child document
             await flow.librarian.save_child_document(

@@ -83,6 +83,9 @@ class Processor(ChunkingService):
             in self._split_by_tokens(text, chunk_size, chunk_overlap)
         ]
 
+    def split_text_with_offsets(self, text, chunk_size, chunk_overlap):
+        return self._split_by_tokens(text, chunk_size, chunk_overlap)
+
     def _split_by_tokens(self, text, chunk_size, chunk_overlap):
         if chunk_size <= 0:
             raise ValueError(f"chunk_size must be positive, got {chunk_size}")

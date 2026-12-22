@@ -61,6 +61,24 @@ class ChunkingService(FlowProcessor):
     def split_text(self, text, chunk_size, chunk_overlap):
         raise NotImplementedError
 
+    def split_text_with_offsets(self, text, chunk_size, chunk_overlap):
+        """Return (char_offset, chunk) pairs.
+
+        Chunkers that know where each chunk starts should override this.
+        The fallback searches the text for each chunk, which picks the
+        wrong place when a chunk also occurs earlier, overlapping the
+        previous one.
+        """
+        chunks = []
+        search_from = 0
+        for chunk in self.split_text(text, chunk_size, chunk_overlap):
+            offset = text.find(chunk, search_from)
+            if offset < 0:
+                offset = search_from
+            search_from = offset + 1
+            chunks.append((offset, chunk))
+        return chunks
+
     async def get_document_text(self, doc, flow):
         if doc.document_id and not doc.text:
             logger.info(f"Fetching document {doc.document_id} from librarian...")
@@ -127,12 +145,12 @@ class ChunkingService(FlowProcessor):
             loop = asyncio.get_event_loop()
             chunks = await loop.run_in_executor(
                 None,
-                lambda: self.split_text(text, chunk_size, chunk_overlap),
+                lambda: self.split_text_with_offsets(
+                    text, chunk_size, chunk_overlap,
+                ),
             )
 
-            search_from = 0
-
-            for ix, chunk_text in enumerate(chunks):
+            for ix, (char_offset, chunk_text) in enumerate(chunks):
                 chunk_index = ix + 1
 
                 if not chunk_text or not chunk_text.strip():
@@ -141,11 +159,6 @@ class ChunkingService(FlowProcessor):
                 c_uri = make_chunk_uri()
                 chunk_content = chunk_text.encode("utf-8")
                 chunk_length = len(chunk_text)
-
-                char_offset = text.find(chunk_text, search_from)
-                if char_offset < 0:
-                    char_offset = search_from
-                search_from = char_offset + 1
 
                 if document_id:
                     await flow.librarian.save_child_document(
