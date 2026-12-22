@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 # This is only the fallback default: an explicit fetch_limit overrides it.
 OVERFETCH_FACTOR = 3
 
+MAX_CONCURRENT_CHUNK_FETCHES = 4
+
 # Reciprocal Rank Fusion constant. The standard value from Cormack et al.
 # (SIGIR 2009); higher values flatten the contribution of top ranks.
 RRF_K = 60
@@ -202,17 +204,43 @@ class Query:
         if self.verbose:
             logger.debug(f"Got {len(chunk_matches)} chunks, fetching content from Garage...")
 
-        # Fetch chunk content from Garage
+        # Workers share the iterator and write to the original rank, so a
+        # slow fetch doesn't block the next free slot or reorder results.
+        matches = enumerate(chunk_matches)
+        fetched = [None] * len(chunk_matches)
+
+        async def fetch_worker():
+            for index, match in matches:
+                chunk_id = match.chunk_id
+                if not chunk_id:
+                    continue
+                try:
+                    content = await self.rag.fetch_chunk(chunk_id)
+                    fetched[index] = (chunk_id, content)
+                except Exception as e:
+                    logger.warning(f"Failed to fetch chunk {chunk_id}: {e}")
+
+        workers = [
+            asyncio.create_task(fetch_worker())
+            for _ in range(min(MAX_CONCURRENT_CHUNK_FETCHES, len(chunk_matches)))
+        ]
+        try:
+            # Let the handler below own cancellation. Otherwise gather also
+            # cancels the workers and a second cancel can interrupt cleanup.
+            await asyncio.gather(*(asyncio.shield(worker) for worker in workers))
+        except BaseException:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            raise
+
         docs = []
         chunk_ids = []
-        for match in chunk_matches:
-            if match.chunk_id:
-                try:
-                    content = await self.rag.fetch_chunk(match.chunk_id)
-                    docs.append(content)
-                    chunk_ids.append(match.chunk_id)
-                except Exception as e:
-                    logger.warning(f"Failed to fetch chunk {match.chunk_id}: {e}")
+        for result in fetched:
+            if result is not None:
+                chunk_id, content = result
+                docs.append(content)
+                chunk_ids.append(chunk_id)
 
         if self.verbose:
             logger.debug("Documents fetched:")
