@@ -12,7 +12,9 @@ from trustgraph.base.remote_action_client import (
     RemoteActionClient,
     RemoteActionSession,
 )
-from trustgraph.schema import RemoteActionRequest, RemoteActionResponse
+from trustgraph.schema import (
+    RemoteActionRequest, RemoteActionResponse, UserContext,
+)
 
 
 class FakeProducer:
@@ -50,7 +52,7 @@ class TestRemoteActionSession:
         await session.send_input(
             run_id="r1", step_id="s1", capability="cap",
             port="query", artifact={"text": "hello"},
-            is_final=True, user_context="user-1",
+            is_final=True, user_context=UserContext(user_id="user-1"),
         )
 
         assert len(client.producer.sent) == 1
@@ -62,7 +64,7 @@ class TestRemoteActionSession:
         assert req.capability == "cap"
         assert req.port == "query"
         assert req.is_final is True
-        assert req.user_context == "user-1"
+        assert req.user_context == UserContext(user_id="user-1")
 
         params = json.loads(req.params)
         assert params["artifact"]["text"] == "hello"

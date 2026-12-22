@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from .core.primitives import Error
+from .user_context import UserContext
 
 
 @dataclass
@@ -10,7 +11,7 @@ class RemoteActionRequest:
     step_id: str = ""
     capability: str = ""
     params: str = ""
-    user_context: str = ""
+    user_context: UserContext | None = None
     is_final: bool = False
     port: str = ""
     inputs_complete: bool = False

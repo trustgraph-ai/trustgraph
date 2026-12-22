@@ -288,7 +288,7 @@ class RemoteActionRequest:
     step_id: str = ""
     capability: str = ""
     params: str = ""
-    user_context: str = ""
+    user_context: UserContext | None = None
     is_final: bool = False
     port: str = ""
 ```
