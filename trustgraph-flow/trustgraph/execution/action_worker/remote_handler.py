@@ -1,9 +1,7 @@
 
-import json
 import logging
 import time
 
-from ... base.serialization import dataclass_to_dict
 from ... schema import ActionResponse, Error
 from . common import ActionHandler, HandlerError
 
@@ -28,12 +26,6 @@ class RemoteActionHandler(ActionHandler):
 
         session = self._sessions[key]
 
-        user_context = invocation.user_context
-        if user_context is not None and not isinstance(user_context, str):
-            user_context = json.dumps(dataclass_to_dict(user_context))
-        else:
-            user_context = user_context or ""
-
         await session.send_input(
             run_id=invocation.run_id,
             step_id=invocation.step_id,
@@ -41,7 +33,7 @@ class RemoteActionHandler(ActionHandler):
             port=port,
             artifact=artifact,
             is_final=is_final,
-            user_context=user_context,
+            user_context=invocation.user_context,
             parent_uri=invocation.parent_uri,
         )
 

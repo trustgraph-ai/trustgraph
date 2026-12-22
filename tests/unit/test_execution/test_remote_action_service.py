@@ -11,7 +11,12 @@ from dataclasses import dataclass
 
 from trustgraph.base.remote_action_service import RemoteActionService
 from trustgraph.base.remote_action_invocation import RemoteActionInvocation
-from trustgraph.schema import RemoteActionRequest, RemoteActionResponse
+from trustgraph.base.serialization import (
+    dataclass_to_dict, dict_to_dataclass,
+)
+from trustgraph.schema import (
+    RemoteActionRequest, RemoteActionResponse, UserContext,
+)
 
 
 def make_message(request, msg_id="msg-1"):
@@ -344,6 +349,48 @@ class TestErrorHandling:
         assert error_responses[0].is_final is True
 
         assert ("r1", "s1") not in svc._invocations
+
+
+class TestUserContext:
+
+    @pytest.mark.asyncio
+    async def test_user_context_reaches_invocation_after_wire_round_trip(self):
+        svc = SimpleService()
+        uc = UserContext(
+            user_id="alice",
+            roles=["analyst"],
+            organisational_units=["research"],
+            purpose="audit",
+        )
+
+        request = RemoteActionRequest(
+            run_id="r1", step_id="s1",
+            capability="test",
+            port="query",
+            params=json.dumps({"artifact": {"text": "hello"}}),
+            user_context=uc,
+            is_final=True,
+        )
+        wire = json.loads(json.dumps(dataclass_to_dict(request)))
+        received = dict_to_dataclass(wire, RemoteActionRequest)
+
+        await svc.on_request(make_message(received))
+
+        assert svc._invocations[("r1", "s1")].user_context == uc
+
+    @pytest.mark.asyncio
+    async def test_missing_user_context_is_none(self):
+        svc = SimpleService()
+
+        await svc.on_request(make_message(RemoteActionRequest(
+            run_id="r1", step_id="s1",
+            capability="test",
+            port="query",
+            params=json.dumps({"artifact": {"text": "hello"}}),
+            is_final=True,
+        )))
+
+        assert svc._invocations[("r1", "s1")].user_context is None
 
 
 class TestTimeout:
