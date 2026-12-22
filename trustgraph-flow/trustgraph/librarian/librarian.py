@@ -674,8 +674,9 @@ class Librarian:
             request.document_id
         )
 
-        # Get size via stat (no content download)
-        total_size = await self.blob_store.get_size(object_id)
+        total_size, chunk_content = await self.blob_store.get_first_range(
+            object_id, chunk_size
+        )
 
         if total_size == 0:
             yield LibrarianResponse(
@@ -698,8 +699,10 @@ class Librarian:
             offset = chunk_index * chunk_size
             length = min(chunk_size, total_size - offset)
 
-            # Fetch only the requested range
-            chunk_content = await self.blob_store.get_range(object_id, offset, length)
+            if chunk_index > 0:
+                chunk_content = await self.blob_store.get_range(
+                    object_id, offset, length
+                )
 
             is_last = (chunk_index == total_chunks - 1)
 
@@ -716,3 +719,4 @@ class Librarian:
                 total_bytes=total_size,
                 is_final=is_last,
             )
+            del chunk_content
