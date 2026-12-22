@@ -9,6 +9,7 @@ import logging
 from collections import defaultdict
 
 from ... schema import Term, IRI, LITERAL, BLANK
+from . expressions import _to_numeric
 
 logger = logging.getLogger(__name__)
 
@@ -223,12 +224,9 @@ def _sort_comparable(val):
         return (2, val)
     if isinstance(val, Term):
         if val.type == LITERAL:
-            try:
-                if "." in val.value:
-                    return (2, float(val.value))
-                return (2, int(val.value))
-            except (ValueError, TypeError):
-                pass
+            num = _to_numeric(val)
+            if num is not None:
+                return (2, num)
             return (3, val.value)
         elif val.type == IRI:
             return (4, val.iri)

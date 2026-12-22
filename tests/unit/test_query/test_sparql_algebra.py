@@ -907,6 +907,44 @@ class TestAggregates:
         )
         assert await self.single_value(query, rows) == expected
 
+    EXPONENTS = [
+        make_triple(
+            iri(f"http://ex/{s}"), iri("http://ex/val"),
+            Term(type=LITERAL, value=v,
+                 datatype="http://www.w3.org/2001/XMLSchema#double"),
+        )
+        for s, v in [("a", "1e3"), ("b", "5"), ("c", "2E1")]
+    ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("aggregate, expected", [
+        ("SUM(?v)", 1025), ("AVG(?v)", 1025 / 3),
+        ("MIN(?v)", 5), ("MAX(?v)", 1000),
+    ])
+    async def test_aggregates_read_exponent_doubles(self, aggregate, expected):
+        query = (
+            f"SELECT ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/val> ?v }"
+        )
+        value = await self.single_value(query, self.EXPONENTS)
+        assert float(value) == pytest.approx(expected)
+
+    @pytest.mark.asyncio
+    async def test_order_by_reads_exponent_doubles(self):
+        solutions = await self.run(
+            "SELECT ?v WHERE { ?s <http://ex/val> ?v } ORDER BY ?v",
+            self.EXPONENTS,
+        )
+        assert [sol["v"].value for sol in solutions] == ["5", "2E1", "1e3"]
+
+    @pytest.mark.asyncio
+    async def test_filter_reads_exponent_doubles(self):
+        solutions = await self.run(
+            "SELECT ?v WHERE { ?s <http://ex/val> ?v FILTER(?v < 100) }",
+            self.EXPONENTS,
+        )
+        assert [sol["v"].value for sol in solutions] == ["5", "2E1"]
+
     @pytest.mark.asyncio
     async def test_count_var_ignores_unbound_rows_while_count_star_includes_all(
         self,

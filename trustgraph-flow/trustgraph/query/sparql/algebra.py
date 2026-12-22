@@ -26,7 +26,9 @@ from . solutions import (
     hash_join, left_join, minus, union, project, distinct,
     order_by, slice_solutions, _term_key, _sort_comparable,
 )
-from . expressions import evaluate_expression, _effective_boolean
+from . expressions import (
+    evaluate_expression, _effective_boolean, _to_numeric,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -903,7 +905,7 @@ def _compute_aggregate(agg, group):
         total = 0
         for sol in group:
             val = evaluate_expression(expr, sol) if expr else None
-            num = _try_numeric(val)
+            num = _to_numeric(val)
             if num is not None:
                 if is_distinct:
                     key = _term_key(val) if isinstance(val, Term) else val
@@ -921,7 +923,7 @@ def _compute_aggregate(agg, group):
         count = 0
         for sol in group:
             val = evaluate_expression(expr, sol) if expr else None
-            num = _try_numeric(val)
+            num = _to_numeric(val)
             if num is not None:
                 if is_distinct:
                     key = _term_key(val) if isinstance(val, Term) else val
@@ -1052,22 +1054,6 @@ async def _query_pattern(tc, s, p, o, collection, limit, user_context=None,
         g=graph,
     )
     return results
-
-
-def _try_numeric(val):
-    """Try to convert a value to a number, return None on failure."""
-    if val is None:
-        return None
-    if isinstance(val, (int, float)):
-        return val
-    if isinstance(val, Term) and val.type == LITERAL:
-        try:
-            if "." in val.value:
-                return float(val.value)
-            return int(val.value)
-        except (ValueError, TypeError):
-            return None
-    return None
 
 
 # --- Handler registry ---
