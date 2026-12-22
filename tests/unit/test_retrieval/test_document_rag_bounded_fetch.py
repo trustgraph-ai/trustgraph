@@ -65,7 +65,8 @@ async def test_get_docs_skips_failed_fetches_and_keeps_duplicate_ids(caplog):
             raise asyncio.TimeoutError("fetch timed out")
         return "" if key == "empty" else f"content:{key}"
 
-    docs, chunk_ids = await build_query(ids, fetch_chunk).get_docs([])
+    with caplog.at_level("WARNING"):
+        docs, chunk_ids = await build_query(ids, fetch_chunk).get_docs([])
 
     assert "" not in calls
     assert chunk_ids == ["alpha", "empty", "alpha", "late"]
