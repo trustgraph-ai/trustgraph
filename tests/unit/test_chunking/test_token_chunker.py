@@ -300,6 +300,46 @@ class TestTokenChunkerSimple(IsolatedAsyncioTestCase):
             assert "\ufffd" not in chunk
             assert text[offset:offset + len(chunk)] == chunk
 
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    def test_split_text_allows_special_token_literals(self):
+        """Test literal special token strings like <|endoftext|> do not raise ValueError"""
+        processor = Processor(
+            id='test-chunker', chunk_size=10, chunk_overlap=2,
+            concurrency=1, taskgroup=AsyncMock(),
+        )
+        text = "Header <|endoftext|> body <|endofprompt|> footer"
+        chunks = processor.split_text(text, 10, 2)
+        assert chunks
+        assert "<|endoftext|>" in "".join(chunks)
+
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    def test_split_by_tokens_skips_empty_multibyte_slices(self):
+        """Test multi-token Unicode characters never produce empty chunks"""
+        processor = Processor(
+            id='test-chunker', chunk_size=2, chunk_overlap=0,
+            concurrency=1, taskgroup=AsyncMock(),
+        )
+        text = "\U0001f600\U0001f389\U0001f680"
+        chunks = processor._split_by_tokens(text, 2, 0)
+        assert all(chunk != "" for _, chunk in chunks)
+        assert "".join(chunk for _, chunk in chunks) == text
+        for offset, chunk in chunks:
+            assert text[offset:offset + len(chunk)] == chunk
+
+    @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
+    def test_split_by_tokens_rejects_invalid_size_or_overlap(self):
+        """Test non-positive chunk_size or overlap >= chunk_size raises instead of looping"""
+        processor = Processor(
+            id='test-chunker', chunk_size=10, chunk_overlap=2,
+            concurrency=1, taskgroup=AsyncMock(),
+        )
+        with pytest.raises(ValueError, match="chunk_size"):
+            processor.split_text("hello world", 0, 0)
+        with pytest.raises(ValueError, match="chunk_overlap"):
+            processor.split_text("hello world", 5, 5)
+        with pytest.raises(ValueError, match="chunk_overlap"):
+            processor.split_text("hello world", 5, -1)
+
 
 if __name__ == '__main__':
     pytest.main([__file__])
