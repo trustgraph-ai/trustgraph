@@ -921,6 +921,16 @@ class TestToNumeric:
     def test_decimal_literal(self):
         assert _to_numeric(lit("3.14")) == 3.14
 
+    @pytest.mark.parametrize("datatype", ["double", "float"])
+    @pytest.mark.parametrize("value, expected", [
+        ("1e3", 1000.0), ("1E3", 1000.0), ("-5e-1", -0.5),
+    ])
+    def test_exponent_literal(self, value, expected, datatype):
+        assert _to_numeric(lit(value, datatype=XSD + datatype)) == expected
+
+    def test_untyped_exponent_literal_is_not_numeric(self):
+        assert _to_numeric(lit("12e5")) is None
+
     def test_non_numeric_literal(self):
         assert _to_numeric(lit("hello")) is None
 
