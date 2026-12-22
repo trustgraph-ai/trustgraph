@@ -84,7 +84,14 @@ class Processor(ChunkingService):
         ]
 
     def _split_by_tokens(self, text, chunk_size, chunk_overlap):
-        tokens = self.encoding.encode(text)
+        if chunk_size <= 0:
+            raise ValueError(f"chunk_size must be positive, got {chunk_size}")
+        if chunk_overlap < 0 or chunk_overlap >= chunk_size:
+            raise ValueError(
+                f"chunk_overlap must satisfy 0 <= chunk_overlap < chunk_size, "
+                f"got chunk_overlap={chunk_overlap}, chunk_size={chunk_size}"
+            )
+        tokens = self.encoding.encode(text, disallowed_special=())
         _, offsets = self.encoding.decode_with_offsets(tokens)
         chunks = []
         start = 0
@@ -92,7 +99,8 @@ class Processor(ChunkingService):
             end = start + chunk_size
             char_start = offsets[start]
             char_end = offsets[end] if end < len(tokens) else len(text)
-            chunks.append((char_start, text[char_start:char_end]))
+            if char_end > char_start:
+                chunks.append((char_start, text[char_start:char_end]))
             if end >= len(tokens):
                 break
             start += chunk_size - chunk_overlap
