@@ -696,11 +696,18 @@ class TestBuiltinFunctions:
 
     def test_now(self):
         import re as re_mod
+        from rdflib.term import Variable
         expr = self._make_builtin("NOW")
         result = evaluate_expression(expr, {})
         assert result.type == LITERAL
         assert result.datatype == XSD + "dateTime"
-        assert re_mod.match(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", result.value)
+        assert re_mod.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})",
+            result.value,
+        )
+        assert result.value.endswith("+00:00")
+        tz_expr = self._make_builtin("TZ", arg=Variable("x"))
+        assert evaluate_expression(tz_expr, {"x": result}).value == "+00:00"
 
     def test_tz_with_utc(self):
         from rdflib.term import Variable
