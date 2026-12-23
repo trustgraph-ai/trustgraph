@@ -15,6 +15,7 @@ from .... base import GraphEmbeddingsStoreService, CollectionConfigHandler
 from .... base import AsyncProcessor
 from .... base import ConsumerMetrics, ProducerMetrics
 from .... base.qdrant_config import add_qdrant_args, resolve_qdrant_config
+from .... base.vector_id import point_id
 from .... schema import IRI, LITERAL
 
 # Module logger
@@ -128,9 +129,11 @@ class Processor(CollectionConfigHandler, GraphEmbeddingsStoreService):
                 payload["rdf_type"] = entity.rdf_type
 
             # Provenance from metadata
+            doc_id = ""
             if message.metadata:
                 if message.metadata.root:
-                    payload["doc_id"] = message.metadata.root
+                    doc_id = message.metadata.root
+                    payload["doc_id"] = doc_id
                 if message.metadata.id:
                     payload["chunk_id"] = message.metadata.id
 
@@ -143,12 +146,24 @@ class Processor(CollectionConfigHandler, GraphEmbeddingsStoreService):
                     continue
                 payload[k] = v
 
+            # Deterministic ID when embedded context text is present;
+            # otherwise fall back to a random ID for legacy producers/imports.
+            if entity.context:
+                key = (
+                    (doc_id, entity.context, entity_value)
+                    if doc_id
+                    else (entity.context, entity_value)
+                )
+                pid = point_id(*key)
+            else:
+                pid = str(uuid.uuid4())
+
             await asyncio.to_thread(
                 self.qdrant.upsert,
                 collection_name=collection,
                 points=[
                     PointStruct(
-                        id=str(uuid.uuid4()),
+                        id=pid,
                         vector=vec,
                         payload=payload,
                     )

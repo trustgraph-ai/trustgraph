@@ -107,8 +107,10 @@ class TestGraphEmbeddingsBatchProcessing:
         assert result.entities[0].vector == [1.0, 2.0]
         assert result.entities[0].entity.iri == "urn:entity:Alice"
         assert result.entities[0].chunk_id == "c1"
+        assert result.entities[0].context == "ctx-A"
         assert result.entities[1].vector == [3.0, 4.0]
         assert result.entities[1].entity.iri == "urn:entity:Bob"
+        assert result.entities[1].context == "ctx-B"
 
     @pytest.mark.asyncio
     async def test_output_batching(self, processor):

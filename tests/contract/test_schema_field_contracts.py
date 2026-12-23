@@ -61,6 +61,7 @@ class TestSchemaFieldContracts:
             "chunk_id",
             "rdf_type",
             "attributes",
+            "context",
         }
 
     def test_chunk_embeddings_fields(self):
