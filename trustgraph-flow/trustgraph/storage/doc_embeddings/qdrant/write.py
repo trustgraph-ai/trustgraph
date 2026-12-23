@@ -4,7 +4,6 @@ Accepts entity/vector pairs and writes them to a Qdrant store.
 """
 
 import asyncio
-import uuid
 import logging
 
 from qdrant_client import QdrantClient
@@ -15,6 +14,7 @@ from .... base import DocumentEmbeddingsStoreService, CollectionConfigHandler
 from .... base import AsyncProcessor
 from .... base import ConsumerMetrics, ProducerMetrics
 from .... base.qdrant_config import add_qdrant_args, resolve_qdrant_config
+from .... base.vector_id import point_id
 
 # Module logger
 logger = logging.getLogger(__name__)
@@ -128,7 +128,7 @@ class Processor(CollectionConfigHandler, DocumentEmbeddingsStoreService):
                 collection_name=collection,
                 points=[
                     PointStruct(
-                        id=str(uuid.uuid4()),
+                        id=point_id(chunk_id),
                         vector=vec,
                         payload=payload,
                     )
