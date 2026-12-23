@@ -93,7 +93,7 @@ def main():
 
     args = parser.parse_args()
 
-    params = {}
+    inputs = {}
 
     for spec in args.param:
         parts = spec.split(':', 2)
@@ -112,7 +112,7 @@ def main():
                 file=sys.stderr,
             )
             sys.exit(1)
-        params[name] = {
+        inputs[name] = {
             "artifact-type": artifact_type,
             "artifact": artifact,
         }
@@ -127,7 +127,7 @@ def main():
             sys.exit(1)
         name, artifact_type, path = parts
         with open(path) as f:
-            params[name] = {
+            inputs[name] = {
                 "artifact-type": artifact_type,
                 "artifact": json.load(f),
             }
@@ -140,7 +140,7 @@ def main():
             )
             sys.exit(1)
         name, value = spec.split('=', 1)
-        params[name] = {
+        inputs[name] = {
             "artifact-type": "TextBlobArtifact",
             "artifact": {"text": value},
         }
@@ -165,7 +165,7 @@ def main():
                     "run-id": f"run-cli-{uuid.uuid4().hex[:8]}",
                     "step-id": "step-1",
                     "capability": args.capability,
-                    "params": params,
+                    "inputs": inputs,
                 },
                 streaming_raw=True,
             ):

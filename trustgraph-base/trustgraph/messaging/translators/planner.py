@@ -53,13 +53,15 @@ class PlannerResponseTranslator(MessageTranslator):
                     "capability": s.capability,
                     "action": s.action,
                     "depends-on": s.depends_on,
-                    "params": s.params,
+                    "inputs": s.inputs,
                     "outputs": s.outputs,
                 }
                 for s in plan.steps
             ]
             result["inputs"] = plan.inputs
             result["outputs"] = plan.outputs
+            if plan.reasoning:
+                result["reasoning"] = plan.reasoning
         else:
             result["plan-id"] = ""
             result["goal"] = ""

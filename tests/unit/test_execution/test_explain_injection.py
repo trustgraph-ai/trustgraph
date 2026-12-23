@@ -169,7 +169,7 @@ class TestExplainDuringStreaming:
         for i in range(3):
             request = ActionRequest(
                 run_id="r1", step_id="s1", capability="streaming",
-                params=json.dumps({"text": f"chunk-{i}"}),
+                inputs=json.dumps({"text": f"chunk-{i}"}),
                 port="data", is_final=(i == 2),
             )
             await processor.on_message(make_msg(request), None, flow)
@@ -194,7 +194,7 @@ class TestExplainDuringStreaming:
 
         request = ActionRequest(
             run_id="r1", step_id="s1", capability="streaming",
-            params=json.dumps({"text": "hello"}),
+            inputs=json.dumps({"text": "hello"}),
             port="data", is_final=True,
         )
         await processor.on_message(make_msg(request), None, flow)
@@ -223,7 +223,7 @@ class TestExplainDuringBundled:
 
         request = ActionRequest(
             run_id="r1", step_id="s1", capability="buffering",
-            params=json.dumps({
+            inputs=json.dumps({
                 "data": {
                     "artifact-type": "TextBlobArtifact",
                     "artifact": {"text": "hello"},

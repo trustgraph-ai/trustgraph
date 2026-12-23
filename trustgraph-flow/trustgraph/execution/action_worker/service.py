@@ -324,10 +324,10 @@ class Processor(ActionService):
             }
 
         elif operation == "describe":
-            params = (
-                json.loads(request.params) if request.params else {}
+            inputs = (
+                json.loads(request.inputs) if request.inputs else {}
             )
-            action_name = params.get("action", "")
+            action_name = inputs.get("action", "")
 
             if action_name:
                 handler = self.handlers.get(action_name)
@@ -452,14 +452,14 @@ class Processor(ActionService):
     async def _deliver_inputs(self, invocation, handler, request):
 
         if request.port:
-            params = (
-                json.loads(request.params) if request.params else None
+            inputs = (
+                json.loads(request.inputs) if request.inputs else None
             )
             artifact = None
-            if isinstance(params, dict) and "artifact" in params:
-                artifact = params["artifact"]
-            elif params is not None:
-                artifact = params
+            if isinstance(inputs, dict) and "artifact" in inputs:
+                artifact = inputs["artifact"]
+            elif inputs is not None:
+                artifact = inputs
 
             invocation._mark_input(request.port, request.is_final)
             await handler.on_input(
@@ -468,11 +468,11 @@ class Processor(ActionService):
             await self._emit_explain(invocation)
 
         else:
-            params = (
-                json.loads(request.params) if request.params else {}
+            inputs = (
+                json.loads(request.inputs) if request.inputs else {}
             )
 
-            for port_name, entry in params.items():
+            for port_name, entry in inputs.items():
                 if isinstance(entry, dict) and "artifact" in entry:
                     artifact = entry["artifact"]
                 else:

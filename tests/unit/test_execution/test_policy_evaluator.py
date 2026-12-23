@@ -152,7 +152,7 @@ class TestStepIngressWithParams:
     def test_deny_by_schema_param(self):
         step = ExecutionPlanStep(
             step_id="s1", capability="duckdb-query",
-            params={"schema": _text_artifact("hr_payroll")},
+            inputs={"schema": _text_artifact("hr_payroll")},
         )
         result = evaluate_rules(
             parse_rules(PARAM_RULES), "step-ingress",
@@ -164,7 +164,7 @@ class TestStepIngressWithParams:
     def test_allow_other_schema(self):
         step = ExecutionPlanStep(
             step_id="s1", capability="duckdb-query",
-            params={"schema": _text_artifact("public")},
+            inputs={"schema": _text_artifact("public")},
         )
         result = evaluate_rules(
             parse_rules(PARAM_RULES), "step-ingress",
@@ -185,7 +185,7 @@ class TestStepIngressWithParams:
     def test_allow_different_capability(self):
         step = ExecutionPlanStep(
             step_id="s1", capability="text-gen",
-            params={"schema": _text_artifact("hr_payroll")},
+            inputs={"schema": _text_artifact("hr_payroll")},
         )
         result = evaluate_rules(
             parse_rules(PARAM_RULES), "step-ingress",
@@ -196,7 +196,7 @@ class TestStepIngressWithParams:
     def test_bare_string_param_rejected(self):
         step = ExecutionPlanStep(
             step_id="s1", capability="x",
-            params={"schema": "hr_payroll"},
+            inputs={"schema": "hr_payroll"},
         )
         import pytest
         with pytest.raises(ValueError, match="Bare string param"):
@@ -205,7 +205,7 @@ class TestStepIngressWithParams:
     def test_ref_param_in_graph(self):
         step = ExecutionPlanStep(
             step_id="s1", capability="x",
-            params={"query": "ref:step-0:query-spec"},
+            inputs={"query": "ref:step-0:query-spec"},
         )
         g = build_eval_graph("step-ingress", None, step, None)
         param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.param))
@@ -217,7 +217,7 @@ class TestStepIngressWithParams:
     def test_input_param_in_graph(self):
         step = ExecutionPlanStep(
             step_id="s1", capability="x",
-            params={"question": "input:user-question"},
+            inputs={"question": "input:user-question"},
         )
         g = build_eval_graph("step-ingress", None, step, None)
         param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.param))
@@ -230,7 +230,7 @@ class TestStepIngressWithParams:
         from rdflib import RDF
         step = ExecutionPlanStep(
             step_id="s1", capability="x",
-            params={
+            inputs={
                 "schema": _text_artifact("hr_payroll"),
                 "question": _text_artifact("show employees"),
             },

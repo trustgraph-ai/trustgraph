@@ -107,7 +107,7 @@ class TestDeliverInputsPortBased:
             run_id="r1", step_id="s1",
             capability="test",
             port="query",
-            params=json.dumps({"artifact": {"text": "hello"}}),
+            inputs=json.dumps({"artifact": {"text": "hello"}}),
             is_final=True,
         )
 
@@ -126,7 +126,7 @@ class TestDeliverInputsPortBased:
             run_id="r1", step_id="s1",
             capability="test",
             port="query",
-            params=json.dumps({"artifact": {"text": "hello"}}),
+            inputs=json.dumps({"artifact": {"text": "hello"}}),
             is_final=True,
         ))
         await svc.on_request(msg1)
@@ -151,7 +151,7 @@ class TestDeliverInputsFlatFormat:
         request = RemoteActionRequest(
             run_id="r1", step_id="s1",
             capability="test",
-            params=json.dumps({
+            inputs=json.dumps({
                 "query": {
                     "artifact": {"text": "flat input"},
                 },
@@ -175,7 +175,7 @@ class TestDefaultBufferingProcess:
             run_id="r1", step_id="s1",
             capability="test",
             port="query",
-            params=json.dumps({"artifact": {"text": "test"}}),
+            inputs=json.dumps({"artifact": {"text": "test"}}),
             is_final=True,
         ))
         await svc.on_request(msg1)
@@ -212,7 +212,7 @@ class TestDefaultBufferingProcess:
             run_id="r1", step_id="s1",
             capability="test",
             port="query",
-            params=json.dumps({"artifact": {"text": "x"}}),
+            inputs=json.dumps({"artifact": {"text": "x"}}),
             is_final=True,
         ))
         await svc.on_request(msg1)
@@ -241,7 +241,7 @@ class TestStreamingOverride:
             run_id="r1", step_id="s1",
             capability="test",
             port="data",
-            params=json.dumps({
+            inputs=json.dumps({
                 "artifact": {"columns": columns, "rows": rows},
             }),
             is_final=True,
@@ -291,7 +291,7 @@ class TestMultipleInvocations:
                 run_id=rid, step_id="s1",
                 capability="test",
                 port="query",
-                params=json.dumps({"artifact": {"text": rid}}),
+                inputs=json.dumps({"artifact": {"text": rid}}),
                 is_final=True,
             ))
             await svc.on_request(msg1)
@@ -326,7 +326,7 @@ class TestErrorHandling:
             run_id="r1", step_id="s1",
             capability="test",
             port="query",
-            params=json.dumps({"artifact": {"text": "x"}}),
+            inputs=json.dumps({"artifact": {"text": "x"}}),
             is_final=True,
         ))
         await svc.on_request(msg1)
@@ -367,7 +367,7 @@ class TestUserContext:
             run_id="r1", step_id="s1",
             capability="test",
             port="query",
-            params=json.dumps({"artifact": {"text": "hello"}}),
+            inputs=json.dumps({"artifact": {"text": "hello"}}),
             user_context=uc,
             is_final=True,
         )
@@ -386,7 +386,7 @@ class TestUserContext:
             run_id="r1", step_id="s1",
             capability="test",
             port="query",
-            params=json.dumps({"artifact": {"text": "hello"}}),
+            inputs=json.dumps({"artifact": {"text": "hello"}}),
             is_final=True,
         )))
 
@@ -403,7 +403,7 @@ class TestTimeout:
             run_id="r1", step_id="s1",
             capability="test",
             port="query",
-            params=json.dumps({"artifact": {"text": "x"}}),
+            inputs=json.dumps({"artifact": {"text": "x"}}),
             is_final=True,
         ))
         await svc.on_request(msg)

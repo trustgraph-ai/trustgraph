@@ -125,7 +125,7 @@ class TestPrepareCapabilitiesFixedParams:
                 ],
                 outputs=[],
                 **{
-                    "fixed-params": {"id": "my-template"},
+                    "fixed-inputs": {"id": "my-template"},
                 },
             ),
         }
@@ -171,7 +171,7 @@ class TestParsePlanFixedParams:
                 ],
                 outputs=[{"port": "response", "artifact_type": "TextBlobArtifact"}],
                 **{
-                    "fixed-params": {"id": "describe-person"},
+                    "fixed-inputs": {"id": "describe-person"},
                 },
             ),
         }
@@ -181,13 +181,13 @@ class TestParsePlanFixedParams:
                 "step-id": "1",
                 "capability": "prompt",
                 "depends-on": [],
-                "params": {"variables": "some text"},
+                "inputs": {"variables": "some text"},
             },
         ]
         steps = self.processor.parse_plan(raw, caps)
 
-        assert steps[0].params["id"]["artifact"]["text"] == "describe-person"
-        assert steps[0].params["id"]["artifact-type"] == "TextBlobArtifact"
+        assert steps[0].inputs["id"]["artifact"]["text"] == "describe-person"
+        assert steps[0].inputs["id"]["artifact-type"] == "TextBlobArtifact"
 
     def test_fixed_params_do_not_override_explicit(self):
         caps = {
@@ -199,7 +199,7 @@ class TestParsePlanFixedParams:
                 ],
                 outputs=[{"port": "response", "artifact_type": "TextBlobArtifact"}],
                 **{
-                    "fixed-params": {"id": "default-template"},
+                    "fixed-inputs": {"id": "default-template"},
                 },
             ),
         }
@@ -209,7 +209,7 @@ class TestParsePlanFixedParams:
                 "step-id": "1",
                 "capability": "prompt",
                 "depends-on": [],
-                "params": {
+                "inputs": {
                     "id": "custom-template",
                     "variables": "data",
                 },
@@ -219,7 +219,7 @@ class TestParsePlanFixedParams:
 
         # Fixed params are injected after LLM params, so they override.
         # This is intentional — fixed means fixed.
-        assert steps[0].params["id"]["artifact"]["text"] == "default-template"
+        assert steps[0].inputs["id"]["artifact"]["text"] == "default-template"
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +254,7 @@ class TestParsePlanTransforms:
                 "step-id": "1",
                 "capability": "extract",
                 "depends-on": [],
-                "params": {"state": "some text"},
+                "inputs": {"state": "some text"},
             },
         ]
         steps = self.processor.parse_plan(raw, caps)
@@ -286,7 +286,7 @@ class TestParsePlanTransforms:
                 "step-id": "1",
                 "capability": "merge",
                 "depends-on": [],
-                "params": {"data": "placeholder"},
+                "inputs": {"data": "placeholder"},
             },
         ]
         steps = self.processor.parse_plan(raw, caps)
@@ -307,7 +307,7 @@ class TestParsePlanTransforms:
                 "step-id": "1",
                 "capability": "simple",
                 "depends-on": [],
-                "params": {"in": "data"},
+                "inputs": {"in": "data"},
             },
         ]
         steps = self.processor.parse_plan(raw, caps)
