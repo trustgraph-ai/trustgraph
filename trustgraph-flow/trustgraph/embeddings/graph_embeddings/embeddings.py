@@ -76,6 +76,7 @@ class Processor(FlowProcessor):
                     chunk_id=entity.chunk_id,
                     rdf_type=entity.rdf_type,
                     attributes=entity.attributes,
+                    context=entity.context,
                 )
                 for entity, vector in zip(v.entities, all_vectors)
             ]

@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from unittest import IsolatedAsyncioTestCase
 
 # Import the service under test
+from trustgraph.base.vector_id import point_id
+from trustgraph.schema import ChunkEmbeddings, DocumentEmbeddings, Metadata
 from trustgraph.storage.doc_embeddings.qdrant.write import Processor
 
 
@@ -60,15 +62,12 @@ class TestQdrantDocEmbeddingsStorage(IsolatedAsyncioTestCase):
         mock_qdrant_client.assert_called_once_with(url='http://localhost:6333', api_key=None)
 
     @patch('trustgraph.storage.doc_embeddings.qdrant.write.QdrantClient')
-    @patch('trustgraph.storage.doc_embeddings.qdrant.write.uuid')
-    async def test_store_document_embeddings_basic(self, mock_uuid, mock_qdrant_client):
+    async def test_store_document_embeddings_basic(self, mock_qdrant_client):
         """Test storing document embeddings with basic message"""
         # Arrange
         mock_qdrant_instance = MagicMock()
         mock_qdrant_instance.collection_exists.return_value = True  # Collection already exists
         mock_qdrant_client.return_value = mock_qdrant_instance
-        mock_uuid.uuid4.return_value = MagicMock()
-        mock_uuid.uuid4.return_value.__str__ = MagicMock(return_value='test-uuid-123')
 
         config = {
             'store_uri': 'http://localhost:6333',
@@ -113,15 +112,12 @@ class TestQdrantDocEmbeddingsStorage(IsolatedAsyncioTestCase):
         assert point.payload['chunk_id'] == 'doc/c1'
 
     @patch('trustgraph.storage.doc_embeddings.qdrant.write.QdrantClient')
-    @patch('trustgraph.storage.doc_embeddings.qdrant.write.uuid')
-    async def test_store_document_embeddings_multiple_chunks(self, mock_uuid, mock_qdrant_client):
+    async def test_store_document_embeddings_multiple_chunks(self, mock_qdrant_client):
         """Test storing document embeddings with multiple chunks"""
         # Arrange
         mock_qdrant_instance = MagicMock()
         mock_qdrant_instance.collection_exists.return_value = True
         mock_qdrant_client.return_value = mock_qdrant_instance
-        mock_uuid.uuid4.return_value = MagicMock()
-        mock_uuid.uuid4.return_value.__str__ = MagicMock(return_value='test-uuid')
 
         config = {
             'store_uri': 'http://localhost:6333',
@@ -172,15 +168,12 @@ class TestQdrantDocEmbeddingsStorage(IsolatedAsyncioTestCase):
         assert second_point.payload['chunk_id'] == 'doc/c2'
 
     @patch('trustgraph.storage.doc_embeddings.qdrant.write.QdrantClient')
-    @patch('trustgraph.storage.doc_embeddings.qdrant.write.uuid')
-    async def test_store_document_embeddings_multiple_chunks(self, mock_uuid, mock_qdrant_client):
+    async def test_store_document_embeddings_multiple_chunks(self, mock_qdrant_client):
         """Test storing document embeddings with multiple chunks"""
         # Arrange
         mock_qdrant_instance = MagicMock()
         mock_qdrant_instance.collection_exists.return_value = True
         mock_qdrant_client.return_value = mock_qdrant_instance
-        mock_uuid.uuid4.return_value = MagicMock()
-        mock_uuid.uuid4.return_value.__str__ = MagicMock(return_value='test-uuid')
 
         config = {
             'store_uri': 'http://localhost:6333',
@@ -270,15 +263,12 @@ class TestQdrantDocEmbeddingsStorage(IsolatedAsyncioTestCase):
         mock_qdrant_instance.collection_exists.assert_not_called()
 
     @patch('trustgraph.storage.doc_embeddings.qdrant.write.QdrantClient')
-    @patch('trustgraph.storage.doc_embeddings.qdrant.write.uuid')
-    async def test_collection_creation_when_not_exists(self, mock_uuid, mock_qdrant_client):
+    async def test_collection_creation_when_not_exists(self, mock_qdrant_client):
         """Test that writing to non-existent collection creates it lazily"""
         # Arrange
         mock_qdrant_instance = MagicMock()
         mock_qdrant_instance.collection_exists.return_value = False  # Collection doesn't exist
         mock_qdrant_client.return_value = mock_qdrant_instance
-        mock_uuid.uuid4.return_value = MagicMock()
-        mock_uuid.uuid4.return_value.__str__ = MagicMock(return_value='test-uuid')
 
         config = {
             'store_uri': 'http://localhost:6333',
@@ -319,8 +309,7 @@ class TestQdrantDocEmbeddingsStorage(IsolatedAsyncioTestCase):
         mock_qdrant_instance.upsert.assert_called_once()
 
     @patch('trustgraph.storage.doc_embeddings.qdrant.write.QdrantClient')
-    @patch('trustgraph.storage.doc_embeddings.qdrant.write.uuid')
-    async def test_collection_creation_exception(self, mock_uuid, mock_qdrant_client):
+    async def test_collection_creation_exception(self, mock_qdrant_client):
         """Test that collection creation errors are propagated"""
         # Arrange
         mock_qdrant_instance = MagicMock()
@@ -328,8 +317,6 @@ class TestQdrantDocEmbeddingsStorage(IsolatedAsyncioTestCase):
         # Simulate creation failure
         mock_qdrant_instance.create_collection.side_effect = Exception("Connection error")
         mock_qdrant_client.return_value = mock_qdrant_instance
-        mock_uuid.uuid4.return_value = MagicMock()
-        mock_uuid.uuid4.return_value.__str__ = MagicMock(return_value='test-uuid')
 
         config = {
             'store_uri': 'http://localhost:6333',
@@ -358,15 +345,12 @@ class TestQdrantDocEmbeddingsStorage(IsolatedAsyncioTestCase):
             await processor.store_document_embeddings('error_user', mock_message)
 
     @patch('trustgraph.storage.doc_embeddings.qdrant.write.QdrantClient')
-    @patch('trustgraph.storage.doc_embeddings.qdrant.write.uuid')
-    async def test_collection_validation_on_write(self, mock_uuid, mock_qdrant_client):
+    async def test_collection_validation_on_write(self, mock_qdrant_client):
         """Test collection validation checks collection exists before writing"""
         # Arrange
         mock_qdrant_instance = MagicMock()
         mock_qdrant_instance.collection_exists.return_value = True
         mock_qdrant_client.return_value = mock_qdrant_instance
-        mock_uuid.uuid4.return_value = MagicMock()
-        mock_uuid.uuid4.return_value.__str__ = MagicMock(return_value='test-uuid')
 
         config = {
             'store_uri': 'http://localhost:6333',
@@ -420,15 +404,12 @@ class TestQdrantDocEmbeddingsStorage(IsolatedAsyncioTestCase):
         mock_qdrant_instance.upsert.assert_called_once()
 
     @patch('trustgraph.storage.doc_embeddings.qdrant.write.QdrantClient')
-    @patch('trustgraph.storage.doc_embeddings.qdrant.write.uuid')
-    async def test_different_dimensions_different_collections(self, mock_uuid, mock_qdrant_client):
+    async def test_different_dimensions_different_collections(self, mock_qdrant_client):
         """Test that different vector dimensions create different collections"""
         # Arrange
         mock_qdrant_instance = MagicMock()
         mock_qdrant_instance.collection_exists.return_value = True
         mock_qdrant_client.return_value = mock_qdrant_instance
-        mock_uuid.uuid4.return_value = MagicMock()
-        mock_uuid.uuid4.return_value.__str__ = MagicMock(return_value='test-uuid')
 
         config = {
             'store_uri': 'http://localhost:6333',
@@ -493,15 +474,12 @@ class TestQdrantDocEmbeddingsStorage(IsolatedAsyncioTestCase):
         assert mock_parser.add_argument.call_count >= 2  # At least store-uri and api-key
 
     @patch('trustgraph.storage.doc_embeddings.qdrant.write.QdrantClient')
-    @patch('trustgraph.storage.doc_embeddings.qdrant.write.uuid')
-    async def test_chunk_id_with_special_characters(self, mock_uuid, mock_qdrant_client):
+    async def test_chunk_id_with_special_characters(self, mock_qdrant_client):
         """Test storing chunk_id with special characters (URIs)"""
         # Arrange
         mock_qdrant_instance = MagicMock()
         mock_qdrant_instance.collection_exists.return_value = True
         mock_qdrant_client.return_value = mock_qdrant_instance
-        mock_uuid.uuid4.return_value = MagicMock()
-        mock_uuid.uuid4.return_value.__str__ = MagicMock(return_value='test-uuid')
 
         config = {
             'store_uri': 'http://localhost:6333',
@@ -533,6 +511,39 @@ class TestQdrantDocEmbeddingsStorage(IsolatedAsyncioTestCase):
         upsert_call_args = mock_qdrant_instance.upsert.call_args
         point = upsert_call_args[1]['points'][0]
         assert point.payload['chunk_id'] == 'https://trustgraph.ai/doc/my-document/p1/c3'
+
+    @patch('trustgraph.storage.doc_embeddings.qdrant.write.QdrantClient')
+    async def test_deterministic_point_id_from_chunk_id(self, mock_qdrant_client):
+        """Document embedding point IDs are deterministic from chunk_id."""
+        mock_qdrant_instance = MagicMock()
+        mock_qdrant_instance.collection_exists.return_value = True
+        mock_qdrant_client.return_value = mock_qdrant_instance
+
+        processor = Processor(
+            store_uri='http://localhost:6333',
+            api_key='test-api-key',
+            taskgroup=AsyncMock(),
+            id='test-doc-qdrant-processor',
+        )
+        processor.known_collections[('ws', 'col')] = {}
+
+        def make_msg(chunk_id, vec=(0.1, 0.2)):
+            return DocumentEmbeddings(
+                metadata=Metadata(id=chunk_id, root='doc-1', collection='col'),
+                chunks=[ChunkEmbeddings(chunk_id=chunk_id, vector=list(vec))],
+            )
+
+        await processor.store_document_embeddings('ws', make_msg('doc-1/c1', (0.1, 0.2)))
+        await processor.store_document_embeddings('ws', make_msg('doc-1/c1', (0.3, 0.4)))
+        await processor.store_document_embeddings('ws', make_msg('doc-1/c2'))
+
+        ids = [
+            call[1]['points'][0].id
+            for call in mock_qdrant_instance.upsert.call_args_list
+        ]
+        assert ids[0] == ids[1] == point_id('doc-1/c1')
+        assert ids[2] == point_id('doc-1/c2')
+        assert ids[2] != ids[0]
 
 
 if __name__ == '__main__':

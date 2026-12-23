@@ -17,6 +17,8 @@ class EntityEmbeddings:
     chunk_id: str = ""
     rdf_type: list[str] = field(default_factory=list)
     attributes: dict[str, str | list[str]] = field(default_factory=dict)
+    # Text that was embedded (used for deterministic vector point IDs)
+    context: str = ""
 
 # This is a 'batching' mechanism for the above data
 @dataclass
