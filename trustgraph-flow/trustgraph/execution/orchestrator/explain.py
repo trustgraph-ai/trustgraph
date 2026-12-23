@@ -28,6 +28,7 @@ TG_STEP_ORDER = TG + "stepOrder"
 TG_DEPENDS_ON = TG + "dependsOn"
 TG_STATUS = TG + "status"
 TG_PROCESSED = TG + "processed"
+TG_REASONING = TG + "reasoning"
 
 TG_EXEC_POL = "https://trustgraph.ai/ontology/exec-pol/"
 TG_POLICY_ACTION = TG_EXEC_POL + "PolicyAction"
@@ -86,7 +87,7 @@ def build_run_triples(run_id, goal):
     ]
 
 
-def build_plan_triples(run_uri, plan_id, steps):
+def build_plan_triples(run_uri, plan_id, steps, reasoning=""):
     plan_uri = f"urn:tg:plan:{plan_id}"
 
     step_nodes = []
@@ -120,6 +121,9 @@ def build_plan_triples(run_uri, plan_id, steps):
         PROV_STARTED_AT_TIME: [_literal(_now())],
         TG_PLAN_STEP: [_iri(uri) for uri in step_uris.values()],
     }
+
+    if reasoning:
+        plan_node[TG_REASONING] = [_literal(reasoning)]
 
     return plan_uri, step_uris, [plan_node] + step_nodes
 

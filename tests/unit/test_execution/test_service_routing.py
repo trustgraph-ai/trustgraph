@@ -85,7 +85,7 @@ class TestBundledDelivery:
         flow = make_flow()
         request = ActionRequest(
             run_id="r1", step_id="s1", capability="echo",
-            params=json.dumps({
+            inputs=json.dumps({
                 "q": {
                     "artifact-type": "TextBlobArtifact",
                     "artifact": {"text": "hello"},
@@ -109,7 +109,7 @@ class TestBundledDelivery:
         flow = make_flow()
         request = ActionRequest(
             run_id="r1", step_id="s1", capability="optional",
-            params=json.dumps({
+            inputs=json.dumps({
                 "a": {
                     "artifact-type": "TextBlobArtifact",
                     "artifact": {"text": "first"},
@@ -140,7 +140,7 @@ class TestStreamingDelivery:
 
         request = ActionRequest(
             run_id="r1", step_id="s1", capability="echo",
-            params=json.dumps({"text": "hello"}),
+            inputs=json.dumps({"text": "hello"}),
             port="q", is_final=True, inputs_complete=True,
         )
 
@@ -157,7 +157,7 @@ class TestStreamingDelivery:
 
         request = ActionRequest(
             run_id="r1", step_id="s1", capability="optional",
-            params=json.dumps({"text": "hello"}),
+            inputs=json.dumps({"text": "hello"}),
             port="a", is_final=True, inputs_complete=False,
         )
 
@@ -174,7 +174,7 @@ class TestUnknownCapability:
         flow = make_flow()
         request = ActionRequest(
             run_id="r1", step_id="s1", capability="nonexistent",
-            params="{}",
+            inputs="{}",
         )
 
         await processor.on_message(make_msg(request), None, flow)
@@ -194,7 +194,7 @@ class TestTeardown:
         flow = make_flow()
         request = ActionRequest(
             run_id="r1", step_id="s1", capability="echo",
-            params=json.dumps({
+            inputs=json.dumps({
                 "q": {
                     "artifact-type": "TextBlobArtifact",
                     "artifact": {"text": "done"},
@@ -223,7 +223,7 @@ class TestTeardown:
 
         request = ActionRequest(
             run_id="r1", step_id="s1", capability="broken",
-            params=json.dumps({
+            inputs=json.dumps({
                 "q": {"artifact-type": "X", "artifact": {"v": 1}},
             }),
         )

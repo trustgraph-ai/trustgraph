@@ -361,7 +361,7 @@ class Processor(FlowProcessor):
                         capability=s.get("capability", ""),
                         action=s.get("action", ""),
                         depends_on=s.get("depends-on", []),
-                        params=s.get("params", {}),
+                        inputs=s.get("inputs", {}),
                     )
                     for s in steps
                 ],
@@ -465,7 +465,7 @@ class Processor(FlowProcessor):
                         capability=s.get("capability", ""),
                         action=s.get("action", ""),
                         depends_on=s.get("depends-on", []),
-                        params=s.get("params", {}),
+                        inputs=s.get("inputs", {}),
                     )
                     for s in steps
                 ],
@@ -568,7 +568,7 @@ class Processor(FlowProcessor):
                 "capability": s.capability,
                 "action": s.action,
                 "depends-on": s.depends_on,
-                "params": s.params,
+                "inputs": s.inputs,
                 "outputs": s.outputs,
             }
             if s.output_transforms:
@@ -589,6 +589,7 @@ class Processor(FlowProcessor):
             run_id, plan_id, response_id, steps, flow,
             request.user_context, bindings=bindings,
             plan_outputs=plan_outputs, goal=request.goal,
+            reasoning=plan.reasoning,
         )
 
         duration = time.monotonic() - t0
@@ -599,6 +600,7 @@ class Processor(FlowProcessor):
     async def _execute_plan(
         self, run_id, plan_id, response_id, steps, flow,
         user_context, bindings=None, plan_outputs=None, goal="",
+        reasoning="",
     ):
 
         step_map = {s["step-id"]: s for s in steps}
@@ -651,7 +653,7 @@ class Processor(FlowProcessor):
                         sid, real_port, field_name,
                     )
 
-            for port, value in step.get("params", {}).items():
+            for port, value in step.get("inputs", {}).items():
                 if isinstance(value, str) and value.startswith("ref:"):
                     parts = value[4:].split(":", 1)
                     if len(parts) != 2:
@@ -920,7 +922,7 @@ class Processor(FlowProcessor):
                     step=ExecutionPlanStep(
                         step_id=step_id,
                         capability=capability,
-                        params=dict(literal_params[step_id]),
+                        inputs=dict(literal_params[step_id]),
                     ),
                     user_context=user_context,
                 )
@@ -1456,7 +1458,7 @@ class Processor(FlowProcessor):
 
         run_uri, run_triples = build_run_triples(run_id, goal)
         plan_uri, planned_step_uris, plan_triples = (
-            build_plan_triples(run_uri, plan_id, steps)
+            build_plan_triples(run_uri, plan_id, steps, reasoning)
         )
         await send_explain(
             run_triples + plan_triples,

@@ -114,7 +114,7 @@ def main():
 
             table = []
             for s in steps:
-                params = s.get("params", {})
+                params = s.get("inputs", {})
                 param_summary = []
                 for k, v in params.items():
                     if isinstance(v, str):

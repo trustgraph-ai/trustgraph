@@ -173,15 +173,15 @@ class RemoteActionService(AsyncProcessor):
     async def _deliver_inputs(self, invocation, request):
 
         if request.port:
-            params = (
-                json.loads(request.params) if request.params
+            inputs = (
+                json.loads(request.inputs) if request.inputs
                 else None
             )
             artifact = None
-            if isinstance(params, dict) and "artifact" in params:
-                artifact = params["artifact"]
-            elif params is not None:
-                artifact = params
+            if isinstance(inputs, dict) and "artifact" in inputs:
+                artifact = inputs["artifact"]
+            elif inputs is not None:
+                artifact = inputs
 
             invocation._mark_input(request.port, request.is_final)
             await self.on_input(
@@ -189,10 +189,10 @@ class RemoteActionService(AsyncProcessor):
                 request.is_final,
             )
 
-        elif request.params:
-            params = json.loads(request.params)
+        elif request.inputs:
+            inputs = json.loads(request.inputs)
 
-            for port_name, entry in params.items():
+            for port_name, entry in inputs.items():
                 if isinstance(entry, dict) and "artifact" in entry:
                     artifact = entry["artifact"]
                 else:

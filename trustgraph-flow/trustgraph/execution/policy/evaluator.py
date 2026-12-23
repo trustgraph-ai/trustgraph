@@ -264,7 +264,7 @@ def _add_plan_step(g, plan_iri, step, index):
         g.add((step_node, TG_EXEC.action, Literal(step.action)))
     for dep in step.depends_on:
         g.add((step_node, TG_EXEC.dependsOn, Literal(dep)))
-    for key, value in step.params.items():
+    for key, value in step.inputs.items():
         _add_param_value(g, step_node, key, value)
 
 
@@ -302,7 +302,7 @@ def _build_step_subject(g, step):
             ))
     for dep in step.depends_on:
         g.add((SUBJECT_IRI, TG_EXEC.dependsOn, Literal(dep)))
-    for key, value in step.params.items():
+    for key, value in step.inputs.items():
         _add_param_value(g, SUBJECT_IRI, key, value)
 
 

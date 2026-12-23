@@ -25,7 +25,7 @@ class TestActionRequestTranslator:
             "run-id": "r1",
             "step-id": "s1",
             "capability": "echo",
-            "params": {"q": {"artifact-type": "X", "artifact": {}}},
+            "inputs": {"q": {"artifact-type": "X", "artifact": {}}},
         }
         req = self.t.decode(data)
         assert req.run_id == "r1"
@@ -39,7 +39,7 @@ class TestActionRequestTranslator:
             "run-id": "r1",
             "step-id": "s1",
             "capability": "echo",
-            "params": {},
+            "inputs": {},
             "is-final": True,
             "port": "goal",
             "inputs-complete": True,
@@ -52,7 +52,7 @@ class TestActionRequestTranslator:
     def test_encode_basic(self):
         req = ActionRequest(
             run_id="r1", step_id="s1", capability="echo",
-            params=json.dumps({"q": "v"}),
+            inputs=json.dumps({"q": "v"}),
         )
         data = self.t.encode(req)
         assert data["run-id"] == "r1"
@@ -63,7 +63,7 @@ class TestActionRequestTranslator:
     def test_encode_with_streaming_fields(self):
         req = ActionRequest(
             run_id="r1", step_id="s1", capability="echo",
-            params=json.dumps({}),
+            inputs=json.dumps({}),
             is_final=True, port="data", inputs_complete=True,
         )
         data = self.t.encode(req)
@@ -74,7 +74,7 @@ class TestActionRequestTranslator:
     def test_roundtrip(self):
         req = ActionRequest(
             run_id="r1", step_id="s1", capability="x",
-            params=json.dumps({"k": "v"}),
+            inputs=json.dumps({"k": "v"}),
             is_final=True, port="p", inputs_complete=True,
         )
         data = self.t.encode(req)

@@ -205,7 +205,7 @@ class TestValidatorRefTypeChecking:
                 step_id="1",
                 capability="extract",
                 action="field-extraction",
-                params={"state": {"artifact-type": "TextBlobArtifact", "artifact": {"text": "data"}}},
+                inputs={"state": {"artifact-type": "TextBlobArtifact", "artifact": {"text": "data"}}},
                 output_transforms={
                     "extracted": {"mapping": {"name": "$.answers.name.[0]"}},
                 },
@@ -215,7 +215,7 @@ class TestValidatorRefTypeChecking:
                 capability="prompt",
                 action="prompt",
                 depends_on=["1"],
-                params={"variables": "ref:1:extracted"},
+                inputs={"variables": "ref:1:extracted"},
             ),
         ]
 
@@ -247,12 +247,12 @@ class TestValidatorRefTypeChecking:
             ExecutionPlanStep(
                 step_id="1",
                 capability="source",
-                params={},
+                inputs={},
             ),
             ExecutionPlanStep(
                 step_id="2",
                 capability="sink",
-                params={"data": "ref:1:out"},
+                inputs={"data": "ref:1:out"},
             ),
         ]
 

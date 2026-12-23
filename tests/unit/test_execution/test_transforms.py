@@ -367,18 +367,18 @@ class TestOrchestratorInputTransformDelivery:
             {
                 "step-id": "s1",
                 "capability": "get-name",
-                "params": {},
+                "inputs": {},
             },
             {
                 "step-id": "s2",
                 "capability": "get-age",
-                "params": {},
+                "inputs": {},
             },
             {
                 "step-id": "s3",
                 "capability": "merge-consumer",
                 "depends-on": ["s1", "s2"],
-                "params": {
+                "inputs": {
                     "vp-name": "ref:s1:out",
                     "vp-age": "ref:s2:out",
                 },
@@ -441,7 +441,7 @@ class TestOrchestratorInputTransformDelivery:
             {
                 "step-id": "s1",
                 "capability": "merge-consumer",
-                "params": {
+                "inputs": {
                     "name": {
                         "artifact-type": "SimpleRecordArtifact",
                         "artifact": {"name": "Alice"},
@@ -488,13 +488,13 @@ class TestOrchestratorInputTransformDelivery:
             {
                 "step-id": "s1",
                 "capability": "get-location",
-                "params": {},
+                "inputs": {},
             },
             {
                 "step-id": "s2",
                 "capability": "location-consumer",
                 "depends-on": ["s1"],
-                "params": {
+                "inputs": {
                     "vp-loc": "ref:s1:out",
                 },
                 "input-transforms": {

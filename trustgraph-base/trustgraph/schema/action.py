@@ -14,7 +14,7 @@ class ActionRequest:
     run_id: str = ""
     step_id: str = ""
     capability: str = ""
-    params: str = ""
+    inputs: str = ""
     user_context: UserContext | None = None
     is_final: bool = False
     port: str = ""
