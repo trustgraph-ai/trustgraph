@@ -238,11 +238,14 @@ class TestGraphEmbeddingsNullProtection:
 
         msg = MagicMock()
         msg.metadata.collection = "col1"
+        msg.metadata.root = "doc-1"
+        msg.metadata.id = "c1"
 
         entity = MagicMock()
         entity.entity = Term(type=IRI, iri="http://example.org/Alice")
         entity.vector = [0.1, 0.2, 0.3]
         entity.chunk_id = "c1"
+        entity.context = "Alice"
         msg.entities = [entity]
 
         await proc.store_graph_embeddings("user1", msg)
@@ -264,11 +267,14 @@ class TestGraphEmbeddingsNullProtection:
 
         msg = MagicMock()
         msg.metadata.collection = "graphs"
+        msg.metadata.root = ""
+        msg.metadata.id = ""
 
         entity = MagicMock()
         entity.entity = Term(type=IRI, iri="http://example.org/x")
         entity.vector = [0.0] * 768
         entity.chunk_id = ""
+        entity.context = ""
         msg.entities = [entity]
 
         await proc.store_graph_embeddings("alice", msg)
