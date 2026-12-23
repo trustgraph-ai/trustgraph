@@ -198,6 +198,10 @@ class AsyncRabbitMQBackend:
     ) -> AsyncBackendConsumer:
         exchange_name, cls, durable = self._parse_topic(topic)
 
+        prefetch_count = options.get("prefetch_count", 1)
+        if prefetch_count < 1:
+            raise ValueError("prefetch_count must be positive")
+
         connection = await self._ensure_connection()
         channel = await connection.channel()
 
@@ -207,7 +211,7 @@ class AsyncRabbitMQBackend:
             durable=True,
         )
 
-        await channel.set_qos(prefetch_count=1)
+        await channel.set_qos(prefetch_count=prefetch_count)
 
         if cls in ('response', 'notify'):
             queue = await channel.declare_queue(

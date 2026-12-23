@@ -87,12 +87,7 @@ class ReceiverPool:
     async def stop(self, drain_timeout: float = 5.0):
         self.running = False
 
-        for reg in list(self.registrations):
-            try:
-                await reg.backend_consumer.close()
-            except BaseException as e:
-                logger.warning(f"Error closing consumer: {e}")
-
+        # Stop dispatch before closing channels and releasing unacked deliveries.
         for reg in list(self.registrations):
             reg.receiver_task.cancel()
         for reg in list(self.registrations):
@@ -100,6 +95,12 @@ class ReceiverPool:
                 await reg.receiver_task
             except BaseException:
                 pass
+
+        for reg in list(self.registrations):
+            try:
+                await reg.backend_consumer.close()
+            except BaseException as e:
+                logger.warning(f"Error closing consumer: {e}")
 
         for reg in self.registrations:
             if reg.metrics:
@@ -141,12 +142,15 @@ class ReceiverPool:
         handler: Callable[..., Awaitable[None]],
         initial_position: str = 'latest',
         instrument: bool = True,
+        overlap_predicate: Callable[[Message], bool] | None = None,
+        **options,
     ) -> ConsumerRegistration:
         backend_consumer = await self.backend.create_consumer(
             topic=topic,
             subscription=subscription,
             schema=schema,
             initial_position=initial_position,
+            **options,
         )
 
         metrics = None
@@ -160,7 +164,9 @@ class ReceiverPool:
         instrumented = self._instrumented_handler(handler, metrics)
 
         receiver_task = asyncio.create_task(
-            self._receiver_loop(backend_consumer, instrumented),
+            self._receiver_loop(
+                backend_consumer, instrumented, overlap_predicate,
+            ),
             name=f"receiver-{topic}",
         )
 
@@ -202,16 +208,16 @@ class ReceiverPool:
         return wrapper
 
     async def remove_consumer(self, reg: ConsumerRegistration):
-        try:
-            await reg.backend_consumer.close()
-        except BaseException as e:
-            logger.warning(f"Error closing consumer for {reg.topic}: {e}")
-
         reg.receiver_task.cancel()
         try:
             await reg.receiver_task
         except (asyncio.CancelledError, Exception):
             pass
+
+        try:
+            await reg.backend_consumer.close()
+        except BaseException as e:
+            logger.warning(f"Error closing consumer for {reg.topic}: {e}")
 
         if reg in self.registrations:
             self.registrations.remove(reg)
@@ -224,12 +230,12 @@ class ReceiverPool:
     async def _receiver_loop(
         self, backend_consumer: AsyncBackendConsumer,
         handler: Callable[..., Awaitable[None]],
+        overlap_predicate: Callable[[Message], bool] | None = None,
     ):
         pending_acks: set[asyncio.Task] = set()
 
+        receive_task = asyncio.create_task(backend_consumer.receive())
         try:
-            receive_task = asyncio.create_task(backend_consumer.receive())
-
             while self.running:
                 wait_set = {receive_task} | pending_acks
                 done, _ = await asyncio.wait(
@@ -240,6 +246,19 @@ class ReceiverPool:
                 for task in done:
                     if task is receive_task:
                         msg = task.result()
+                        # Only consecutive eligible messages can overlap.
+                        # An exclusive delivery waits for earlier acks and
+                        # prevents any later dispatch until its own ack.
+                        exclusive = False
+                        if overlap_predicate is not None:
+                            try:
+                                exclusive = not overlap_predicate(msg)
+                            except Exception:
+                                # Let the handler process malformed messages in order.
+                                exclusive = True
+                        if exclusive and pending_acks:
+                            await asyncio.wait(pending_acks)
+
                         future = asyncio.get_event_loop().create_future()
                         await self.work_queue.put(
                             WorkItem(
@@ -256,6 +275,9 @@ class ReceiverPool:
                         )
                         pending_acks.add(ack_task)
 
+                        if exclusive:
+                            await ack_task
+
                         receive_task = asyncio.create_task(
                             backend_consumer.receive()
                         )
@@ -269,9 +291,6 @@ class ReceiverPool:
                             )
 
         except asyncio.CancelledError:
-            receive_task.cancel()
-            for task in pending_acks:
-                task.cancel()
             raise
         except BaseException as e:
             if not self.running:
@@ -279,6 +298,11 @@ class ReceiverPool:
             logger.error(
                 f"Receiver loop error: {e}", exc_info=True,
             )
+        finally:
+            receive_task.cancel()
+            for task in pending_acks:
+                task.cancel()
+            await asyncio.gather(receive_task, *pending_acks, return_exceptions=True)
 
     async def _await_and_ack(
         self, future: asyncio.Future, msg: Message,
@@ -307,13 +331,19 @@ class ReceiverPool:
                 except asyncio.TimeoutError:
                     continue
 
+                # Unregistering a consumer cancels its pending acknowledgements.
+                if not self.running or item.future.cancelled():
+                    continue
+
                 try:
                     await item.handler(item.message)
-                    item.future.set_result(None)
+                    if not item.future.cancelled():
+                        item.future.set_result(None)
                 except asyncio.CancelledError:
                     raise
                 except BaseException as e:
-                    item.future.set_exception(e)
+                    if not item.future.cancelled():
+                        item.future.set_exception(e)
 
         except asyncio.CancelledError:
             pass

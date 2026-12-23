@@ -13,6 +13,7 @@ from datetime import datetime
 
 from .. base import WorkspaceProcessor, RequestResponseClient
 from .. base import ConsumerMetrics, ProducerMetrics
+from .. base.async_rabbitmq_backend import AsyncRabbitMQBackend
 from .. base.cassandra_config import add_cassandra_args, resolve_cassandra_config
 
 from .. schema import LibrarianRequest, LibrarianResponse, Error
@@ -239,11 +240,30 @@ class Processor(WorkspaceProcessor):
                 message, None, None, workspace=workspace,
             )
 
+        lib_consumer_options = {}
+        if (
+            self.receiver_pool.concurrency > 1
+            and isinstance(self.async_backend, AsyncRabbitMQBackend)
+        ):
+            def can_overlap(message):
+                request = message.value()
+                return (
+                    request.operation == "stream-document"
+                    and bool(request.document_id)
+                    and bool(message.properties().get("id"))
+                )
+
+            lib_consumer_options = dict(
+                prefetch_count=self.receiver_pool.concurrency,
+                overlap_predicate=can_overlap,
+            )
+
         lib_consumer_reg = await self.receiver_pool.add_consumer(
             topic=lib_req_queue,
             subscription=self.id,
             schema=LibrarianRequest,
             handler=lib_handler,
+            **lib_consumer_options,
         )
 
         async def col_handler(message):
