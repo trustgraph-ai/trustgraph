@@ -563,7 +563,7 @@ def _eval_builtin(name, node, solution):
         now = datetime.now(timezone.utc)
         return Term(
             type=LITERAL,
-            value=now.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            value=now.isoformat(timespec="seconds"),
             datatype="http://www.w3.org/2001/XMLSchema#dateTime",
         )
 
