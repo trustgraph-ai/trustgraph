@@ -245,10 +245,27 @@ class TestClaudeProcessorSimple(IsolatedAsyncioTestCase):
         processor = Processor(**config)
 
         # Assert
-        assert processor.default_model == 'claude-3-5-sonnet-20240620'  # default_model
+        assert processor.default_model == 'claude-sonnet-4-6'  # default_model
         assert processor.temperature == 0.0  # default_temperature
         assert processor.max_output == 8192  # default_max_output
         mock_anthropic_class.assert_called_once_with(api_key='test-api-key')
+
+    def test_add_args_model_default_uses_default_model(self):
+        """CLI --model default and help text stay in sync with default_model"""
+        import argparse
+        from trustgraph.model.text_completion.claude.llm import default_model
+
+        parser = argparse.ArgumentParser()
+        Processor.add_args(parser)
+        args = parser.parse_args([])
+
+        assert default_model == 'claude-sonnet-4-6'
+        assert args.model == default_model
+        model_action = next(
+            action for action in parser._actions
+            if '--model' in action.option_strings
+        )
+        assert default_model in model_action.help
 
     @patch('trustgraph.model.text_completion.claude.llm.anthropic.Anthropic')
     @patch('trustgraph.base.async_processor.AsyncProcessor.__init__')
