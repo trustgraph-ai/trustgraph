@@ -3,12 +3,15 @@ Unit tests for trustgraph.model.text_completion.openai
 Following the same successful pattern as VertexAI and Ollama tests
 """
 
+import argparse
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from unittest import IsolatedAsyncioTestCase
 
 # Import the service under test
-from trustgraph.model.text_completion.openai.llm import Processor
+from trustgraph.model.text_completion.openai.llm import Processor, default_model
+from trustgraph.model.text_completion.openai.variants import get_variant
 from trustgraph.base import LlmResult
 from trustgraph.exceptions import TooManyRequests
 
@@ -250,7 +253,7 @@ class TestOpenAIProcessorSimple(IsolatedAsyncioTestCase):
         processor = Processor(**config)
 
         # Assert
-        assert processor.default_model == 'gpt-3.5-turbo'  # default_model
+        assert processor.default_model == 'gpt-5.6-terra'  # default_model
         assert processor.temperature == 0.0  # default_temperature
         assert processor.max_output == 4096  # default_max_output
         mock_openai_class.assert_called_once_with(base_url='https://api.openai.com/v1', api_key='test-api-key')
@@ -589,6 +592,57 @@ class TestOpenAIProcessorSimple(IsolatedAsyncioTestCase):
 
         assert call_kwargs['model'] == 'gpt-4'        # Should use processor default
         assert call_kwargs['temperature'] == 0.5      # Should use processor default
+
+
+def test_command_line_default_model_matches_processor_default():
+    parser = argparse.ArgumentParser()
+    with patch('trustgraph.base.llm_service.LlmService.add_args'):
+        Processor.add_args(parser)
+    assert parser.parse_args([]).model == default_model
+
+
+@pytest.mark.parametrize("model,effort", [
+    ("gpt-5.6-terra", "none"),
+    ("gpt-5.1", "none"),
+    # Do not all accept the "none" effort
+    ("gpt-5.4-pro", None),
+    ("gpt-5.1-codex", None),
+    ("gpt-5.1-chat-latest", None),
+    ("gpt-5", None),
+    ("gpt-5-mini", None),
+    ("o3", None),
+    # Do not reason
+    ("gpt-4o", None),
+    # Served by another provider through the same variant
+    ("claude-sonnet-4-5", None),
+])
+def test_thinking_off_sends_none_effort_only_where_accepted(model, effort):
+    processor = Processor.__new__(Processor)
+    processor.variant = get_variant("openai")
+    processor.max_output = 100
+    processor.thinking = "off"
+
+    kwargs = processor._build_kwargs(model, 0.0)
+
+    assert kwargs.get("reasoning_effort") == effort
+    assert kwargs["temperature"] == 0.0
+
+
+def test_thinking_level_is_kept_when_thinking_is_on():
+    processor = Processor.__new__(Processor)
+    processor.variant = get_variant("openai")
+    processor.max_output = 100
+    processor.thinking = "low"
+
+    kwargs = processor._build_kwargs("gpt-5.6-terra", 0.0)
+
+    assert kwargs["reasoning_effort"] == "low"
+    assert kwargs["temperature"] == 1.0
+
+
+def test_other_variants_do_not_send_none_effort():
+    for name in ("deepseek", "qwen", "mistral", "glm", "llama", "vllm"):
+        assert get_variant(name).thinking_off_kwargs("gpt-5.6-terra") == {}
 
 
 if __name__ == '__main__':
