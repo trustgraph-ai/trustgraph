@@ -35,16 +35,44 @@ from . cassandra_async import async_execute
 
 logger = logging.getLogger(__name__)
 
+LIBRARY_CHUNK_BODY_REPLICA_MAX_IN_FLIGHT_READS = 4
+CHUNK_BODY_REPLICA_IO_TIMEOUT = 1.0
+
+
+def validate_chunk_body_replica_buckets(value):
+    # The largest bucket index must fit Cassandra's signed int.
+    if type(value) is not int or not 0 <= value <= 2 ** 31:
+        raise ValueError("chunk_body_replica_buckets must be an integer from 0 to 2147483648")
+    return value
+
+
+def object_id_as_uuid(value):
+    if isinstance(value, uuid.UUID):
+        return value
+    if isinstance(value, str):
+        try:
+            return uuid.UUID(value)
+        except ValueError:
+            return None
+    return None
+
+
 class LibraryTableStore:
 
     def __init__(
             self,
             cassandra_host, cassandra_username, cassandra_password, keyspace,
-            replication_factor=1,
+            replication_factor=1, chunk_body_replica_buckets=0,
     ):
 
         self.keyspace = keyspace
         self.replication_factor = replication_factor
+        self.chunk_body_replica_buckets = validate_chunk_body_replica_buckets(
+            chunk_body_replica_buckets
+        )
+        self.chunk_body_replica_read_budget = asyncio.Semaphore(
+            LIBRARY_CHUNK_BODY_REPLICA_MAX_IN_FLIGHT_READS
+        )
 
         logger.info("Connecting to Cassandra...")
 
@@ -164,6 +192,19 @@ class LibraryTableStore:
             CREATE INDEX IF NOT EXISTS upload_session_workspace
             ON upload_session (workspace)
         """);
+
+        if self._chunk_body_replicas_enabled():
+            logger.debug("chunk_body_replica table...")
+
+            self.cassandra.execute("""
+                CREATE TABLE IF NOT EXISTS chunk_body_replica (
+                    workspace text,
+                    bucket int,
+                    object_id uuid,
+                    body blob,
+                    PRIMARY KEY ((workspace, bucket), object_id)
+                );
+            """);
 
         logger.info("Cassandra schema OK.")
 
@@ -307,6 +348,30 @@ class LibraryTableStore:
             WHERE workspace = ? AND parent_id = ?
             ALLOW FILTERING
         """)
+
+        if self._chunk_body_replicas_enabled():
+            self.insert_chunk_body_replica_stmt = self.cassandra.prepare("""
+                INSERT INTO chunk_body_replica
+                (workspace, bucket, object_id, body)
+                VALUES (?, ?, ?, ?)
+            """)
+
+            self.get_chunk_body_replicas_stmt = self.cassandra.prepare("""
+                SELECT object_id, body
+                FROM chunk_body_replica
+                WHERE workspace = ? AND bucket = ? AND object_id IN ?
+            """)
+
+            self.delete_chunk_body_replica_stmt = self.cassandra.prepare("""
+                DELETE FROM chunk_body_replica
+                WHERE workspace = ? AND bucket = ? AND object_id = ?
+            """)
+
+    def _chunk_body_replicas_enabled(self):
+        return getattr(self, "chunk_body_replica_buckets", 0) > 0
+
+    def _chunk_body_replica_bucket(self, object_id):
+        return object_id.int % self.chunk_body_replica_buckets
 
     async def document_exists(self, workspace, id):
 
@@ -550,6 +615,110 @@ class LibraryTableStore:
             raise
 
         return {row[0]: row[1] for row in rows}
+
+    async def add_chunk_body_replica(self, workspace, object_id, body):
+        if not self._chunk_body_replicas_enabled():
+            return False
+
+        object_id = object_id_as_uuid(object_id)
+        if object_id is None or not isinstance(
+                body, (bytes, bytearray, memoryview)
+        ):
+            return False
+
+        await asyncio.wait_for(
+            async_execute(
+                self.cassandra,
+                self.insert_chunk_body_replica_stmt,
+                (
+                    workspace,
+                    self._chunk_body_replica_bucket(object_id),
+                    object_id,
+                    bytes(body),
+                ),
+            ),
+            timeout=CHUNK_BODY_REPLICA_IO_TIMEOUT,
+        )
+        return True
+
+    async def get_chunk_body_replicas(self, workspace, object_ids):
+        if not self._chunk_body_replicas_enabled():
+            return {}
+
+        buckets = {}
+        for value in object_ids:
+            object_id = object_id_as_uuid(value)
+            if object_id is not None:
+                bucket = self._chunk_body_replica_bucket(object_id)
+                buckets.setdefault(bucket, set()).add(object_id)
+
+        results = {}
+        bucket_iter = iter(buckets.items())
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CHUNK_BODY_REPLICA_IO_TIMEOUT
+
+        async def read_worker():
+            for bucket, ids in bucket_iter:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return
+                try:
+                    rows = await asyncio.wait_for(
+                        async_execute(
+                            self.cassandra, self.get_chunk_body_replicas_stmt,
+                            (workspace, bucket, list(ids)),
+                            budget=self.chunk_body_replica_read_budget,
+                        ),
+                        timeout=remaining,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "Chunk body replica bucket read failed: %s",
+                        type(e).__name__,
+                    )
+                    continue
+
+                for row in rows or ():
+                    try:
+                        object_id, body = row
+                    except (ValueError, TypeError):
+                        continue
+                    object_id = object_id_as_uuid(object_id)
+                    if object_id in ids:
+                        results[object_id] = body
+
+        workers = [
+            asyncio.create_task(read_worker())
+            for _ in range(
+                min(
+                    LIBRARY_CHUNK_BODY_REPLICA_MAX_IN_FLIGHT_READS,
+                    len(buckets),
+                )
+            )
+        ]
+        try:
+            await asyncio.gather(*(asyncio.shield(worker) for worker in workers))
+        except BaseException:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            raise
+
+        return results
+
+    async def remove_chunk_body_replica(self, workspace, object_id):
+        if not self._chunk_body_replicas_enabled():
+            return False
+
+        object_id = object_id_as_uuid(object_id)
+        if object_id is None:
+            return False
+
+        await async_execute(
+            self.cassandra, self.delete_chunk_body_replica_stmt,
+            (workspace, self._chunk_body_replica_bucket(object_id), object_id),
+        )
+        return True
 
     async def processing_exists(self, workspace, id):
 
