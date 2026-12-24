@@ -11,12 +11,14 @@ import asyncio
 import websockets
 from typing import Optional, Iterator, Dict, Any, Coroutine
 
+from trustgraph.knowledge import QuotedTriple
+
 from . types import Triple, Uri, Literal
 from . exceptions import ProtocolException
 
 
 def _value_to_term(value) -> Dict[str, Any]:
-    """Convert a Uri, Literal, or plain string to wire Term format."""
+    """Convert a Uri, Literal, QuotedTriple, or plain string to wire Term format."""
     if isinstance(value, Uri):
         return {"t": "i", "i": str(value)}
     if isinstance(value, Literal):
@@ -26,9 +28,36 @@ def _value_to_term(value) -> Dict[str, Any]:
         if value.language:
             result["ln"] = value.language
         return result
+    if isinstance(value, QuotedTriple):
+        return {"t": "t", "tr": {
+            "s": _value_to_term(value.s),
+            "p": _value_to_term(value.p),
+            "o": _value_to_term(value.o),
+        }}
     if value.startswith("http://") or value.startswith("https://") or "://" in value:
         return {"t": "i", "i": value}
     return {"t": "l", "v": value}
+
+
+def _term_to_value(term):
+    """Convert a wire Term to a Uri, Literal, or QuotedTriple."""
+    kind = term["t"]
+    if kind == "i":
+        return Uri(term["i"])
+    if kind == "b":
+        return Literal(term["d"])
+    if kind == "l":
+        return Literal(
+            term.get("v", ""), datatype=term.get("dt"), language=term.get("ln")
+        )
+    if kind == "t":
+        triple = term["tr"]
+        return QuotedTriple(
+            s=_term_to_value(triple["s"]),
+            p=_term_to_value(triple["p"]),
+            o=_term_to_value(triple["o"]),
+        )
+    raise ProtocolException(f"Unknown term type: {kind}")
 
 
 class BulkClient:
@@ -221,12 +250,13 @@ class BulkClient:
         async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
             async for raw_message in websocket:
                 data = json.loads(raw_message)
-                yield Triple(
-                    s=data.get("s", ""),
-                    p=data.get("p", ""),
-                    o=data.get("o", ""),
-                    g=data.get("g", ""),
-                )
+                for triple in data["triples"]:
+                    yield Triple(
+                        s=_term_to_value(triple["s"]),
+                        p=_term_to_value(triple["p"]),
+                        o=_term_to_value(triple["o"]),
+                        g=triple.get("g", ""),
+                    )
 
     def import_graph_embeddings(self, flow: str, embeddings: Iterator[Dict[str, Any]], **kwargs: Any) -> None:
         """
