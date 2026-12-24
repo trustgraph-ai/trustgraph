@@ -487,6 +487,7 @@ class Processor(WorkspaceProcessor):
             "update-document": self.librarian.update_document,
             "get-document-metadata": self.librarian.get_document_metadata,
             "get-document-content": self.librarian.get_document_content,
+            "get-document-batch": self.librarian.get_document_batch,
             "add-processing": self.add_processing_with_collection,
             "remove-processing": self.librarian.remove_processing,
             "list-documents": self.librarian.list_documents,

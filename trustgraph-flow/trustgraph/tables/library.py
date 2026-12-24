@@ -194,6 +194,11 @@ class LibraryTableStore:
             WHERE workspace = ? AND id = ?
         """)
 
+        self.get_document_object_ids_stmt = self.cassandra.prepare("""
+            SELECT id, object_id FROM document
+            WHERE workspace = ? AND id IN ?
+        """)
+
         self.delete_document_stmt = self.cassandra.prepare("""
             DELETE FROM document
             WHERE workspace = ? AND id = ?
@@ -527,6 +532,24 @@ class LibraryTableStore:
             return row[6]
 
         raise RuntimeError("No such document row?")
+
+    async def get_document_object_ids(self, workspace, ids):
+
+        unique_ids = list(dict.fromkeys(ids))
+        if not unique_ids:
+            return {}
+
+        try:
+            rows = await async_execute(
+                self.cassandra,
+                self.get_document_object_ids_stmt,
+                (workspace, unique_ids),
+            )
+        except Exception:
+            logger.error("Exception occurred", exc_info=True)
+            raise
+
+        return {row[0]: row[1] for row in rows}
 
     async def processing_exists(self, workspace, id):
 
