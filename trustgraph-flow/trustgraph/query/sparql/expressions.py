@@ -762,7 +762,8 @@ def _comparable_value(val):
     if val is None:
         return (0, "")
     if isinstance(val, bool):
-        return (1, val)
+        # Same form as the literals true and false, so the two compare equal
+        return (3, "true" if val else "false")
     if isinstance(val, (int, float)):
         return (2, val)
     if isinstance(val, str):
