@@ -137,8 +137,8 @@ ex:deny-hr-payroll-schema a sh:NodeShape ;
         WHERE {
             eval:subject tg-exec:invokesCapability ?cap .
             ?cap tg-exec:capabilityId "duckdb-query" .
-            eval:subject tg-exec:param ?p .
-            ?p tg-exec:paramKey "schema" ;
+            eval:subject tg-exec:input ?p .
+            ?p tg-exec:inputKey "schema" ;
                tg-exec:artifact ?a .
             ?a a tg-exec:TextBlobArtifact ;
                tg-exec:text "hr_payroll" .
@@ -199,7 +199,7 @@ class TestStepIngressWithParams:
             inputs={"schema": "hr_payroll"},
         )
         import pytest
-        with pytest.raises(ValueError, match="Bare string param"):
+        with pytest.raises(ValueError, match="Bare string input"):
             build_eval_graph("step-ingress", None, step, None)
 
     def test_ref_param_in_graph(self):
@@ -208,11 +208,11 @@ class TestStepIngressWithParams:
             inputs={"query": "ref:step-0:query-spec"},
         )
         g = build_eval_graph("step-ingress", None, step, None)
-        param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.param))
+        param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.input))
         assert len(param_nodes) == 1
         node = param_nodes[0]
-        assert str(g.value(node, TG_EXEC.paramKey)) == "query"
-        assert str(g.value(node, TG_EXEC.paramRef)) == "step-0:query-spec"
+        assert str(g.value(node, TG_EXEC.inputKey)) == "query"
+        assert str(g.value(node, TG_EXEC.inputRef)) == "step-0:query-spec"
 
     def test_input_param_in_graph(self):
         step = ExecutionPlanStep(
@@ -220,11 +220,11 @@ class TestStepIngressWithParams:
             inputs={"question": "input:user-question"},
         )
         g = build_eval_graph("step-ingress", None, step, None)
-        param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.param))
+        param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.input))
         assert len(param_nodes) == 1
         node = param_nodes[0]
-        assert str(g.value(node, TG_EXEC.paramKey)) == "question"
-        assert str(g.value(node, TG_EXEC.paramBinding)) == "user-question"
+        assert str(g.value(node, TG_EXEC.inputKey)) == "question"
+        assert str(g.value(node, TG_EXEC.inputBinding)) == "user-question"
 
     def test_artifact_param_in_graph(self):
         from rdflib import RDF
@@ -236,11 +236,11 @@ class TestStepIngressWithParams:
             },
         )
         g = build_eval_graph("step-ingress", None, step, None)
-        param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.param))
+        param_nodes = list(g.objects(SUBJECT_IRI, TG_EXEC.input))
         assert len(param_nodes) == 2
         keys = set()
         for node in param_nodes:
-            key = str(g.value(node, TG_EXEC.paramKey))
+            key = str(g.value(node, TG_EXEC.inputKey))
             keys.add(key)
             art = g.value(node, TG_EXEC.artifact)
             assert art is not None
