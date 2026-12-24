@@ -54,6 +54,10 @@ class Variant:
         """Return kwargs to enable thinking at the given effort level."""
         return {}
 
+    def thinking_off_kwargs(self, model):
+        """Return extra kwargs a model needs for thinking to really be off."""
+        return {}
+
     def extract_thinking(self, message):
         """Extract thinking/reasoning content from a response message."""
         return getattr(message, "reasoning_content", None)
@@ -81,6 +85,11 @@ class Variant:
             yield chunk
 
 
+# GPT-5.1 to GPT-5.9, except the -pro, -codex and -chat models, which do not all
+# accept the "none" effort
+_REASONING_CAN_BE_OFF = re.compile(r"^gpt-5\.[1-9](?!\d)(?!-(?:pro|codex|chat))")
+
+
 class OpenAIVariant(Variant):
     """Standard OpenAI API (GPT-4o, o1, o3, etc.)."""
 
@@ -93,6 +102,13 @@ class OpenAIVariant(Variant):
 
     def thinking_kwargs(self, effort):
         return {"reasoning_effort": effort}
+
+    def thinking_off_kwargs(self, model):
+        # These models can reason by default, and reject a temperature when
+        # they do. Older models reject the "none" effort, so don't send it.
+        if _REASONING_CAN_BE_OFF.match(model):
+            return {"reasoning_effort": "none"}
+        return {}
 
 
 class DeepSeekVariant(Variant):
