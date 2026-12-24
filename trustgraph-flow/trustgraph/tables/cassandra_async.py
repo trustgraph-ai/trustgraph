@@ -30,13 +30,15 @@ import asyncio
 from cassandra.query import SimpleStatement
 
 
-async def async_execute(session, query, parameters=None):
+async def async_execute(session, query, parameters=None, *, budget=None):
     """Execute a CQL statement asynchronously.
 
     Args:
         session: cassandra.cluster.Session (self.cassandra)
         query: statement string or PreparedStatement
         parameters: tuple/list of bind params, or None
+        budget: optional semaphore held until the driver finishes, even if
+            the caller stops waiting for the result
 
     Returns:
         A list of rows (materialised from the first result page).
@@ -46,6 +48,8 @@ async def async_execute(session, query, parameters=None):
     fut = loop.create_future()
 
     def on_result(rows):
+        if budget is not None:
+            loop.call_soon_threadsafe(budget.release)
         # Materialise on the driver thread so the loop thread
         # never touches a lazy iterator that might trigger
         # further sync I/O.
@@ -61,12 +65,21 @@ async def async_execute(session, query, parameters=None):
         )
 
     def on_error(exc):
+        if budget is not None:
+            loop.call_soon_threadsafe(budget.release)
         loop.call_soon_threadsafe(
             _set_exception_if_pending, fut, exc
         )
 
-    rf = session.execute_async(query, parameters)
-    rf.add_callbacks(on_result, on_error)
+    if budget is not None:
+        await budget.acquire()
+    try:
+        rf = session.execute_async(query, parameters)
+        rf.add_callbacks(on_result, on_error)
+    except BaseException:
+        if budget is not None:
+            budget.release()
+        raise
     return await fut
 
 

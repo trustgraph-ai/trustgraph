@@ -33,6 +33,8 @@ from .. provenance import (
     document_uri, document_triples, get_vocabulary_triples,
 )
 
+from .. tables.library import validate_chunk_body_replica_buckets
+
 from . librarian import Librarian
 from . collection_manager import CollectionManager
 
@@ -71,11 +73,20 @@ default_min_chunk_size = 1  # No minimum by default (for Garage)
 
 bucket_name = "library"
 
+
+def parse_replica_buckets(value):
+    return validate_chunk_body_replica_buckets(int(value))
+
+
 class Processor(WorkspaceProcessor):
 
     def __init__(self, **params):
 
         id = params.get("id")
+
+        chunk_body_replica_buckets = validate_chunk_body_replica_buckets(
+            params.get("chunk_body_replica_buckets", 0)
+        )
 
         self.librarian_request_queue_base = params.get(
             "librarian_request_queue", default_librarian_request_queue
@@ -184,6 +195,7 @@ class Processor(WorkspaceProcessor):
             object_store_use_ssl = object_store_use_ssl,
             object_store_region = object_store_region,
             min_chunk_size = min_chunk_size,
+            chunk_body_replica_buckets = chunk_body_replica_buckets,
         )
 
         # CollectionManager and config client are created in start()
@@ -693,6 +705,17 @@ class Processor(WorkspaceProcessor):
             default=default_min_chunk_size,
             help=f'Minimum chunk size in bytes for uploads/downloads '
             f'(default: {default_min_chunk_size})',
+        )
+
+        parser.add_argument(
+            '--chunk-body-replica-buckets',
+            type=parse_replica_buckets,
+            default=0,
+            help='Store new chunks up to 16 KiB in Cassandra as well as S3. '
+            'Use a consistent bucket count across instances. '
+            '0 disables replicas (default). Copies are plaintext. '
+            'Failed or skipped deletes, disabling replicas or changing '
+            'the bucket count may require manual cleanup.',
         )
 
         add_cassandra_args(parser)
