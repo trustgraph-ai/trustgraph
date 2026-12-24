@@ -11,6 +11,7 @@ upstream into a list at the boundary, then yield results.
 """
 
 import logging
+import sys
 from collections import defaultdict
 
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
@@ -33,6 +34,14 @@ from . expressions import (
 logger = logging.getLogger(__name__)
 
 XSD = "http://www.w3.org/2001/XMLSchema#"
+
+# Most rows one triple pattern lookup may read when its complete result is
+# needed (joins, filters, aggregation...).  A pattern with more matches
+# fails the query rather than giving an answer that is silently partial.
+MAX_PATTERN_ROWS = 100000
+
+# ``limit`` for a sub-plan whose every solution is needed.
+UNBOUNDED = sys.maxsize
 
 
 def _parse_graph_version(iri):
@@ -85,6 +94,11 @@ async def evaluate(node, triples_client, collection, limit=10000,
 
     Yields solutions (dicts mapping variable names to Term values)
     incrementally as an async generator.
+
+    ``limit`` is how many solutions the caller will read from this node.  It
+    is only passed down to a child whose solutions map one-to-one onto this
+    node's; any other child is evaluated with UNBOUNDED, since cutting its
+    input would change the answer and not just shorten it.
     """
     if not isinstance(node, CompValue):
         logger.warning(f"Expected CompValue, got {type(node)}: {node}")
@@ -118,9 +132,15 @@ async def materialise(node, triples_client, collection, limit=10000,
 
 async def _eval_select_query(node, tc, collection, limit, user_context,
                              graph):
+    if limit <= 0:
+        return
+    count = 0
     async for sol in evaluate(node.p, tc, collection, limit, user_context,
                               graph):
         yield sol
+        count += 1
+        if count >= limit:
+            return
 
 
 async def _eval_ask_query(node, tc, collection, limit, user_context, graph):
@@ -154,16 +174,79 @@ async def _cached_query(cache, tc, s_val, p_val, o_val, limit, collection,
     if key in cache:
         return cache[key]
 
-    results = []
+    results = [
+        triple async for triple in _lookup(
+            tc, s_val, p_val, o_val, limit, collection, user_context, graph
+        )
+    ]
+    cache[key] = results
+    return results
+
+
+async def _lookup(tc, s_val, p_val, o_val, limit, collection, user_context,
+                  graph=None):
+    """
+    Stream the matches of one triple pattern, at most ``limit`` of them.
+
+    When the store has more than MAX_PATTERN_ROWS matches and the caller
+    reads past that point, raise: the caller needed them all.
+    """
+    if limit <= MAX_PATTERN_ROWS:
+        fetch = limit
+    else:
+        # One extra row tells "exactly at the cap" from "cut at the cap".
+        fetch = MAX_PATTERN_ROWS + 1
+
+    count = 0
     async for triple in tc.query_gen(
         s=s_val, p=p_val, o=o_val,
-        limit=limit, collection=collection,
+        limit=fetch, collection=collection,
         user_context=user_context,
         g=graph,
     ):
+        count += 1
+        if count > MAX_PATTERN_ROWS:
+            raise EvaluationError(
+                f"A triple pattern matches more than {MAX_PATTERN_ROWS} "
+                f"triples, so the answer would be incomplete. Make the "
+                f"query more selective."
+            )
+        yield triple
+
+
+def _pattern_can_drop_rows(sol, *tmpl):
+    """True if a variable not bound in ``sol`` is used twice in the pattern,
+    so some triples the store returns will not bind (``?x <p> ?x``)."""
+    unbound = [
+        str(t) for t in tmpl if isinstance(t, Variable) and str(t) not in sol
+    ]
+    return len(unbound) != len(set(unbound))
+
+
+async def _last_pattern(cache, tc, sol, tmpl, limit, collection,
+                        user_context, graph):
+    """
+    Triples for the last pattern of a BGP.  Streamed, so that a caller that
+    has enough solutions stops the scan; a lookup read to its end is cached
+    for the other solutions that resolve to it.
+    """
+    s_val, p_val, o_val = (_resolve_term(t, sol) for t in tmpl)
+    key = _query_cache_key(s_val, p_val, o_val, graph)
+    if key in cache:
+        for triple in cache[key]:
+            yield triple
+        return
+
+    if _pattern_can_drop_rows(sol, *tmpl):
+        limit = UNBOUNDED
+
+    results = []
+    async for triple in _lookup(
+        tc, s_val, p_val, o_val, limit, collection, user_context, graph
+    ):
         results.append(triple)
+        yield triple
     cache[key] = results
-    return results
 
 
 def _bind_triple_pattern(sol, s_tmpl, p_tmpl, o_tmpl, triple):
@@ -218,13 +301,9 @@ async def _eval_bgp(node, tc, collection, limit, user_context, graph):
         if is_last:
             count = 0
             for sol in solutions:
-                s_val = _resolve_term(s_tmpl, sol)
-                p_val = _resolve_term(p_tmpl, sol)
-                o_val = _resolve_term(o_tmpl, sol)
-
-                for triple in await _cached_query(
-                    cache, tc, s_val, p_val, o_val,
-                    limit, collection, user_context, graph,
+                async for triple in _last_pattern(
+                    cache, tc, sol, pattern, limit, collection,
+                    user_context, graph,
                 ):
                     binding = _bind_triple_pattern(
                         sol, s_tmpl, p_tmpl, o_tmpl, triple
@@ -244,7 +323,7 @@ async def _eval_bgp(node, tc, collection, limit, user_context, graph):
 
                 for triple in await _cached_query(
                     cache, tc, s_val, p_val, o_val,
-                    limit, collection, user_context, graph,
+                    UNBOUNDED, collection, user_context, graph,
                 ):
                     binding = _bind_triple_pattern(
                         sol, s_tmpl, p_tmpl, o_tmpl, triple
@@ -293,10 +372,10 @@ async def _eval_join(node, tc, collection, limit, user_context, graph):
 
 async def _hash_join(node, tc, collection, limit, user_context, graph):
     left = await materialise(
-        node.p1, tc, collection, limit, user_context, graph
+        node.p1, tc, collection, UNBOUNDED, user_context, graph
     )
     right = await materialise(
-        node.p2, tc, collection, limit, user_context, graph
+        node.p2, tc, collection, UNBOUNDED, user_context, graph
     )
     for sol in hash_join(left, right)[:limit]:
         yield sol
@@ -306,7 +385,7 @@ async def _bind_join(small_node, big_node, tc, collection, limit,
                      user_context, graph):
     """Iterate over the small side and inject bindings into the big side."""
     small_sols = await materialise(
-        small_node, tc, collection, limit, user_context, graph
+        small_node, tc, collection, UNBOUNDED, user_context, graph
     )
 
     count = 0
@@ -366,7 +445,8 @@ async def _evaluate_with_bindings(node, bindings, tc, collection, limit,
         if name == "Join":
             count = 0
             async for sol1 in _evaluate_with_bindings(
-                node.p1, bindings, tc, collection, limit, user_context, graph
+                node.p1, bindings, tc, collection, UNBOUNDED, user_context,
+                graph
             ):
                 async for sol2 in _evaluate_with_bindings(
                     node.p2, sol1, tc, collection, limit, user_context, graph
@@ -389,7 +469,8 @@ async def _evaluate_with_bindings(node, bindings, tc, collection, limit,
         if name == "Project":
             variables = [str(v) for v in node.PV]
             async for sol in _evaluate_with_bindings(
-                node.p, bindings, tc, collection, limit, user_context, graph
+                node.p, bindings, tc, collection, UNBOUNDED, user_context,
+                graph
             ):
                 projected = {v: sol[v] for v in variables if v in sol}
                 merged = _merge_compatible(bindings, projected)
@@ -405,7 +486,7 @@ async def _evaluate_with_bindings(node, bindings, tc, collection, limit,
             return
 
     async for sol in evaluate(
-        node, tc, collection, limit, user_context, graph
+        node, tc, collection, UNBOUNDED, user_context, graph
     ):
         merged = _merge_compatible(bindings, sol)
         if merged is not None:
@@ -443,13 +524,9 @@ async def _eval_bgp_with_bindings(node, bindings, tc, collection, limit,
         if is_last:
             count = 0
             for sol in solutions:
-                s_val = _resolve_term(s_tmpl, sol)
-                p_val = _resolve_term(p_tmpl, sol)
-                o_val = _resolve_term(o_tmpl, sol)
-
-                for triple in await _cached_query(
-                    cache, tc, s_val, p_val, o_val,
-                    limit, collection, user_context, graph,
+                async for triple in _last_pattern(
+                    cache, tc, sol, pattern, limit, collection,
+                    user_context, graph,
                 ):
                     binding = _bind_triple_pattern(
                         sol, s_tmpl, p_tmpl, o_tmpl, triple
@@ -469,7 +546,7 @@ async def _eval_bgp_with_bindings(node, bindings, tc, collection, limit,
 
                 for triple in await _cached_query(
                     cache, tc, s_val, p_val, o_val,
-                    limit, collection, user_context, graph,
+                    UNBOUNDED, collection, user_context, graph,
                 ):
                     binding = _bind_triple_pattern(
                         sol, s_tmpl, p_tmpl, o_tmpl, triple
@@ -485,10 +562,10 @@ async def _eval_bgp_with_bindings(node, bindings, tc, collection, limit,
 async def _eval_left_join(node, tc, collection, limit, user_context, graph):
     # Buffer right side for hash index; stream left through probe
     left_sols = await materialise(
-        node.p1, tc, collection, limit, user_context, graph
+        node.p1, tc, collection, UNBOUNDED, user_context, graph
     )
     right_sols = await materialise(
-        node.p2, tc, collection, limit, user_context, graph
+        node.p2, tc, collection, UNBOUNDED, user_context, graph
     )
 
     filter_fn = None
@@ -505,10 +582,10 @@ async def _eval_left_join(node, tc, collection, limit, user_context, graph):
 
 async def _eval_minus(node, tc, collection, limit, user_context, graph):
     left = await materialise(
-        node.p1, tc, collection, limit, user_context, graph
+        node.p1, tc, collection, UNBOUNDED, user_context, graph
     )
     right = await materialise(
-        node.p2, tc, collection, limit, user_context, graph
+        node.p2, tc, collection, UNBOUNDED, user_context, graph
     )
     for sol in minus(left, right):
         yield sol
@@ -516,8 +593,8 @@ async def _eval_minus(node, tc, collection, limit, user_context, graph):
 
 async def _eval_distinct(node, tc, collection, limit, user_context, graph):
     seen = set()
-    async for sol in evaluate(node.p, tc, collection, limit, user_context,
-                              graph):
+    async for sol in evaluate(node.p, tc, collection, UNBOUNDED,
+                              user_context, graph):
         key = tuple(sorted(
             (k, _term_key(v)) for k, v in sol.items()
         ))
@@ -534,7 +611,7 @@ async def _eval_reduced(node, tc, collection, limit, user_context, graph):
 
 async def _eval_order_by(node, tc, collection, limit, user_context, graph):
     solutions = await materialise(
-        node.p, tc, collection, limit, user_context, graph
+        node.p, tc, collection, UNBOUNDED, user_context, graph
     )
 
     key_fns = []
@@ -564,7 +641,13 @@ async def _eval_slice(node, tc, collection, limit, user_context, graph):
     skipped = 0
     emitted = 0
 
-    async for sol in evaluate(node.p, tc, collection, limit, user_context,
+    if length == 0:
+        return
+    wanted = limit if length is None else min(limit, length)
+    if wanted < UNBOUNDED:
+        wanted += offset
+
+    async for sol in evaluate(node.p, tc, collection, wanted, user_context,
                               graph):
         if skipped < offset:
             skipped += 1
@@ -642,15 +725,17 @@ async def _eval_filter(node, tc, collection, limit, user_context, graph,
 
     source = (
         _evaluate_with_bindings(
-            node.p, bindings, tc, collection, limit, user_context, graph
+            node.p, bindings, tc, collection, UNBOUNDED, user_context, graph
         )
         if bindings is not None
-        else evaluate(node.p, tc, collection, limit, user_context, graph)
+        else evaluate(
+            node.p, tc, collection, UNBOUNDED, user_context, graph
+        )
     )
     async for sol in source:
         exists_cache.clear()
         await _pre_eval_exists(
-            expr, sol, tc, collection, limit, user_context, exists_cache,
+            expr, sol, tc, collection, UNBOUNDED, user_context, exists_cache,
             graph
         )
         if _effective_boolean(evaluate_expression(expr, sol, exists_cb=exists_cb)):
@@ -669,7 +754,7 @@ async def _eval_extend(node, tc, collection, limit, user_context, graph,
 
     source = (
         _evaluate_with_bindings(
-            node.p, bindings, tc, collection, limit, user_context, graph
+            node.p, bindings, tc, collection, UNBOUNDED, user_context, graph
         )
         if bindings is not None
         else evaluate(node.p, tc, collection, limit, user_context, graph)
@@ -677,7 +762,7 @@ async def _eval_extend(node, tc, collection, limit, user_context, graph,
     async for sol in source:
         exists_cache.clear()
         await _pre_eval_exists(
-            expr, sol, tc, collection, limit, user_context, exists_cache,
+            expr, sol, tc, collection, UNBOUNDED, user_context, exists_cache,
             graph
         )
         val = evaluate_expression(expr, sol, exists_cb=exists_cb)
@@ -698,7 +783,7 @@ async def _eval_extend(node, tc, collection, limit, user_context, graph,
 
 async def _eval_group(node, tc, collection, limit, user_context, graph):
     solutions = await materialise(
-        node.p, tc, collection, limit, user_context, graph
+        node.p, tc, collection, UNBOUNDED, user_context, graph
     )
 
     group_exprs = []
@@ -737,8 +822,8 @@ async def _eval_group(node, tc, collection, limit, user_context, graph):
 
 async def _eval_aggregate_join(node, tc, collection, limit, user_context,
                                graph):
-    async for sol in evaluate(node.p, tc, collection, limit, user_context,
-                              graph):
+    async for sol in evaluate(node.p, tc, collection, UNBOUNDED,
+                              user_context, graph):
         group = sol.get("__group__", [sol])
         new_sol = {k: v for k, v in sol.items() if k != "__group__"}
 
