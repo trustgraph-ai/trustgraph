@@ -11,11 +11,18 @@ import base64
 import logging
 import uuid
 
-from ..schema import LibrarianRequest, LibrarianResponse, DocumentMetadata
+from ..schema import (
+    DocumentMetadata, LibrarianRequest, LibrarianResponse,
+    LIBRARIAN_BATCH_MAX_DOCUMENT_BYTES, validate_batch_document_ids,
+)
 
 logger = logging.getLogger(__name__)
 
 default_librarian_timeout = 120
+
+
+class LibrarianClientStopped(RuntimeError):
+    """A flow was stopped while a caller was using its Librarian client."""
 
 
 class AsyncLibrarianClient:
@@ -28,6 +35,7 @@ class AsyncLibrarianClient:
         self._pending = {}
         self._streams = {}
         self.running = False
+        self._stopped = False
 
     @classmethod
     async def create(
@@ -94,6 +102,8 @@ class AsyncLibrarianClient:
             )
 
     async def request(self, request, timeout=None):
+        if self._stopped:
+            raise LibrarianClientStopped("Librarian client stopped")
         timeout = self._timeout(timeout)
         request_id = str(uuid.uuid4())
 
@@ -106,6 +116,8 @@ class AsyncLibrarianClient:
             )
             response = await asyncio.wait_for(future, timeout=timeout)
 
+            if response is None:
+                raise LibrarianClientStopped("Librarian client stopped")
             if response.error:
                 raise RuntimeError(
                     f"Librarian error: {response.error.type}: "
@@ -115,10 +127,13 @@ class AsyncLibrarianClient:
             return response
 
         except asyncio.TimeoutError:
-            self._pending.pop(request_id, None)
             raise RuntimeError("Timeout waiting for librarian response")
+        finally:
+            self._pending.pop(request_id, None)
 
     async def stream(self, request, timeout=None):
+        if self._stopped:
+            raise LibrarianClientStopped("Librarian client stopped")
         timeout = self._timeout(timeout)
         request_id = str(uuid.uuid4())
 
@@ -136,6 +151,8 @@ class AsyncLibrarianClient:
                     q.get(), timeout=timeout,
                 )
 
+                if response is None:
+                    raise LibrarianClientStopped("Librarian client stopped")
                 if response.error:
                     raise RuntimeError(
                         f"Librarian error: {response.error.type}: "
@@ -156,6 +173,7 @@ class AsyncLibrarianClient:
             self._streams.pop(request_id, None)
 
     async def stop(self):
+        self._stopped = True
         self.running = False
 
         if self._receiver_task:
@@ -165,9 +183,11 @@ class AsyncLibrarianClient:
             except asyncio.CancelledError:
                 pass
 
+        # Cancelling a reply future would also retire the shared pool worker
+        # handling this flow. Wake it with the same sentinel as a stream.
         for future in self._pending.values():
             if not future.done():
-                future.cancel()
+                future.set_result(None)
         self._pending.clear()
 
         for q in self._streams.values():
@@ -212,6 +232,46 @@ class AsyncLibrarianClient:
             document_id, timeout=timeout,
         )
         return base64.b64decode(content).decode("utf-8")
+
+    async def fetch_document_texts(self, document_ids, timeout=None):
+        """Return complete small texts by ID. Stream any missing IDs separately."""
+        ids = validate_batch_document_ids(document_ids)
+        if not ids:
+            return {}
+
+        request = LibrarianRequest(
+            operation="get-document-batch",
+            document_ids=ids,
+        )
+        try:
+            response = await self.request(request, timeout=timeout)
+        except RuntimeError as e:
+            if str(e).endswith("Invalid operation: get-document-batch"):
+                return {}
+            raise
+
+        contents = getattr(response, "document_contents", None)
+        if not isinstance(contents, dict):
+            raise ValueError("document_contents must be a mapping")
+
+        texts = {}
+        for document_id in ids:
+            encoded = contents.get(document_id)
+            if not isinstance(encoded, str):
+                continue
+            try:
+                raw = base64.b64decode(encoded, validate=True)
+                if len(raw) > LIBRARIAN_BATCH_MAX_DOCUMENT_BYTES:
+                    logger.warning(
+                        f"Discarding oversized batch document content: {document_id}"
+                    )
+                    continue
+                texts[document_id] = raw.decode("utf-8")
+            except ValueError:
+                logger.warning(
+                    f"Discarding undecodable batch document content: {document_id}"
+                )
+        return texts
 
     async def fetch_document_metadata(self, document_id, timeout=None):
         req = LibrarianRequest(

@@ -133,6 +133,34 @@ knowledge_response_queue = queue('knowledge', cls='response')
 
 # Librarian service
 
+LIBRARIAN_BATCH_MAX_DOCUMENTS = 32
+LIBRARIAN_BATCH_MAX_ID_BYTES = 1024
+LIBRARIAN_BATCH_MAX_DOCUMENT_BYTES = 16 * 1024
+
+
+def is_batch_document_id(value):
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        return len(value.encode("utf-8")) <= LIBRARIAN_BATCH_MAX_ID_BYTES
+    except UnicodeEncodeError:
+        return False
+
+
+def validate_batch_document_ids(ids):
+    """Enforce the wire limits before removing duplicates in request order."""
+    if not isinstance(ids, (list, tuple)):
+        raise ValueError("document_ids must be a list of strings")
+    if len(ids) > LIBRARIAN_BATCH_MAX_DOCUMENTS:
+        raise ValueError(f"document_ids is limited to {LIBRARIAN_BATCH_MAX_DOCUMENTS} IDs")
+    if not all(is_batch_document_id(key) for key in ids):
+        raise ValueError(
+            f"document IDs must be non-empty UTF-8 strings of at most "
+            f"{LIBRARIAN_BATCH_MAX_ID_BYTES} bytes"
+        )
+    return list(dict.fromkeys(ids))
+
+
 @dataclass
 class DocumentMetadata:
     id: str = ""
@@ -190,9 +218,10 @@ class UploadSession:
 @dataclass
 class LibrarianRequest:
     # add-document, remove-document, update-document, get-document-metadata,
-    # get-document-content, add-processing, remove-processing, list-documents,
-    # list-processing, begin-upload, upload-chunk, complete-upload, abort-upload,
-    # get-upload-status, list-uploads
+    # get-document-content, get-document-batch, add-processing,
+    # remove-processing, list-documents, list-processing, begin-upload,
+    # upload-chunk, complete-upload, abort-upload, get-upload-status,
+    # list-uploads
     operation: str = ""
 
     # add-document, remove-document, update-document, get-document-metadata,
@@ -230,6 +259,9 @@ class LibrarianRequest:
     # list-documents - whether to include child documents (default False)
     include_children: bool = False
 
+    # get-document-batch
+    document_ids: list[str] = field(default_factory=list)
+
 @dataclass
 class LibrarianResponse:
     error: Error | None = None
@@ -265,6 +297,10 @@ class LibrarianResponse:
     # Default True since most operations are single request/response.
     # Only stream-document sets False for intermediate chunks.
     is_final: bool = True
+
+    # Base64 by ID for get-document-batch. None needs a stream fallback.
+    # An empty string is a complete empty document.
+    document_contents: dict[str, str | None] = field(default_factory=dict)
 
 # FIXME: Is this right?  Using persistence on librarian so that
 # message chunking works

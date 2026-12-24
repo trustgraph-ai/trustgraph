@@ -1,10 +1,11 @@
 
 from .. schema import LibrarianRequest, LibrarianResponse, Error, Triple
-from .. schema import UploadSession
+from .. schema import UploadSession, documents
 from .. knowledge import hash
 from .. exceptions import RequestError
 from .. tables.library import LibraryTableStore
 from . blob_store import BlobStore
+import asyncio
 import base64
 import json
 import logging
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 # Default chunk size for multipart uploads
 DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024  # 2MB default
+LIBRARIAN_BATCH_MAX_IN_FLIGHT_READS = 4
 
 class Librarian:
 
@@ -43,6 +45,9 @@ class Librarian:
 
         self.load_document = load_document
         self.min_chunk_size = min_chunk_size
+        self.batch_object_read_budget = asyncio.Semaphore(
+            LIBRARIAN_BATCH_MAX_IN_FLIGHT_READS
+        )
 
     async def add_document(self, request, workspace):
 
@@ -649,6 +654,57 @@ class Librarian:
             error=None,
             document_metadatas=children,
         )
+
+    async def get_document_batch(self, request, workspace):
+        if not hasattr(request, "document_ids"):
+            raise RequestError("Invalid operation: get-document-batch")
+        try:
+            document_ids = documents.validate_batch_document_ids(request.document_ids)
+        except ValueError as exc:
+            raise RequestError(str(exc)) from exc
+
+        contents = {document_id: None for document_id in document_ids}
+        if not document_ids:
+            return LibrarianResponse(document_contents=contents)
+
+        object_ids = await self.table_store.get_document_object_ids(
+            workspace, document_ids,
+        )
+        limit = documents.LIBRARIAN_BATCH_MAX_DOCUMENT_BYTES
+        reads = [
+            (document_id, object_ids[document_id])
+            for document_id in document_ids
+            if object_ids.get(document_id) is not None
+        ]
+        read_iter = iter(reads)
+
+        async def read_worker():
+            for document_id, object_id in read_iter:
+                try:
+                    async with self.batch_object_read_budget:
+                        total_size, data = await self.blob_store.get_first_range(
+                            object_id, limit,
+                        )
+                    if len(data) == total_size <= limit:
+                        contents[document_id] = base64.b64encode(data).decode("ascii")
+                except Exception as e:
+                    logger.warning(
+                        f"Batch read failed for document {document_id}: {e}"
+                    )
+
+        workers = [
+            asyncio.create_task(read_worker())
+            for _ in range(min(LIBRARIAN_BATCH_MAX_IN_FLIGHT_READS, len(reads)))
+        ]
+        try:
+            await asyncio.gather(*(asyncio.shield(worker) for worker in workers))
+        except BaseException:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            raise
+
+        return LibrarianResponse(document_contents=contents)
 
     async def stream_document(self, request, workspace):
         """
