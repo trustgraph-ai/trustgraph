@@ -566,6 +566,15 @@ class TestBuiltinFunctions:
         expr = self._make_builtin("ROUND", arg=Variable("x"))
         assert evaluate_expression(expr, {"x": lit("3.2")}) == 3
 
+    @pytest.mark.parametrize("value,expected", [
+        ("0.5", 1), ("2.5", 3), ("3.5", 4), ("-0.5", 0), ("-2.5", -2),
+        ("-2.6", -3), ("7", 7), ("0.49999999999999994", 0),
+    ])
+    def test_round_half_goes_up(self, value, expected):
+        from rdflib.term import Variable
+        expr = self._make_builtin("ROUND", arg=Variable("x"))
+        assert evaluate_expression(expr, {"x": lit(value)}) == expected
+
     def test_round_none(self):
         from rdflib.term import Variable
         expr = self._make_builtin("ROUND", arg=Variable("x"))

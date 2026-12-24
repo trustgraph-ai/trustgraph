@@ -461,7 +461,9 @@ def _eval_builtin(name, node, solution):
         val = _to_numeric(evaluate_expression(node.arg, solution))
         if val is None:
             return None
-        return round(val)
+        # SPARQL rounds a half up; Python's round() goes to the even number
+        floor = math.floor(val)
+        return floor + 1 if val - floor >= 0.5 else floor
 
     if builtin == "STRBEFORE":
         string = _to_string(evaluate_expression(node.arg1, solution))
