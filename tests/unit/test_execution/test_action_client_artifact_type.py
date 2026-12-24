@@ -61,7 +61,7 @@ class TestActionSessionArtifactType:
         )
 
         req, _ = client.producer.sent[0]
-        params = json.loads(req.params)
+        params = json.loads(req.inputs)
 
         assert params["artifact-type"] == "SimpleRecordArtifact"
         assert params["artifact"] == {"name": "Alice"}
@@ -78,7 +78,7 @@ class TestActionSessionArtifactType:
         )
 
         req, _ = client.producer.sent[0]
-        params = json.loads(req.params)
+        params = json.loads(req.inputs)
 
         assert "artifact-type" not in params
         assert params["artifact"]["text"] == "hello"
@@ -95,7 +95,7 @@ class TestActionSessionArtifactType:
         )
 
         req, _ = client.producer.sent[0]
-        params = json.loads(req.params)
+        params = json.loads(req.inputs)
 
         assert "artifact-type" not in params
 
@@ -111,7 +111,7 @@ class TestActionSessionArtifactType:
         )
 
         req, _ = client.producer.sent[0]
-        assert req.params == ""
+        assert req.inputs == ""
 
 
 # ---------------------------------------------------------------------------
@@ -132,7 +132,7 @@ class TestRemoteActionSessionArtifactType:
         )
 
         req, _ = client.producer.sent[0]
-        params = json.loads(req.params)
+        params = json.loads(req.inputs)
 
         assert params["artifact-type"] == "SimpleRecordArtifact"
         assert params["artifact"] == {"name": "Alice"}
@@ -149,7 +149,7 @@ class TestRemoteActionSessionArtifactType:
         )
 
         req, _ = client.producer.sent[0]
-        params = json.loads(req.params)
+        params = json.loads(req.inputs)
 
         assert "artifact-type" not in params
 
@@ -165,4 +165,4 @@ class TestRemoteActionSessionArtifactType:
         )
 
         req, _ = client.producer.sent[0]
-        assert req.params == ""
+        assert req.inputs == ""

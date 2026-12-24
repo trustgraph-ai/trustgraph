@@ -43,15 +43,36 @@ class BlobStore:
 
         self.ensure_bucket()
 
-    async def _with_retry(self, operation, *args, **kwargs):
+    @staticmethod
+    def _release_response(response):
+        try:
+            response.close()
+        finally:
+            response.release_conn()
+
+    async def _with_retry(self, operation, *args, on_cancel=None, **kwargs):
         """Execute a minio operation with exponential backoff retry."""
         last_exception = None
         for attempt in range(self.max_retries):
             try:
                 # Run the synchronous minio call in the default executor to avoid blocking
-                return await asyncio.get_event_loop().run_in_executor(
+                pending = asyncio.get_event_loop().run_in_executor(
                     None, lambda: operation(*args, **kwargs)
                 )
+                if on_cancel is None:
+                    return await pending
+                try:
+                    return await asyncio.shield(pending)
+                except asyncio.CancelledError:
+                    # An executor GET cannot be interrupted. Keep its read
+                    # slot until the opened response has been released.
+                    try:
+                        response = await pending
+                        if response is not None:
+                            on_cancel(response)
+                    except Exception:
+                        logger.debug("Cancelled S3 read failed", exc_info=True)
+                    raise
             except (S3Error, Exception) as e:
                 last_exception = e
                 if attempt < self.max_retries - 1:
@@ -165,7 +186,9 @@ class BlobStore:
                     return None
                 raise
 
-        resp = await self._with_retry(open_first_range)
+        resp = await self._with_retry(
+            open_first_range, on_cancel=self._release_response,
+        )
         if resp is not None:
             try:
                 size = self._first_range_size(resp, length)
@@ -174,10 +197,7 @@ class BlobStore:
             except EOFError:
                 pass
             finally:
-                try:
-                    resp.close()
-                finally:
-                    resp.release_conn()
+                self._release_response(resp)
 
         # Fall back to an exact range when the server ignored Range or did
         # not provide a usable Content-Range.
@@ -190,6 +210,7 @@ class BlobStore:
         """Fetch a specific byte range from an object."""
         resp = await self._with_retry(
             self.client.get_object,
+            on_cancel=self._release_response,
             bucket_name=self.bucket_name,
             object_name="doc/" + str(object_id),
             offset=offset,
@@ -200,10 +221,7 @@ class BlobStore:
                 raise ValueError("Object store ignored a nonzero byte range")
             return self._read_exact(resp, length)
         finally:
-            try:
-                resp.close()
-            finally:
-                resp.release_conn()
+            self._release_response(resp)
 
     async def get_size(self, object_id) -> int:
         """Get the size of an object without downloading it."""

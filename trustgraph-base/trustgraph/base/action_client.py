@@ -19,12 +19,12 @@ class ActionSession:
         is_final, user_context=None, artifact_type=None,
         parent_uri="",
     ):
-        params = ""
+        inputs = ""
         if artifact is not None:
             entry = {"artifact": artifact}
             if artifact_type:
                 entry["artifact-type"] = artifact_type
-            params = json.dumps(entry)
+            inputs = json.dumps(entry)
 
         await self._client.producer.send(
             ActionRequest(
@@ -32,7 +32,7 @@ class ActionSession:
                 step_id=step_id,
                 capability=capability,
                 port=port,
-                params=params,
+                inputs=inputs,
                 is_final=is_final,
                 user_context=user_context,
                 parent_uri=parent_uri,
@@ -71,7 +71,7 @@ class ActionSession:
 class ActionClient:
 
     async def execute(
-        self, run_id, step_id, capability, params,
+        self, run_id, step_id, capability, inputs,
         user_context=None, timeout=300,
     ):
 
@@ -80,7 +80,7 @@ class ActionClient:
                 run_id=run_id,
                 step_id=step_id,
                 capability=capability,
-                params=params,
+                inputs=inputs,
                 user_context=user_context,
             ),
             timeout=timeout,

@@ -10,7 +10,7 @@ description = "TrustGraph provides a means to run a pipeline of flexible AI proc
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "trustgraph-base>=3.2.0a0,<3.3",
+    "trustgraph-base>=3.3.0a0,<3.4",
     "requests",
     "pulsar-client",
     "aiohttp",
@@ -152,6 +152,22 @@ tg-list-config-items = "trustgraph.cli.list_config_items:main"
 tg-get-config-item = "trustgraph.cli.get_config_item:main"
 tg-put-config-item = "trustgraph.cli.put_config_item:main"
 tg-delete-config-item = "trustgraph.cli.delete_config_item:main"
+tg-list-policy-rules = "trustgraph.cli.list_policy_rules:main"
+tg-get-policy-rule = "trustgraph.cli.get_policy_rule:main"
+tg-put-policy-rule = "trustgraph.cli.put_policy_rule:main"
+tg-delete-policy-rule = "trustgraph.cli.delete_policy_rule:main"
+tg-list-remote-actions = "trustgraph.cli.list_remote_actions:main"
+tg-get-remote-action = "trustgraph.cli.get_remote_action:main"
+tg-put-remote-action = "trustgraph.cli.put_remote_action:main"
+tg-delete-remote-action = "trustgraph.cli.delete_remote_action:main"
+tg-list-schemas = "trustgraph.cli.list_schemas:main"
+tg-get-schema = "trustgraph.cli.get_schema:main"
+tg-put-schema = "trustgraph.cli.put_schema:main"
+tg-delete-schema = "trustgraph.cli.delete_schema:main"
+tg-list-capabilities = "trustgraph.cli.list_capabilities:main"
+tg-get-capability = "trustgraph.cli.get_capability:main"
+tg-put-capability = "trustgraph.cli.put_capability:main"
+tg-delete-capability = "trustgraph.cli.delete_capability:main"
 tg-export-workspace-config = "trustgraph.cli.export_workspace_config:main"
 tg-import-workspace-config = "trustgraph.cli.import_workspace_config:main"
 tg-export-workspace = "trustgraph.cli.export_workspace:main"

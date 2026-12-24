@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 default_ident = "text-completion"
 
-default_model = 'gpt-3.5-turbo'
+default_model = 'gpt-5.6-terra'
 default_temperature = 0.0
 default_max_output = 4096
 default_api_key = os.getenv("OPENAI_TOKEN")
@@ -71,11 +71,14 @@ class Processor(LlmService):
 
     def _build_kwargs(self, model_name, temperature):
         """Build API call kwargs using the active variant."""
-        return self.variant.completion_kwargs(
+        kwargs = self.variant.completion_kwargs(
             max_output=self.max_output,
             temperature=temperature,
             thinking=self.thinking,
         )
+        if self.thinking == "off":
+            kwargs.update(self.variant.thinking_off_kwargs(model_name))
+        return kwargs
 
     def _extract_content(self, message):
         """Extract visible content from a response message."""
@@ -317,8 +320,8 @@ class Processor(LlmService):
 
         parser.add_argument(
             '-m', '--model',
-            default="gpt-3.5-turbo",
-            help=f'LLM model (default: GPT-3.5-Turbo)'
+            default=default_model,
+            help=f'LLM model (default: {default_model})'
         )
 
         parser.add_argument(

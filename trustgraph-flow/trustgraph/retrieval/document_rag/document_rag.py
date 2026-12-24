@@ -4,6 +4,9 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
+from trustgraph.base import async_librarian_client
+from trustgraph.schema import documents
+
 # Provenance imports
 from trustgraph.provenance import (
     docrag_question_uri,
@@ -163,6 +166,29 @@ class Query:
             collection=self.collection,
         )
 
+    async def _fetch_batches(self, matches):
+        ids = list(dict.fromkeys(
+            match.chunk_id for match in matches
+            if documents.is_batch_document_id(match.chunk_id)
+        ))
+        texts = {}
+        limit = documents.LIBRARIAN_BATCH_MAX_DOCUMENTS
+        for start in range(0, len(ids), limit):
+            group = ids[start:start + limit]
+            try:
+                contents = await self.rag.fetch_chunks(group)
+            except async_librarian_client.LibrarianClientStopped:
+                raise
+            except Exception as e:
+                logger.warning(f"Batch chunk fetch failed, using streams: {e}")
+                continue
+            if isinstance(contents, dict):
+                for key in group:
+                    text = contents.get(key)
+                    if isinstance(text, str):
+                        texts[key] = text
+        return texts
+
     async def get_docs(self, concepts, query=""):
         """
         Get documents (chunks) matching the query, via the retrieval mode's
@@ -204,16 +230,27 @@ class Query:
         if self.verbose:
             logger.debug(f"Got {len(chunk_matches)} chunks, fetching content from Garage...")
 
+        batch = {}
+        if self.rag.fetch_chunks is not None:
+            batch = await self._fetch_batches(chunk_matches)
+
+        fetched = [None] * len(chunk_matches)
+        missing = []
+        for index, match in enumerate(chunk_matches):
+            chunk_id = match.chunk_id
+            if not chunk_id:
+                continue
+            if isinstance(chunk_id, str) and chunk_id in batch:
+                fetched[index] = (chunk_id, batch[chunk_id])
+            else:
+                missing.append((index, chunk_id))
+
+        matches = iter(missing)
+
         # Workers share the iterator and write to the original rank, so a
         # slow fetch doesn't block the next free slot or reorder results.
-        matches = enumerate(chunk_matches)
-        fetched = [None] * len(chunk_matches)
-
         async def fetch_worker():
-            for index, match in matches:
-                chunk_id = match.chunk_id
-                if not chunk_id:
-                    continue
+            for index, chunk_id in matches:
                 try:
                     content = await self.rag.fetch_chunk(chunk_id)
                     fetched[index] = (chunk_id, content)
@@ -222,7 +259,7 @@ class Query:
 
         workers = [
             asyncio.create_task(fetch_worker())
-            for _ in range(min(MAX_CONCURRENT_CHUNK_FETCHES, len(chunk_matches)))
+            for _ in range(min(MAX_CONCURRENT_CHUNK_FETCHES, len(missing)))
         ]
         try:
             # Let the handler below own cancellation. Otherwise gather also
@@ -262,6 +299,7 @@ class DocumentRag:
             retrieval_mode="vector",
             vector_weight=1.0,
             keyword_weight=1.0,
+            fetch_chunks=None,
     ):
 
         self.verbose = verbose
@@ -289,6 +327,7 @@ class DocumentRag:
         self.retrieval_mode = retrieval_mode
         self.vector_weight = vector_weight
         self.keyword_weight = keyword_weight
+        self.fetch_chunks = fetch_chunks
 
         if self.verbose:
             logger.debug("DocumentRag initialized")

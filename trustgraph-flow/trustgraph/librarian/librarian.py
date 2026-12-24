@@ -1,10 +1,14 @@
 
 from .. schema import LibrarianRequest, LibrarianResponse, Error, Triple
-from .. schema import UploadSession
+from .. schema import UploadSession, documents
 from .. knowledge import hash
 from .. exceptions import RequestError
-from .. tables.library import LibraryTableStore
+from .. tables.library import (
+    CHUNK_BODY_REPLICA_IO_TIMEOUT, LibraryTableStore, object_id_as_uuid,
+    validate_chunk_body_replica_buckets,
+)
 from . blob_store import BlobStore
+import asyncio
 import base64
 import json
 import logging
@@ -18,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 # Default chunk size for multipart uploads
 DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024  # 2MB default
+LIBRARIAN_BATCH_MAX_IN_FLIGHT_READS = 4
 
 class Librarian:
 
@@ -29,7 +34,12 @@ class Librarian:
             object_store_use_ssl=False, object_store_region=None,
             min_chunk_size=1,  # Default: no minimum (for Garage)
             replication_factor=1,
+            chunk_body_replica_buckets=0,
     ):
+
+        self.chunk_body_replica_buckets = validate_chunk_body_replica_buckets(
+            chunk_body_replica_buckets
+        )
 
         self.blob_store = BlobStore(
             object_store_endpoint, object_store_access_key, object_store_secret_key, bucket_name,
@@ -38,11 +48,53 @@ class Librarian:
 
         self.table_store = LibraryTableStore(
             cassandra_host, cassandra_username, cassandra_password, keyspace,
-            replication_factor
+            replication_factor=replication_factor,
+            chunk_body_replica_buckets=self.chunk_body_replica_buckets,
         )
 
         self.load_document = load_document
         self.min_chunk_size = min_chunk_size
+        self.batch_object_read_budget = asyncio.Semaphore(
+            LIBRARIAN_BATCH_MAX_IN_FLIGHT_READS
+        )
+
+    def _chunk_body_replicas_enabled(self):
+        return getattr(self, "chunk_body_replica_buckets", 0) > 0
+
+    async def _write_chunk_body_replica(
+            self, workspace, object_id, body, document_metadata
+    ):
+        if (
+            not self._chunk_body_replicas_enabled()
+            or getattr(document_metadata, "document_type", "") != "chunk"
+            or len(body) > documents.LIBRARIAN_BATCH_MAX_DOCUMENT_BYTES
+        ):
+            return
+
+        try:
+            await self.table_store.add_chunk_body_replica(
+                workspace, object_id, body,
+            )
+        except Exception as e:
+            logger.warning(
+                "Chunk body replica write failed for %s in %s: %s",
+                object_id, workspace, type(e).__name__,
+            )
+
+    async def _read_chunk_body_replicas(self, workspace, object_ids):
+        if not object_ids:
+            return {}
+
+        try:
+            return await self.table_store.get_chunk_body_replicas(
+                workspace, object_ids,
+            )
+        except Exception as e:
+            logger.warning(
+                "Chunk body replica read failed in %s: %s",
+                workspace, type(e).__name__,
+            )
+            return {}
 
     async def add_document(self, request, workspace):
 
@@ -60,8 +112,9 @@ class Librarian:
 
         logger.debug("Adding blob...")
 
+        content = base64.b64decode(request.content)
         await self.blob_store.add(
-            object_id, base64.b64decode(request.content),
+            object_id, content,
             request.document_metadata.kind
         )
 
@@ -69,6 +122,10 @@ class Librarian:
 
         await self.table_store.add_document(
             workspace, request.document_metadata, object_id
+        )
+
+        await self._write_chunk_body_replica(
+            workspace, object_id, content, request.document_metadata,
         )
 
         logger.debug("Add complete")
@@ -85,6 +142,31 @@ class Librarian:
         ):
             raise RuntimeError("Document does not exist")
 
+        # Charge only optional I/O to one budget shared by the entire cascade.
+        replicas_enabled = self._chunk_body_replicas_enabled()
+        remaining = CHUNK_BODY_REPLICA_IO_TIMEOUT
+        loop = asyncio.get_running_loop()
+
+        async def remove_replica(object_id):
+            nonlocal remaining
+            if not replicas_enabled or remaining <= 0:
+                return
+            start = loop.time()
+            try:
+                await asyncio.wait_for(
+                    self.table_store.remove_chunk_body_replica(workspace, object_id),
+                    timeout=remaining,
+                )
+            except Exception as e:
+                logger.warning(
+                    "Chunk body replica delete failed for %s in %s: %s",
+                    object_id, workspace, type(e).__name__,
+                )
+            finally:
+                remaining -= loop.time() - start
+                if remaining <= 0:
+                    logger.warning("Replica cleanup budget exhausted in %s", workspace)
+
         # First, cascade delete all child documents
         children = await self.table_store.list_children(workspace, request.document_id)
         for child in children:
@@ -94,9 +176,14 @@ class Librarian:
                     workspace,
                     child.id
                 )
+                await remove_replica(child_object_id)
                 await self.blob_store.remove(child_object_id)
                 await self.table_store.remove_document(workspace, child.id)
             except Exception as e:
+                if replicas_enabled:
+                    # A surviving child mapping may still expose a copy after
+                    # its blob is gone. Keep the parent for a retry.
+                    raise
                 logger.warning(f"Failed to delete child document {child.id}: {e}")
 
         # Now remove the parent document
@@ -104,6 +191,8 @@ class Librarian:
             workspace,
             request.document_id
         )
+
+        await remove_replica(object_id)
 
         # Remove blob...
         await self.blob_store.remove(object_id)
@@ -619,8 +708,9 @@ class Librarian:
 
         logger.debug("Adding blob...")
 
+        content = base64.b64decode(request.content)
         await self.blob_store.add(
-            object_id, base64.b64decode(request.content),
+            object_id, content,
             request.document_metadata.kind
         )
 
@@ -628,6 +718,10 @@ class Librarian:
 
         await self.table_store.add_document(
             workspace, request.document_metadata, object_id
+        )
+
+        await self._write_chunk_body_replica(
+            workspace, object_id, content, request.document_metadata,
         )
 
         logger.debug("Add child document complete")
@@ -649,6 +743,79 @@ class Librarian:
             error=None,
             document_metadatas=children,
         )
+
+    async def get_document_batch(self, request, workspace):
+        if not hasattr(request, "document_ids"):
+            raise RequestError("Invalid operation: get-document-batch")
+        try:
+            document_ids = documents.validate_batch_document_ids(request.document_ids)
+        except ValueError as exc:
+            raise RequestError(str(exc)) from exc
+
+        contents = {document_id: None for document_id in document_ids}
+        if not document_ids:
+            return LibrarianResponse(document_contents=contents)
+
+        object_ids = await self.table_store.get_document_object_ids(
+            workspace, document_ids,
+        )
+        limit = documents.LIBRARIAN_BATCH_MAX_DOCUMENT_BYTES
+        reads = [
+            (document_id, object_ids[document_id])
+            for document_id in document_ids
+            if object_ids.get(document_id) is not None
+        ]
+
+        if self._chunk_body_replicas_enabled():
+            # The current workspace mapping determines which copies are visible,
+            # including when a document ID has been deleted and reused.
+            mapped = {
+                doc: object_id_as_uuid(value) for doc, value in reads
+            }
+            replicas = await self._read_chunk_body_replicas(
+                workspace, [value for value in mapped.values() if value is not None],
+            )
+            for doc, object_id in mapped.items():
+                if object_id is None:
+                    continue
+                body = replicas.get(object_id)
+                if isinstance(body, memoryview):
+                    body = body.tobytes()
+                if isinstance(body, (bytes, bytearray)) and len(body) <= limit:
+                    contents[doc] = base64.b64encode(body).decode("ascii")
+
+            reads = [
+                (doc, value) for doc, value in reads if contents[doc] is None
+            ]
+        read_iter = iter(reads)
+
+        async def read_worker():
+            for document_id, object_id in read_iter:
+                try:
+                    async with self.batch_object_read_budget:
+                        total_size, data = await self.blob_store.get_first_range(
+                            object_id, limit,
+                        )
+                    if len(data) == total_size <= limit:
+                        contents[document_id] = base64.b64encode(data).decode("ascii")
+                except Exception as e:
+                    logger.warning(
+                        f"Batch read failed for document {document_id}: {e}"
+                    )
+
+        workers = [
+            asyncio.create_task(read_worker())
+            for _ in range(min(LIBRARIAN_BATCH_MAX_IN_FLIGHT_READS, len(reads)))
+        ]
+        try:
+            await asyncio.gather(*(asyncio.shield(worker) for worker in workers))
+        except BaseException:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            raise
+
+        return LibrarianResponse(document_contents=contents)
 
     async def stream_document(self, request, workspace):
         """

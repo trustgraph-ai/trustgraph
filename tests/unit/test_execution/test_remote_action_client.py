@@ -66,7 +66,7 @@ class TestRemoteActionSession:
         assert req.is_final is True
         assert req.user_context == UserContext(user_id="user-1")
 
-        params = json.loads(req.params)
+        params = json.loads(req.inputs)
         assert params["artifact"]["text"] == "hello"
 
         assert props == {"id": "sess-1"}
@@ -83,7 +83,7 @@ class TestRemoteActionSession:
         )
 
         req, _ = client.producer.sent[0]
-        assert req.params == ""
+        assert req.inputs == ""
 
     @pytest.mark.asyncio
     async def test_send_inputs_complete(self):

@@ -139,20 +139,20 @@ async def test_multi_output_step_finalizes_all_seen_ports_to_separate_downstream
     flow, response_producer = _make_flow([s1, s2, s3])
 
     steps = [
-        {"step-id": "1", "capability": "split", "action": "split", "params": {}},
+        {"step-id": "1", "capability": "split", "action": "split", "inputs": {}},
         {
             "step-id": "2",
             "capability": "consume-a",
             "action": "consume-a",
             "depends-on": ["1"],
-            "params": {"in_a": "ref:1:a"},
+            "inputs": {"in_a": "ref:1:a"},
         },
         {
             "step-id": "3",
             "capability": "consume-b",
             "action": "consume-b",
             "depends-on": ["1"],
-            "params": {"in_b": "ref:1:b"},
+            "inputs": {"in_b": "ref:1:b"},
         },
     ]
 
@@ -223,13 +223,13 @@ async def test_multi_output_step_finalizes_all_seen_ports_to_shared_downstream_s
     flow, response_producer = _make_flow([s1, s2])
 
     steps = [
-        {"step-id": "1", "capability": "split", "action": "split", "params": {}},
+        {"step-id": "1", "capability": "split", "action": "split", "inputs": {}},
         {
             "step-id": "2",
             "capability": "join",
             "action": "join",
             "depends-on": ["1"],
-            "params": {"in_a": "ref:1:a", "in_b": "ref:1:b"},
+            "inputs": {"in_a": "ref:1:a", "in_b": "ref:1:b"},
         },
     ]
 
@@ -294,20 +294,20 @@ async def test_empty_final_chunk_finalizes_all_previously_seen_ports(monkeypatch
     flow, _ = _make_flow([s1, s2, s3])
 
     steps = [
-        {"step-id": "1", "capability": "split", "action": "split", "params": {}},
+        {"step-id": "1", "capability": "split", "action": "split", "inputs": {}},
         {
             "step-id": "2",
             "capability": "consume-a",
             "action": "consume-a",
             "depends-on": ["1"],
-            "params": {"in_a": "ref:1:a"},
+            "inputs": {"in_a": "ref:1:a"},
         },
         {
             "step-id": "3",
             "capability": "consume-b",
             "action": "consume-b",
             "depends-on": ["1"],
-            "params": {"in_b": "ref:1:b"},
+            "inputs": {"in_b": "ref:1:b"},
         },
     ]
 

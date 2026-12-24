@@ -26,7 +26,7 @@ def prepare_capabilities(capabilities):
     result = []
     for cap in capabilities.values():
         output_transforms = cap.get("output-transforms", {})
-        fixed_params = cap.get("fixed-params", {})
+        fixed_inputs = cap.get("fixed-inputs", {})
         prepared = {
             "name": cap.get("name", ""),
             "type": cap.get("type", "tool"),
@@ -40,7 +40,7 @@ def prepare_capabilities(capabilities):
                     "optional": inp.get("optional", False),
                 }
                 for inp in cap.get("inputs", [])
-                if inp["port"] not in fixed_params
+                if inp["port"] not in fixed_inputs
             ],
             "outputs": [
                 {
@@ -133,6 +133,7 @@ class Processor(PlannerService):
         steps = self.parse_plan(plan_obj, capabilities)
         plan_inputs = plan_obj.get("inputs", {})
         plan_outputs = plan_obj.get("outputs", {})
+        reasoning = plan_obj.get("reasoning", "")
 
         plan_id = f"plan-{uuid.uuid4().hex[:8]}"
 
@@ -151,6 +152,7 @@ class Processor(PlannerService):
                 steps=steps,
                 inputs=plan_inputs,
                 outputs=plan_outputs,
+                reasoning=reasoning,
             ),
         )
 
@@ -173,29 +175,29 @@ class Processor(PlannerService):
         for item in raw_steps:
             capability = str(item.get("capability", ""))
             cap = capabilities.get(capability)
-            raw_params = item.get("params", {})
+            raw_inputs = item.get("inputs", {})
 
-            params = {}
-            for key, value in raw_params.items():
+            step_inputs = {}
+            for key, value in raw_inputs.items():
                 if isinstance(value, str) and value.startswith("ref:"):
-                    params[key] = value
+                    step_inputs[key] = value
                 elif isinstance(value, str) and value.startswith("input:"):
-                    params[key] = value
+                    step_inputs[key] = value
                 elif isinstance(value, str):
-                    params[key] = self._wrap_literal(
+                    step_inputs[key] = self._wrap_literal(
                         capability, cap, key, value,
                     )
                 elif isinstance(value, dict):
-                    params[key] = value
+                    step_inputs[key] = value
                 else:
-                    params[key] = {
+                    step_inputs[key] = {
                         "artifact-type": "TextBlobArtifact",
                         "artifact": {"text": str(value)},
                     }
 
             if cap:
-                for port, value in cap.get("fixed-params", {}).items():
-                    params[port] = self._wrap_literal(
+                for port, value in cap.get("fixed-inputs", {}).items():
+                    step_inputs[port] = self._wrap_literal(
                         capability, cap, port, value,
                     )
 
@@ -211,13 +213,13 @@ class Processor(PlannerService):
             step_outputs = item.get("outputs", {})
 
             step = ExecutionPlanStep(
-                step_id=str(item.get("step_id", "")),
+                step_id=str(item.get("step-id", "")),
                 capability=capability,
                 action=action,
                 depends_on=[
-                    str(d) for d in item.get("depends_on", [])
+                    str(d) for d in item.get("depends-on", [])
                 ],
-                params=params,
+                inputs=step_inputs,
                 outputs=step_outputs,
                 output_transforms=output_transforms,
                 input_transforms=input_transforms,
@@ -306,7 +308,7 @@ class Processor(PlannerService):
                         f"step '{dep}'"
                     )
 
-            for key, value in step.params.items():
+            for key, value in step.inputs.items():
                 if not isinstance(value, str):
                     continue
 

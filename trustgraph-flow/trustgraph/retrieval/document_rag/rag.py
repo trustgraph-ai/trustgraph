@@ -150,11 +150,19 @@ class Processor(FlowProcessor):
                     document_id=chunk_id, timeout=timeout,
                 )
 
+            fetch_chunks = None
+            if hasattr(flow.librarian, "fetch_document_texts"):
+                async def fetch_chunks(document_ids, timeout=self.fetch_chunk_timeout):
+                    return await flow.librarian.fetch_document_texts(
+                        document_ids=document_ids, timeout=timeout,
+                    )
+
             self.rag = DocumentRag(
                 embeddings_client = flow("embeddings-request"),
                 doc_embeddings_client = flow("document-embeddings-request"),
                 prompt_client = flow("prompt-request"),
                 fetch_chunk = fetch_chunk,
+                fetch_chunks = fetch_chunks,
                 reranker_client = flow("reranker-request"),
                 verbose=True,
                 rerank_diversity_mode=self.rerank_diversity_mode,

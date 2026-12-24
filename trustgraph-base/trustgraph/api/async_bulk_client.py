@@ -4,7 +4,7 @@ import websockets
 from typing import Optional, AsyncIterator, Dict, Any, Iterator
 
 from . types import Triple
-from . bulk_client import _value_to_term
+from . bulk_client import _term_to_value, _value_to_term
 
 
 class AsyncBulkClient:
@@ -83,12 +83,13 @@ class AsyncBulkClient:
         async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
             async for raw_message in websocket:
                 data = json.loads(raw_message)
-                yield Triple(
-                    s=data.get("s", ""),
-                    p=data.get("p", ""),
-                    o=data.get("o", ""),
-                    g=data.get("g", ""),
-                )
+                for triple in data["triples"]:
+                    yield Triple(
+                        s=_term_to_value(triple["s"]),
+                        p=_term_to_value(triple["p"]),
+                        o=_term_to_value(triple["o"]),
+                        g=triple.get("g", ""),
+                    )
 
     async def import_graph_embeddings(self, flow: str, embeddings: AsyncIterator[Dict[str, Any]], **kwargs: Any) -> None:
         """Bulk import graph embeddings via WebSocket"""

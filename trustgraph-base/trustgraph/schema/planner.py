@@ -15,7 +15,7 @@ class ExecutionPlanStep:
     capability: str = ""
     action: str = ""
     depends_on: list[str] = field(default_factory=list)
-    params: dict = field(default_factory=dict)
+    inputs: dict = field(default_factory=dict)
     outputs: dict = field(default_factory=dict)
     output_transforms: dict = field(default_factory=dict)
     input_transforms: dict = field(default_factory=dict)
@@ -30,6 +30,7 @@ class ExecutionPlan:
     steps: list[ExecutionPlanStep] = field(default_factory=list)
     inputs: dict = field(default_factory=dict)
     outputs: dict = field(default_factory=dict)
+    reasoning: str = ""
 
 ############################################################################
 

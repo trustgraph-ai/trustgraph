@@ -13,7 +13,7 @@ class ActionRequestTranslator(MessageTranslator):
             run_id=data.get("run-id", ""),
             step_id=data.get("step-id", ""),
             capability=data.get("capability", ""),
-            params=json.dumps(data.get("params", {})),
+            inputs=json.dumps(data.get("inputs", {})),
             user_context=dict_to_dataclass(uc, UserContext) if uc else None,
             is_final=data.get("is-final", False),
             port=data.get("port", ""),
@@ -26,7 +26,7 @@ class ActionRequestTranslator(MessageTranslator):
             "run-id": obj.run_id,
             "step-id": obj.step_id,
             "capability": obj.capability,
-            "params": json.loads(obj.params) if obj.params else {},
+            "inputs": json.loads(obj.inputs) if obj.inputs else {},
         }
         if obj.user_context:
             result["user-context"] = dataclass_to_dict(obj.user_context)
