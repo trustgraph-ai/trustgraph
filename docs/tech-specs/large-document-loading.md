@@ -267,6 +267,7 @@ Response:
   "chunks-received": [0, 1, 2, 5, 6],
   "missing-chunks": [3, 4, 7, 8],
   "total-chunks": 100,
+  "chunk-size": 5242880,
   "bytes-received": 36700160,
   "total-bytes": 524288000
 }
