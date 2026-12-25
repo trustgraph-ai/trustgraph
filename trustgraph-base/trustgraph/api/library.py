@@ -737,6 +737,7 @@ class Library:
                 - state: "in-progress", "completed", or "expired"
                 - chunks_received: Number of chunks received
                 - total_chunks: Total number of chunks expected
+                - chunk_size: Size of each chunk in bytes
                 - received_chunks: List of received chunk indices
                 - missing_chunks: List of missing chunk indices
                 - bytes_received: Total bytes received
@@ -828,7 +829,7 @@ class Library:
         missing_chunks = status.get("missing-chunks", [])
         total_chunks = status.get("total-chunks", 0)
         total_bytes = status.get("total-bytes", len(document))
-        chunk_size = total_bytes // total_chunks if total_chunks > 0 else DEFAULT_CHUNK_SIZE
+        chunk_size = status.get("chunk-size", DEFAULT_CHUNK_SIZE)
 
         logger.info(f"Resuming upload {upload_id}, {len(missing_chunks)} chunks remaining")
 
