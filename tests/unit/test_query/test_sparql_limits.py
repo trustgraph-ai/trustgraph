@@ -141,6 +141,28 @@ class TestSmallQueriesStaySmall:
         assert len(got) == 2
         assert store.read <= 7
 
+    @pytest.mark.asyncio
+    async def test_optional_filter_stops_querying_when_it_has_enough(self):
+        store = Store(GRAPH)
+        got = await run(
+            store,
+            "SELECT ?s ?v WHERE { ?s ex:type ?t OPTIONAL { ?s ex:score ?v "
+            "FILTER NOT EXISTS { ?s ex:missing ?m } } } LIMIT 2",
+        )
+        assert len(got) == 2
+        assert len(store.limits) <= 4
+
+    @pytest.mark.asyncio
+    async def test_construct_with_an_optional_filter_obeys_the_limit(self):
+        parsed = parse_sparql(
+            f"PREFIX ex: <{EX}> CONSTRUCT {{ ?s ex:is ?t }} WHERE {{ "
+            "?s ex:type ?t OPTIONAL { ?s ex:score ?v FILTER(?v > 5) } }"
+        )
+        got = await materialise(
+            parsed.algebra, Store(GRAPH), collection="default", limit=5,
+        )
+        assert len(got) == 5
+
 
 class TestScanCap:
 

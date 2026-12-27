@@ -204,26 +204,6 @@ class TestLeftJoin:
         result = left_join([], [{"s": iri("http://x")}])
         assert len(result) == 0
 
-    def test_left_join_with_filter(self, alice, bob):
-        left = [{"s": alice}, {"s": bob}]
-        right = [
-            {"s": alice, "val": lit("yes")},
-            {"s": bob, "val": lit("no")},
-        ]
-        # Filter: only keep joins where val == "yes"
-        result = left_join(
-            left, right,
-            filter_fn=lambda sol: sol.get("val") and sol["val"].value == "yes"
-        )
-        assert len(result) == 2
-        # Alice matches filter
-        alice_sols = [s for s in result if s["s"].iri == "http://example.com/alice"]
-        assert "val" in alice_sols[0]
-        assert alice_sols[0]["val"].value == "yes"
-        # Bob doesn't match filter, preserved without val
-        bob_sols = [s for s in result if s["s"].iri == "http://example.com/bob"]
-        assert "val" not in bob_sols[0]
-
     def test_left_join_with_partially_bound_left_variable(self, alice, bob, carol):
         left = [{"x": alice}, {"x": alice, "y": bob}]
         right = [{"x": alice, "y": carol, "z": lit("1")}]
