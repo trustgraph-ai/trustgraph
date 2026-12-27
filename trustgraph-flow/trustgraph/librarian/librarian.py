@@ -636,6 +636,7 @@ class Librarian:
             missing_chunks=missing_list,
             chunks_received=len(chunks_received),
             total_chunks=session["total_chunks"],
+            chunk_size=session["chunk_size"],
             bytes_received=bytes_received,
             total_bytes=session["total_size"],
         )

@@ -4,13 +4,19 @@ Covers the get_documents → update_document path and edge cases
 from issue #893.
 """
 
+import asyncio
+import base64
 import datetime
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from trustgraph.api.library import Library, to_value, from_value
 from trustgraph.api.types import DocumentMetadata, Triple
 from trustgraph.knowledge import Uri, Literal
+from trustgraph.librarian.librarian import Librarian
+from trustgraph.messaging.translators.library import (
+    LibraryRequestTranslator, LibraryResponseTranslator,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -294,3 +300,59 @@ class TestGetUpdateRoundTrip:
         assert isinstance(doc_meta["time"], int)
         assert len(doc_meta["metadata"]) == 1
         assert doc_meta["metadata"][0]["o"]["v"] == "report"
+
+
+# ---------------------------------------------------------------------------
+# resume_upload splits the document on the chunk boundaries of the session
+# ---------------------------------------------------------------------------
+
+class TestResumeUploadChunkBoundaries:
+
+    def test_resumed_upload_reassembles_the_document(self):
+        document = bytes(i % 251 for i in range(5000))
+        chunk_size = 2000
+
+        # Session interrupted after the first of three chunks
+        session = {
+            "upload_id": "up-1",
+            "workspace": "default",
+            "document_id": "doc-1",
+            "document_metadata": "{}",
+            "total_size": len(document),
+            "chunk_size": chunk_size,
+            "total_chunks": 3,
+            "chunks_received": {0: "etag-0"},
+        }
+
+        librarian = Librarian.__new__(Librarian)
+        librarian.table_store = AsyncMock()
+        librarian.table_store.get_upload_session.return_value = session
+        librarian.table_store.list_upload_sessions.return_value = [
+            {**session, "chunks_received": 1},
+        ]
+
+        parts = {0: document[:chunk_size]}
+
+        def request(path, body):
+            if body["operation"] == "upload-chunk":
+                content = base64.b64decode(body["content"])
+                parts[body["chunk-index"]] = content
+                return {}
+            if body["operation"] == "complete-upload":
+                return {}
+
+            # Status queries are answered by the real librarian code
+            handler = getattr(
+                librarian, body["operation"].replace("-", "_")
+            )
+            response = asyncio.run(handler(
+                LibraryRequestTranslator().decode(body), "default",
+            ))
+            return LibraryResponseTranslator().encode(response)
+
+        lib, api = _make_library()
+        api.request.side_effect = request
+
+        lib.resume_upload("up-1", document)
+
+        assert b"".join(parts[i] for i in sorted(parts)) == document
