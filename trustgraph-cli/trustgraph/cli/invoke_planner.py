@@ -53,6 +53,13 @@ def main():
     )
 
     parser.add_argument(
+        '-e', '--effort',
+        choices=['low', 'high'],
+        default='',
+        help='Planner effort level (default: service default)',
+    )
+
+    parser.add_argument(
         '-j', '--json',
         action='store_true',
         help='Output as JSON',
@@ -84,12 +91,15 @@ def main():
         socket = api.socket()
 
         try:
+            request = {
+                "run-id": args.run_id,
+                "goal": goal,
+            }
+            if args.effort:
+                request["effort"] = args.effort
+
             result = socket._send_request_sync(
-                "planner", args.flow_id,
-                {
-                    "run-id": args.run_id,
-                    "goal": goal,
-                },
+                "planner", args.flow_id, request,
             )
         finally:
             socket.close()

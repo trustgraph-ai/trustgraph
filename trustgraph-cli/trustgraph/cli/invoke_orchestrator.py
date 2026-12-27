@@ -75,6 +75,13 @@ def main():
     )
 
     parser.add_argument(
+        '-e', '--effort',
+        choices=['low', 'high'],
+        default='',
+        help='Planner effort level for plan-execute (default: service default)',
+    )
+
+    parser.add_argument(
         '--bindings-file',
         help='Path to a JSON bindings file (input values for parameterised plans)',
     )
@@ -106,6 +113,9 @@ def main():
                   file=sys.stderr)
             sys.exit(1)
         kwargs['workflow'] = args.workflow
+
+    if args.effort:
+        kwargs['effort'] = args.effort
 
     if args.bindings_file:
         with open(args.bindings_file) as f:

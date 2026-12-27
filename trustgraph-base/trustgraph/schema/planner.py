@@ -40,6 +40,7 @@ class ExecutionPlan:
 class PlannerRequest:
     run_id: str = ""
     goal: str = ""
+    effort: str = ""
     user_context: UserContext | None = None
 
 @dataclass
@@ -47,6 +48,7 @@ class PlannerResponse:
     error: Error | None = None
     run_id: str = ""
     plan: ExecutionPlan | None = None
+    bindings: dict = field(default_factory=dict)
 
 planner_request_queue = queue('planner', cls='request')
 planner_response_queue = queue('planner', cls='response')
