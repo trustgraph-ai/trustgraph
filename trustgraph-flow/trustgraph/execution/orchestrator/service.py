@@ -519,6 +519,7 @@ class Processor(FlowProcessor):
         planner_resp = await planner.plan(
             run_id=run_id,
             goal=request.goal,
+            effort=request.effort,
             user_context=request.user_context,
         )
 
@@ -580,10 +581,7 @@ class Processor(FlowProcessor):
         plan_inputs = plan.inputs or {}
         plan_outputs = plan.outputs or {}
 
-        bindings = {}
-        if plan_inputs and request.goal:
-            first_input = next(iter(plan_inputs))
-            bindings[first_input] = request.goal
+        bindings = planner_resp.bindings
 
         await self._execute_plan(
             run_id, plan_id, response_id, steps, flow,

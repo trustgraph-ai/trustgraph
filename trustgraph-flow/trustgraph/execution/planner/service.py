@@ -59,11 +59,18 @@ def prepare_capabilities(capabilities):
     return result
 
 
+default_planner_effort = "high"
+
+
 class Processor(PlannerService):
 
     def __init__(self, **params):
 
         super(Processor, self).__init__(**params)
+
+        self.planner_effort = params.get(
+            "planner_effort", default_planner_effort,
+        )
 
         self.register_specification(
             PromptClientSpec(
@@ -110,6 +117,8 @@ class Processor(PlannerService):
 
     async def create_plan(self, workspace, request, flow):
 
+        effort = request.effort or self.planner_effort
+
         capabilities = self.capabilities.get(workspace, {})
 
         if not capabilities:
@@ -118,10 +127,24 @@ class Processor(PlannerService):
             )
 
         logger.info(
-            f"Planning for run {request.run_id}: {request.goal[:80]}..."
+            f"Planning for run {request.run_id} "
+            f"(effort={effort}): {request.goal[:80]}..."
         )
 
-        result = await flow("prompt-request").plan(
+        if effort == "high":
+            return await self._create_plan_high(
+                workspace, request, flow, capabilities,
+            )
+
+        return await self._create_plan_low(
+            workspace, request, flow, capabilities,
+        )
+
+    async def _create_plan_low(self, workspace, request, flow, capabilities):
+
+        prompt = flow("prompt-request")
+
+        result = await prompt.plan(
             goal=request.goal,
             capabilities=prepare_capabilities(capabilities),
         )
@@ -136,6 +159,12 @@ class Processor(PlannerService):
         reasoning = plan_obj.get("reasoning", "")
 
         plan_id = f"plan-{uuid.uuid4().hex[:8]}"
+
+        bindings = {}
+        if plan_inputs:
+            bindings = await self._bind_inputs(
+                prompt, request.goal, plan_inputs, steps, capabilities,
+            )
 
         logger.info(
             f"Plan {plan_id} for run {request.run_id}: "
@@ -154,7 +183,152 @@ class Processor(PlannerService):
                 outputs=plan_outputs,
                 reasoning=reasoning,
             ),
+            bindings=bindings,
         )
+
+    async def _create_plan_high(self, workspace, request, flow, capabilities):
+
+        prompt = flow("prompt-request")
+        prepared = prepare_capabilities(capabilities)
+
+        # Stage 1: step decomposition
+        step_result = await prompt.prompt(
+            id="planner-steps",
+            variables={
+                "goal": request.goal,
+                "capabilities": prepared,
+            },
+        )
+
+        step_obj = (
+            step_result.object
+            if step_result.object is not None
+            else step_result.objects
+        )
+
+        step_outline = step_obj.get("steps", [])
+        declared_inputs = step_obj.get("inputs", [])
+        reasoning = step_obj.get("reasoning", "")
+
+        logger.info(
+            f"Stage 1 complete: {len(step_outline)} steps, "
+            f"{len(declared_inputs)} declared inputs"
+        )
+
+        # Normalize step dicts for template dot-notation access
+        step_outline = [
+            {
+                "step_id": s.get("step-id", ""),
+                "capability": s.get("capability", ""),
+                "depends_on": s.get("depends-on", []),
+                "purpose": s.get("purpose", ""),
+            }
+            for s in step_outline
+        ]
+
+        # Filter capabilities to only those selected
+        selected_names = {
+            s["capability"] for s in step_outline
+        }
+        selected_capabilities = [
+            c for c in prepared if c["name"] in selected_names
+        ]
+
+        # Stage 2: port wiring
+        wire_result = await prompt.prompt(
+            id="planner-wire",
+            variables={
+                "goal": request.goal,
+                "selected_capabilities": selected_capabilities,
+                "steps": step_outline,
+                "plan_inputs": declared_inputs,
+            },
+        )
+
+        wire_obj = (
+            wire_result.object
+            if wire_result.object is not None
+            else wire_result.objects
+        )
+
+        steps = self.parse_plan(wire_obj, capabilities)
+        plan_inputs = wire_obj.get("inputs", {})
+        plan_outputs = wire_obj.get("outputs", {})
+
+        plan_id = f"plan-{uuid.uuid4().hex[:8]}"
+
+        # Stage 3: bind inputs
+        bindings = {}
+        if plan_inputs:
+            bindings = await self._bind_inputs(
+                prompt, request.goal, plan_inputs, steps, capabilities,
+            )
+
+        logger.info(
+            f"Plan {plan_id} for run {request.run_id}: "
+            f"{len(steps)} steps, "
+            f"{len(plan_inputs)} inputs, "
+            f"{len(plan_outputs)} outputs, "
+            f"{len(bindings)} bindings"
+        )
+
+        return PlannerResponse(
+            run_id=request.run_id,
+            plan=ExecutionPlan(
+                plan_id=plan_id,
+                goal=request.goal,
+                steps=steps,
+                inputs=plan_inputs,
+                outputs=plan_outputs,
+                reasoning=reasoning,
+            ),
+            bindings=bindings,
+        )
+
+    async def _bind_inputs(
+        self, prompt, goal, plan_inputs, steps, capabilities,
+    ):
+        input_usages = {}
+        for step in steps:
+            for port, value in step.inputs.items():
+                if isinstance(value, str) and value.startswith("input:"):
+                    input_name = value[6:]
+                    input_usages[input_name] = {
+                        "step_id": step.step_id,
+                        "capability": step.capability,
+                        "port": port,
+                    }
+
+        plan_input_list = []
+        for name, artifact_type in plan_inputs.items():
+            plan_input_list.append({
+                "name": name,
+                "artifact_type": artifact_type,
+                "usage": input_usages.get(name, None),
+            })
+
+        bind_result = await prompt.prompt(
+            id="planner-bind",
+            variables={
+                "goal": goal,
+                "plan_inputs": plan_input_list,
+            },
+        )
+
+        bindings = (
+            bind_result.object
+            if bind_result.object is not None
+            else bind_result.objects
+        )
+
+        missing = set(plan_inputs) - set(bindings)
+        if missing:
+            raise ValueError(
+                f"Bind stage did not provide values for: "
+                f"{', '.join(sorted(missing))}"
+            )
+
+        return bindings
 
     def parse_plan(self, raw, capabilities):
 
@@ -400,6 +574,15 @@ class Processor(PlannerService):
     @staticmethod
     def add_args(parser):
         PlannerService.add_args(parser)
+
+        parser.add_argument(
+            '--planner-effort',
+            default=default_planner_effort,
+            choices=["low", "high"],
+            help=f'Default planner effort level: low (single prompt) '
+            f'or high (staged pipeline). '
+            f'(default: {default_planner_effort})',
+        )
 
 
 def run():

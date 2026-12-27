@@ -12,6 +12,7 @@ class PlannerRequestTranslator(MessageTranslator):
         return PlannerRequest(
             run_id=data.get("run-id", ""),
             goal=data.get("goal", ""),
+            effort=data.get("effort", ""),
             user_context=dict_to_dataclass(uc, UserContext) if uc else None,
         )
 
@@ -20,6 +21,8 @@ class PlannerRequestTranslator(MessageTranslator):
             "run-id": obj.run_id,
             "goal": obj.goal,
         }
+        if obj.effort:
+            result["effort"] = obj.effort
         if obj.user_context:
             result["user-context"] = dataclass_to_dict(obj.user_context)
         return result
@@ -68,6 +71,9 @@ class PlannerResponseTranslator(MessageTranslator):
             result["steps"] = []
             result["inputs"] = {}
             result["outputs"] = {}
+
+        if obj.bindings:
+            result["bindings"] = obj.bindings
 
         return result
 
