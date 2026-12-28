@@ -986,7 +986,7 @@ class Library:
                     id=v["id"],
                     time=datetime.datetime.fromtimestamp(v["time"]) if "time" in v else None,
                     kind=v["kind"],
-                    title=v["title"],
+                    title=v.get("title", ""),
                     comments=v.get("comments", ""),
                     metadata=[
                         Triple(
@@ -996,7 +996,6 @@ class Library:
                         )
                         for w in v.get("metadata", [])
                     ],
-                    workspace=v.get("workspace", ""),
                     tags=v.get("tags", []),
                     parent_id=v.get("parent-id", ""),
                     document_type=v.get("document-type", "source"),

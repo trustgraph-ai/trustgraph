@@ -14,6 +14,9 @@ from trustgraph.api.library import Library, to_value, from_value
 from trustgraph.api.types import DocumentMetadata, Triple
 from trustgraph.knowledge import Uri, Literal
 from trustgraph.librarian.librarian import Librarian
+from trustgraph.schema import (
+    DocumentMetadata as SchemaDocumentMetadata, LibrarianResponse,
+)
 from trustgraph.messaging.translators.library import (
     LibraryRequestTranslator, LibraryResponseTranslator,
 )
@@ -80,6 +83,28 @@ class TestGetDocumentsMissingTitle:
         result = lib.get_documents()
 
         assert result[0].title == "My Title"
+
+
+class TestListChildren:
+
+    def test_child_documents_are_returned(self):
+        reply = LibraryResponseTranslator().encode(LibrarianResponse(
+            document_metadatas=[
+                SchemaDocumentMetadata(
+                    id=id, time=1700000000, kind="text/plain",
+                    title=title, metadata=[], tags=[],
+                    parent_id="doc-1", document_type="extracted",
+                )
+                for id, title in [("doc-1-p1", "Page 1"), ("doc-1-p2", "")]
+            ],
+        ))
+        lib, api = _make_library(reply)
+
+        children = lib.list_children("doc-1")
+
+        assert [(c.id, c.title) for c in children] == [
+            ("doc-1-p1", "Page 1"), ("doc-1-p2", ""),
+        ]
 
 
 # ---------------------------------------------------------------------------
