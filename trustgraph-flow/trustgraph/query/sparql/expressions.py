@@ -644,7 +644,11 @@ def _eval_function(node, solution):
     elif iri == xsd + "string":
         return Term(type=LITERAL, value=_to_string(args[0]))
     elif iri == xsd + "boolean":
-        return _effective_boolean(args[0])
+        val = args[0]
+        # Untyped "false" and "0" would be true as non-empty strings
+        if isinstance(val, Term) and val.value in ("false", "0"):
+            return False
+        return _effective_boolean(val)
 
     logger.warning(f"Unsupported function: {iri}")
     return None

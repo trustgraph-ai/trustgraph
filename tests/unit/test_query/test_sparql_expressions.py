@@ -993,3 +993,19 @@ class TestComparableValue:
         assert sorted_vals[0].value == "a"
         assert sorted_vals[1].value == "b"
         assert sorted_vals[2].value == "c"
+
+
+class TestBooleanCast:
+
+    @pytest.mark.parametrize("value,expected", [
+        ("true", True), ("1", True), ("false", False), ("0", False),
+    ])
+    def test_cast_reads_the_lexical_form(self, value, expected):
+        from rdflib import URIRef, Variable
+        from rdflib.plugins.sparql.parserutils import CompValue
+
+        expr = CompValue(
+            "Function", iri=URIRef(XSD + "boolean"), expr=[Variable("x")],
+        )
+
+        assert evaluate_expression(expr, {"x": lit(value)}) is expected
