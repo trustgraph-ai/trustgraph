@@ -37,7 +37,10 @@ from . pattern_base import PatternBase, FlowContext
 from . react_pattern import ReactPattern
 from . plan_pattern import PlanThenExecutePattern
 from . supervisor_pattern import SupervisorPattern
-from . aggregator import Aggregator
+from . aggregator import (
+    Aggregator,
+    DEFAULT_TIMEOUT as default_aggregator_timeout,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +49,8 @@ default_max_iterations = 10
 
 
 class Processor(AgentService):
+
+    aggregator_timeout = default_aggregator_timeout
 
     def __init__(self, **params):
 
@@ -57,11 +62,26 @@ class Processor(AgentService):
 
         self.config_key = params.get("config_type", "agent")
 
+        aggregator_timeout = params.get(
+            "aggregator_timeout", default_aggregator_timeout,
+        )
+        if (
+            isinstance(aggregator_timeout, bool)
+            or not isinstance(aggregator_timeout, int)
+            or aggregator_timeout <= 0
+        ):
+            raise ValueError(
+                f"aggregator_timeout must be a positive integer, "
+                f"got {aggregator_timeout!r}"
+            )
+        self.aggregator_timeout = aggregator_timeout
+
         super(Processor, self).__init__(
             **params | {
                 "id": id,
                 "max_iterations": self.max_iterations,
                 "config_type": self.config_key,
+                "aggregator_timeout": self.aggregator_timeout,
             }
         )
 
@@ -77,7 +97,7 @@ class Processor(AgentService):
         self.supervisor_pattern = SupervisorPattern(self)
 
         # Aggregator for supervisor fan-in
-        self.aggregator = Aggregator()
+        self.aggregator = Aggregator(timeout=self.aggregator_timeout)
 
         self.register_config_handler(
             self.on_tools_config, types=["tool", "tool-service"]
@@ -504,6 +524,16 @@ class Processor(AgentService):
             '--config-type',
             default="agent",
             help='Configuration key for prompts (default: agent)',
+        )
+
+        parser.add_argument(
+            '--aggregator-timeout',
+            type=int,
+            default=default_aggregator_timeout,
+            help=(
+                'Supervisor fan-in aggregator timeout in seconds '
+                f'(default: {default_aggregator_timeout})'
+            ),
         )
 
 
