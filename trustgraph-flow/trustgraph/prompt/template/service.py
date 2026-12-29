@@ -22,8 +22,11 @@ logger = logging.getLogger(__name__)
 
 default_ident = "prompt"
 default_concurrency = 1
+default_text_completion_timeout = 600
 
 class Processor(FlowProcessor):
+
+    text_completion_timeout = default_text_completion_timeout
 
     def __init__(self, **params):
 
@@ -33,11 +36,18 @@ class Processor(FlowProcessor):
         # Config key for prompts
         self.config_key = params.get("config_type", "prompt")
 
+        self.text_completion_timeout = int(params.get(
+            "text_completion_timeout", default_text_completion_timeout,
+        ))
+        if self.text_completion_timeout <= 0:
+            raise ValueError("text_completion_timeout must be positive")
+
         super(Processor, self).__init__(
             **params | {
                 "id": id,
                 "config_type": self.config_key,
                 "concurrency": concurrency,
+                "text_completion_timeout": self.text_completion_timeout,
             }
         )
 
@@ -187,7 +197,7 @@ class Processor(FlowProcessor):
                     await flow("text-completion-request").text_completion_stream(
                         system=system, prompt=prompt,
                         handler=forward_chunks,
-                        timeout=600,
+                        timeout=self.text_completion_timeout,
                         response_format=response_format,
                         schema=schema,
                     )
@@ -231,7 +241,7 @@ class Processor(FlowProcessor):
                     result = await flow("text-completion-request").text_completion_stream(
                         system=system, prompt=prompt,
                         handler=collect_chunks,
-                        timeout=600,
+                        timeout=self.text_completion_timeout,
                         response_format=response_format,
                         schema=schema,
                     )
@@ -261,6 +271,7 @@ class Processor(FlowProcessor):
                     try:
                         result = await flow("text-completion-request").text_completion(
                             system=system, prompt=prompt,
+                            timeout=self.text_completion_timeout,
                             response_format=response_format,
                             schema=schema,
                         )
@@ -344,6 +355,16 @@ class Processor(FlowProcessor):
             '--config-type',
             default="prompt",
             help=f'Configuration key for prompts (default: prompt)',
+        )
+
+        parser.add_argument(
+            '--text-completion-timeout',
+            type=int,
+            default=default_text_completion_timeout,
+            help=(
+                'Text completion request timeout in seconds '
+                f'(default: {default_text_completion_timeout})'
+            ),
         )
 
         FlowProcessor.add_args(parser)
