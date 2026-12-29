@@ -330,3 +330,51 @@ class TestGraphRagService:
             Source(uri="urn:document:alpha", title="Primer"),
         ]
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args, extraction, retrieval", [
+    ([], 300, 300),
+    (["--concept-extraction-timeout", "45"], 45, 300),
+    (["--knowledge-retrieval-timeout", "720"], 300, 720),
+])
+async def test_graph_rag_timeouts_reach_clients(args, extraction, retrieval):
+    """Exercise the CLI and the real per-request GraphRag together."""
+    import argparse
+    from trustgraph.base import PromptResult
+    from trustgraph.schema import KnowledgeRetrievalResponse
+
+    parser = argparse.ArgumentParser()
+    Processor.add_args(parser)
+    processor = Processor(taskgroup=MagicMock(), **vars(parser.parse_args(args)))
+    clients = {name: AsyncMock() for name in (
+        "concept-extraction-request", "knowledge-retrieval-request",
+        "triples-request", "prompt-request", "response",
+    )}
+    extract = clients["concept-extraction-request"].extract
+    extract.return_value = ["cat"]
+    retrieve = clients["knowledge-retrieval-request"].retrieve
+    retrieve.return_value = KnowledgeRetrievalResponse(edges=[], seed_entities=[])
+    clients["prompt-request"].prompt.return_value = PromptResult(
+        response_type="text", text="Answer",
+    )
+    flow = MagicMock(side_effect=clients.__getitem__)
+    flow.librarian = AsyncMock()
+    msg = MagicMock()
+    msg.value.return_value = GraphRagQuery(query="What is a cat?")
+    msg.properties.return_value = {"id": "timeout-test"}
+
+    await processor.on_request(msg, MagicMock(), flow)
+
+    extract.assert_awaited_once_with("What is a cat?", timeout=extraction)
+    assert retrieve.await_args.kwargs["timeout"] == retrieval
+    assert clients["response"].send.await_args.args[0].response == "Answer"
+
+
+@pytest.mark.parametrize("params", [
+    {"concept_extraction_timeout": 0},
+    {"knowledge_retrieval_timeout": -1},
+])
+def test_graph_rag_rejects_nonpositive_timeouts(params):
+    with pytest.raises(ValueError, match="timeouts must be positive"):
+        Processor(taskgroup=MagicMock(), **params)
