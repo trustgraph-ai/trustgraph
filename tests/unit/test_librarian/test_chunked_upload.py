@@ -227,8 +227,7 @@ class TestUploadChunk:
         assert resp.error is None
         assert resp.chunk_index == 0
         assert resp.total_chunks == 5
-        # The chunk is added to the dict (len=1), then +1 applied => 2
-        assert resp.chunks_received == 2
+        assert resp.chunks_received == 1
 
     @pytest.mark.asyncio
     async def test_s3_part_number_is_1_indexed(self):
@@ -308,10 +307,28 @@ class TestUploadChunk:
         req = _make_upload_chunk_request(chunk_index=2)
         resp = await lib.upload_chunk(req, "alice")
 
-        # Dict gets chunk 2 added (len=3), then +1 => 4
-        assert resp.chunks_received == 4
+        assert resp.chunks_received == 3
+        assert resp.bytes_received == 3000
         assert resp.total_chunks == 4
         assert resp.total_bytes == 3500
+
+    @pytest.mark.asyncio
+    async def test_retry_short_last_chunk_before_middle_chunk(self):
+        lib = _make_librarian()
+        session = _make_session(
+            total_chunks=3, chunk_size=1000, total_size=2500,
+            chunks_received={0: "e1", 2: "e3"},
+        )
+        lib.table_store.get_upload_session.return_value = session
+        lib.blob_store.upload_part.return_value = "replacement"
+        req = _make_upload_chunk_request(chunk_index=2, content=b"x" * 500)
+
+        status = await lib.get_upload_status(req, "alice")
+        retry = await lib.upload_chunk(req, "alice")
+
+        assert status.missing_chunks == [1]
+        assert status.chunks_received == retry.chunks_received == 2
+        assert status.bytes_received == retry.bytes_received == 1500
 
     @pytest.mark.asyncio
     async def test_bytes_capped_at_total_size(self):
@@ -327,8 +344,8 @@ class TestUploadChunk:
         req = _make_upload_chunk_request(chunk_index=1)
         resp = await lib.upload_chunk(req, "alice")
 
-        # 3 chunks × 3000 = 9000 > 5000, so capped
-        assert resp.bytes_received <= 5000
+        assert resp.chunks_received == 2
+        assert resp.bytes_received == 5000
 
     @pytest.mark.asyncio
     async def test_base64_decodes_content(self):
@@ -531,8 +548,7 @@ class TestGetUploadStatus:
 
         assert resp.missing_chunks == []
         assert resp.chunks_received == 3
-        # 3 * 1000 = 3000 > 2500, so capped
-        assert resp.bytes_received <= 2500
+        assert resp.bytes_received == 2500
 
     @pytest.mark.asyncio
     async def test_rejects_wrong_user(self):

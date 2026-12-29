@@ -24,6 +24,17 @@ logger = logging.getLogger(__name__)
 DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024  # 2MB default
 LIBRARIAN_BATCH_MAX_IN_FLIGHT_READS = 4
 
+
+def _received_bytes(session):
+    """Count the short final part only when its index has arrived."""
+    received = session["chunks_received"]
+    size = session["chunk_size"]
+    total = len(received) * size
+    if session["total_chunks"] - 1 in received:
+        total -= session["total_chunks"] * size - session["total_size"]
+    return total
+
+
 class Librarian:
 
     def __init__(
@@ -475,17 +486,10 @@ class Librarian:
             etag=etag,
         )
 
-        # Calculate progress
-        chunks_received = session["chunks_received"]
-        # Add this chunk if not already present
-        if request.chunk_index not in chunks_received:
-            chunks_received[request.chunk_index] = etag
-
-        num_chunks_received = len(chunks_received) + 1  # +1 for this chunk
-        bytes_received = num_chunks_received * session["chunk_size"]
-        # Adjust for last chunk potentially being smaller
-        if bytes_received > session["total_size"]:
-            bytes_received = session["total_size"]
+        # The session snapshot predates the write. A retry replaces a part.
+        session["chunks_received"][request.chunk_index] = etag
+        num_chunks_received = len(session["chunks_received"])
+        bytes_received = _received_bytes(session)
 
         logger.debug(f"Chunk {request.chunk_index} uploaded, {num_chunks_received}/{session['total_chunks']} complete")
 
@@ -624,10 +628,6 @@ class Librarian:
             if i not in chunks_received
         ]
 
-        bytes_received = len(chunks_received) * session["chunk_size"]
-        if bytes_received > session["total_size"]:
-            bytes_received = session["total_size"]
-
         return LibrarianResponse(
             error=None,
             upload_id=request.upload_id,
@@ -637,7 +637,7 @@ class Librarian:
             chunks_received=len(chunks_received),
             total_chunks=session["total_chunks"],
             chunk_size=session["chunk_size"],
-            bytes_received=bytes_received,
+            bytes_received=_received_bytes(session),
             total_bytes=session["total_size"],
         )
 
