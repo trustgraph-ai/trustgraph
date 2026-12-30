@@ -39,10 +39,21 @@ class AsyncConfigClient:
     """Wraps a RequestResponseClient to provide the same convenience
     methods as the old ConfigClient (get, put, delete, keys, etc.)."""
 
-    def __init__(self, rr_client):
+    def __init__(self, rr_client, timeout=CONFIG_TIMEOUT):
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, int)
+            or timeout <= 0
+        ):
+            raise ValueError(
+                f"timeout must be a positive integer, got {timeout!r}"
+            )
         self._rr = rr_client
+        self.timeout = timeout
 
-    async def _request(self, timeout=CONFIG_TIMEOUT, **kwargs):
+    async def _request(self, timeout=None, **kwargs):
+        if timeout is None:
+            timeout = self.timeout
         resp = await self._rr.request(
             ConfigRequest(**kwargs),
             timeout=timeout,
@@ -53,7 +64,7 @@ class AsyncConfigClient:
             )
         return resp
 
-    async def get(self, workspace, type, key, timeout=CONFIG_TIMEOUT):
+    async def get(self, workspace, type, key, timeout=None):
         resp = await self._request(
             operation="get",
             workspace=workspace,
@@ -64,7 +75,7 @@ class AsyncConfigClient:
             return resp.values[0].value
         return None
 
-    async def put(self, workspace, type, key, value, timeout=CONFIG_TIMEOUT):
+    async def put(self, workspace, type, key, value, timeout=None):
         await self._request(
             operation="put",
             workspace=workspace,
@@ -72,7 +83,7 @@ class AsyncConfigClient:
             timeout=timeout,
         )
 
-    async def put_many(self, workspace, values, timeout=CONFIG_TIMEOUT):
+    async def put_many(self, workspace, values, timeout=None):
         await self._request(
             operation="put",
             workspace=workspace,
@@ -83,7 +94,7 @@ class AsyncConfigClient:
             timeout=timeout,
         )
 
-    async def delete(self, workspace, type, key, timeout=CONFIG_TIMEOUT):
+    async def delete(self, workspace, type, key, timeout=None):
         await self._request(
             operation="delete",
             workspace=workspace,
@@ -91,7 +102,7 @@ class AsyncConfigClient:
             timeout=timeout,
         )
 
-    async def delete_many(self, workspace, keys, timeout=CONFIG_TIMEOUT):
+    async def delete_many(self, workspace, keys, timeout=None):
         await self._request(
             operation="delete",
             workspace=workspace,
@@ -102,7 +113,7 @@ class AsyncConfigClient:
             timeout=timeout,
         )
 
-    async def keys(self, workspace, type, timeout=CONFIG_TIMEOUT):
+    async def keys(self, workspace, type, timeout=None):
         resp = await self._request(
             operation="list",
             workspace=workspace,
@@ -111,7 +122,7 @@ class AsyncConfigClient:
         )
         return resp.directory
 
-    async def get_all(self, workspace, timeout=CONFIG_TIMEOUT):
+    async def get_all(self, workspace, timeout=None):
         resp = await self._request(
             operation="config",
             workspace=workspace,
@@ -119,7 +130,7 @@ class AsyncConfigClient:
         )
         return resp.config
 
-    async def workspaces_for_type(self, type, timeout=CONFIG_TIMEOUT):
+    async def workspaces_for_type(self, type, timeout=None):
         resp = await self._request(
             operation="getvalues-all-ws",
             type=type,
@@ -141,6 +152,18 @@ class Processor(WorkspaceProcessor):
         self.flow_response_queue_base = params.get(
             "flow_response_queue", default_flow_response_queue
         )
+
+        if "config_timeout" in params:
+            config_timeout = params["config_timeout"]
+            if (
+                isinstance(config_timeout, bool)
+                or not isinstance(config_timeout, int)
+                or config_timeout <= 0
+            ):
+                raise ValueError(
+                    f"config_timeout must be a positive integer, "
+                    f"got {config_timeout!r}"
+                )
 
         super(Processor, self).__init__(
             **params | {
@@ -167,7 +190,9 @@ class Processor(WorkspaceProcessor):
             default_timeout=self.config_timeout,
         )
 
-        self.config_client = AsyncConfigClient(rr_client)
+        self.config_client = AsyncConfigClient(
+            rr_client, timeout=self.config_timeout,
+        )
 
         self.flow = FlowConfig(self.config_client, self.async_backend)
 

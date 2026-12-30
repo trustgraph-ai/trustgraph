@@ -11,6 +11,7 @@ Supports dual output to console and Loki for centralized log aggregation.
 import contextvars
 import logging
 import logging.handlers
+import math
 import sys
 import time
 import uuid
@@ -48,17 +49,34 @@ LEVEL_TO_SEVERITY = {
 }
 
 
+default_loki_timeout = 5
+
+
+def _validate_loki_timeout(timeout):
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError(
+            f"loki_timeout must be a positive number, got {timeout!r}"
+        )
+    return timeout
+
+
 class _LokiHandler(logging.Handler):
 
     INITIAL_BACKOFF = 60
     MAX_BACKOFF = 300
     STATUS_INTERVAL = 300
 
-    def __init__(self, url, tags=None, auth=None):
+    def __init__(self, url, tags=None, auth=None, timeout=default_loki_timeout):
         super().__init__()
         self.url = url
         self.tags = tags or {}
         self.auth = auth
+        self.timeout = _validate_loki_timeout(timeout)
         self.session = requests.Session()
         if auth:
             self.session.auth = auth
@@ -95,7 +113,7 @@ class _LokiHandler(logging.Handler):
         resp = self.session.post(
             self.url,
             json=payload,
-            timeout=5,
+            timeout=self.timeout,
         )
         resp.raise_for_status()
 
@@ -196,6 +214,13 @@ def add_logging_args(parser: ArgumentParser) -> None:
         help='Loki password for authentication (optional)'
     )
 
+    parser.add_argument(
+        '--loki-timeout',
+        type=float,
+        default=default_loki_timeout,
+        help=f'Loki push HTTP timeout in seconds (default: {default_loki_timeout})'
+    )
+
 
 def setup_logging(args: dict[str, Any]) -> None:
 
@@ -209,6 +234,9 @@ def setup_logging(args: dict[str, Any]) -> None:
         loki_url = args.get('loki_url', 'http://loki:3100/loki/api/v1/push')
         loki_username = args.get('loki_username')
         loki_password = args.get('loki_password')
+        loki_timeout = _validate_loki_timeout(
+            args.get('loki_timeout', default_loki_timeout)
+        )
 
         try:
             instance_id = str(uuid.uuid4())[:8]
@@ -221,6 +249,7 @@ def setup_logging(args: dict[str, Any]) -> None:
                 url=loki_url,
                 tags={"instance": instance_id},
                 auth=auth,
+                timeout=loki_timeout,
             )
 
             log_queue = Queue(maxsize=500)

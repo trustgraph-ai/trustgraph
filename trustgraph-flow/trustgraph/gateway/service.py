@@ -15,7 +15,7 @@ from trustgraph.base import AuditPublisher
 
 from . auth import IamAuth
 from . audit import make_audit_middleware
-from . config.receiver import ConfigReceiver
+from . config.receiver import ConfigReceiver, default_config_timeout
 from . dispatch.manager import DispatcherManager
 
 from . endpoint.manager import EndpointManager
@@ -83,6 +83,8 @@ class Api:
             receiver_kwargs["config_response_queue"] = config_resp
         if config_push:
             receiver_kwargs["config_push_queue"] = config_push
+        if "config_timeout" in config:
+            receiver_kwargs["config_timeout"] = config["config_timeout"]
 
         self.config_receiver = ConfigReceiver(
             self.pubsub_backend, **receiver_kwargs
@@ -221,6 +223,16 @@ def run():
         type=int,
         default=default_timeout,
         help=f'API request timeout in seconds (default: {default_timeout})',
+    )
+
+    parser.add_argument(
+        '--config-timeout',
+        type=int,
+        default=default_config_timeout,
+        help=(
+            'Config receiver request timeout in seconds '
+            f'(default: {default_config_timeout})'
+        ),
     )
 
     parser.add_argument(

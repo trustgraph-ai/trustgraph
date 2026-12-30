@@ -382,7 +382,9 @@ class BulkClient:
 
         async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
             async for raw_message in websocket:
-                yield json.loads(raw_message)
+                data = json.loads(raw_message)
+                for entity in data["entities"]:
+                    yield entity
 
     def import_document_embeddings(self, flow: str, embeddings: Iterator[Dict[str, Any]], **kwargs: Any) -> None:
         """
@@ -476,7 +478,9 @@ class BulkClient:
 
         async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
             async for raw_message in websocket:
-                yield json.loads(raw_message)
+                data = json.loads(raw_message)
+                for chunk in data["chunks"]:
+                    yield chunk
 
     def import_entity_contexts(
         self, flow: str, contexts: Iterator[Dict[str, Any]],
@@ -600,7 +604,9 @@ class BulkClient:
 
         async with websockets.connect(ws_url, ping_interval=20, ping_timeout=self.timeout) as websocket:
             async for raw_message in websocket:
-                yield json.loads(raw_message)
+                data = json.loads(raw_message)
+                for context in data["entities"]:
+                    yield context
 
     def import_rows(
         self, flow: str, rows: Iterator[Dict[str, Any]],
