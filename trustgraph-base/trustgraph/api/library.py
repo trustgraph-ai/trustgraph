@@ -7,7 +7,9 @@ including document storage, metadata management, and processing workflow coordin
 
 import datetime
 import math
+import os
 import time
+import tempfile
 import base64
 import logging
 
@@ -1073,38 +1075,57 @@ class Library:
         total_bytes_written = 0
         total_bytes = None
 
-        with open(file_path, "wb") as f:
-            while True:
-                input = {
-                    "operation": "stream-document",
-                    "workspace": self.api.workspace,
-                    "document-id": id,
-                    "chunk-index": chunk_index,
-                    "chunk-size": chunk_size,
-                }
+        # The download goes to a temporary file beside the target and is moved
+        # into place only once the last chunk has arrived: opening file_path
+        # first would truncate a file that is already there, and a request that
+        # fails part way would leave a short document under the real name.
+        directory = os.path.dirname(os.path.abspath(file_path)) or "."
+        handle, temp_path = tempfile.mkstemp(
+            dir=directory, prefix=".tg-download-", suffix=".part",
+        )
 
-                response = self.request(input)
+        try:
+            with os.fdopen(handle, "wb") as f:
+                while True:
+                    input = {
+                        "operation": "stream-document",
+                        "workspace": self.api.workspace,
+                        "document-id": id,
+                        "chunk-index": chunk_index,
+                        "chunk-size": chunk_size,
+                    }
 
-                content_b64 = response.get("content", "")
-                chunk_data = base64.b64decode(content_b64)
+                    response = self.request(input)
 
-                if not chunk_data:
-                    break
+                    content_b64 = response.get("content", "")
+                    chunk_data = base64.b64decode(content_b64)
 
-                f.write(chunk_data)
-                total_bytes_written += len(chunk_data)
+                    if not chunk_data:
+                        break
 
-                total_chunks = response.get("total-chunks", 1)
-                total_bytes = response.get("total-bytes", total_bytes_written)
+                    f.write(chunk_data)
+                    total_bytes_written += len(chunk_data)
 
-                if on_progress:
-                    on_progress(total_bytes_written, total_bytes)
+                    total_chunks = response.get("total-chunks", 1)
+                    total_bytes = response.get("total-bytes", total_bytes_written)
 
-                # Check if we've received all chunks
-                if chunk_index >= total_chunks - 1:
-                    break
+                    if on_progress:
+                        on_progress(total_bytes_written, total_bytes)
 
-                chunk_index += 1
+                    # Check if we've received all chunks
+                    if chunk_index >= total_chunks - 1:
+                        break
+
+                    chunk_index += 1
+
+            os.replace(temp_path, file_path)
+
+        except BaseException:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+            raise
 
         return total_bytes_written
 
