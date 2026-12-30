@@ -16,7 +16,7 @@ from .. schema import config_push_queue, config_request_queue
 from .. schema import config_response_queue
 from .. log_level import LogLevel
 from . pubsub import get_async_pubsub, add_pubsub_args
-from . receiver_pool import ReceiverPool
+from . receiver_pool import ReceiverPool, default_queue_poll_timeout
 from . sender_pool import SenderPool
 from . request_response_client import RequestResponseClient
 from . logging import add_logging_args, setup_logging
@@ -52,6 +52,9 @@ class AsyncProcessor:
             backend=self.async_backend,
             concurrency=self.concurrency,
             processor_id=self.id,
+            queue_poll_timeout=params.get(
+                "queue_poll_timeout", default_queue_poll_timeout
+            ),
         )
 
         self.sender_pool = SenderPool(
@@ -477,6 +480,14 @@ class AsyncProcessor:
             default=default_config_timeout,
             help=f'Config request timeout in seconds '
                  f'(default: {default_config_timeout})',
+        )
+
+        parser.add_argument(
+            '--queue-poll-timeout',
+            type=float,
+            default=default_queue_poll_timeout,
+            help=f'Work queue poll timeout in seconds '
+                 f'(default: {default_queue_poll_timeout})',
         )
 
         parser.add_argument(

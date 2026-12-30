@@ -10,6 +10,7 @@ signal completion via futures.
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Awaitable
@@ -18,6 +19,21 @@ from .async_backend import AsyncPubSubBackend, AsyncBackendConsumer, Message
 from ..exceptions import TooManyRequests
 
 logger = logging.getLogger(__name__)
+
+default_queue_poll_timeout = 1.0
+
+
+def _validate_queue_poll_timeout(timeout):
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError(
+            f"queue_poll_timeout must be a positive number, got {timeout!r}"
+        )
+    return timeout
 
 
 @dataclass
@@ -64,10 +80,14 @@ class ReceiverPool:
     def __init__(
         self, backend: AsyncPubSubBackend, concurrency: int = 1,
         processor_id: str | None = None,
+        queue_poll_timeout: float = default_queue_poll_timeout,
     ):
         self.backend = backend
         self.concurrency = concurrency
         self.processor_id = processor_id
+        self.queue_poll_timeout = _validate_queue_poll_timeout(
+            queue_poll_timeout
+        )
         self.work_queue = asyncio.Queue(maxsize=concurrency)
         self.registrations: list[ConsumerRegistration] = []
         self.worker_tasks: list[asyncio.Task] = []
@@ -326,7 +346,7 @@ class ReceiverPool:
             while self.running:
                 try:
                     item = await asyncio.wait_for(
-                        self.work_queue.get(), timeout=1.0,
+                        self.work_queue.get(), timeout=self.queue_poll_timeout,
                     )
                 except asyncio.TimeoutError:
                     continue
