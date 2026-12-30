@@ -30,6 +30,7 @@ default_ident = "iam-svc"
 
 default_iam_request_queue = iam_request_queue
 default_iam_response_queue = iam_response_queue
+default_workspace_config_timeout = 10
 
 # Environment variables consulted as a fallback when the
 # corresponding params field is not set in the processor-group YAML
@@ -49,6 +50,19 @@ class Processor(AsyncProcessor):
         iam_resp_q = params.get(
             "iam_response_queue", default_iam_response_queue,
         )
+        workspace_config_timeout = params.get(
+            "workspace_config_timeout", default_workspace_config_timeout,
+        )
+        if (
+            isinstance(workspace_config_timeout, bool)
+            or not isinstance(workspace_config_timeout, int)
+            or workspace_config_timeout <= 0
+        ):
+            raise ValueError(
+                "workspace_config_timeout must be a positive integer, "
+                f"got {workspace_config_timeout!r}"
+            )
+        self.workspace_config_timeout = workspace_config_timeout
 
         # Resolve bootstrap mode + token.  Precedence: explicit
         # params (CLI / processor-group YAML) → environment variable
@@ -228,7 +242,7 @@ class Processor(AsyncProcessor):
                     workspace=workspace,
                     values=[ConfigValue(type=type, key=key, value=value)],
                 ),
-                timeout=10,
+                timeout=self.workspace_config_timeout,
             )
         finally:
             await client.close()
@@ -243,7 +257,7 @@ class Processor(AsyncProcessor):
                     workspace=workspace,
                     keys=[ConfigKey(type=type, key=key)],
                 ),
-                timeout=10,
+                timeout=self.workspace_config_timeout,
             )
         finally:
             await client.close()
@@ -417,6 +431,15 @@ class Processor(AsyncProcessor):
             "--iam-response-queue",
             default=default_iam_response_queue,
             help=f"IAM response queue (default: {default_iam_response_queue})",
+        )
+        parser.add_argument(
+            "--workspace-config-timeout",
+            type=int,
+            default=default_workspace_config_timeout,
+            help=(
+                "Timeout in seconds for workspace config sync requests "
+                f"(default: {default_workspace_config_timeout})"
+            ),
         )
         parser.add_argument(
             "--bootstrap-mode",
