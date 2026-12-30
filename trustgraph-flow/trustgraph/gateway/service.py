@@ -19,6 +19,7 @@ from . config.receiver import ConfigReceiver
 from . dispatch.manager import DispatcherManager
 
 from . endpoint.manager import EndpointManager
+from . endpoint.socket import default_shutdown_timeout
 
 from prometheus_client import start_http_server
 
@@ -141,12 +142,16 @@ class Api:
             component_name="api-gateway",
         )
 
+        self.socket_shutdown_timeout = config.get(
+            "socket_shutdown_timeout", default_shutdown_timeout
+        )
+
         self.endpoint_manager = EndpointManager(
             dispatcher_manager = self.dispatcher_manager,
             auth = self.auth,
             prometheus_url = self.prometheus_url,
             timeout = self.timeout,
-
+            socket_shutdown_timeout = self.socket_shutdown_timeout,
         )
 
         self.endpoints = [
@@ -216,6 +221,13 @@ def run():
         type=int,
         default=default_timeout,
         help=f'API request timeout in seconds (default: {default_timeout})',
+    )
+
+    parser.add_argument(
+        '--socket-shutdown-timeout',
+        type=float,
+        default=default_shutdown_timeout,
+        help=f'WebSocket dispatcher shutdown timeout in seconds (default: {default_shutdown_timeout})',
     )
 
     add_logging_args(parser)
