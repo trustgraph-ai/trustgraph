@@ -16,6 +16,9 @@ from collections import defaultdict
 
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 
+from rdflib.paths import (
+    Path, InvPath, SequencePath, AlternativePath, MulPath, NegatedPath,
+)
 from rdflib.term import Variable, URIRef, Literal, BNode
 from rdflib.plugins.sparql.parserutils import CompValue
 
@@ -165,7 +168,8 @@ async def _eval_project(node, tc, collection, limit, user_context, graph):
 
 
 def _query_cache_key(s_val, p_val, o_val, graph=None):
-    return (_term_key(s_val), _term_key(p_val), _term_key(o_val), graph)
+    p_key = p_val if isinstance(p_val, Path) else _term_key(p_val)
+    return (_term_key(s_val), p_key, _term_key(o_val), graph)
 
 
 async def _cached_query(cache, tc, s_val, p_val, o_val, limit, collection,
@@ -197,13 +201,20 @@ async def _lookup(tc, s_val, p_val, o_val, limit, collection, user_context,
         # One extra row tells "exactly at the cap" from "cut at the cap".
         fetch = MAX_PATTERN_ROWS + 1
 
+    if isinstance(p_val, Path):
+        source = _lookup_path(
+            tc, s_val, p_val, o_val, collection, user_context, graph
+        )
+    else:
+        source = tc.query_gen(
+            s=s_val, p=p_val, o=o_val,
+            limit=fetch, collection=collection,
+            user_context=user_context,
+            g=graph,
+        )
+
     count = 0
-    async for triple in tc.query_gen(
-        s=s_val, p=p_val, o=o_val,
-        limit=fetch, collection=collection,
-        user_context=user_context,
-        g=graph,
-    ):
+    async for triple in source:
         count += 1
         if count > MAX_PATTERN_ROWS:
             raise EvaluationError(
@@ -212,6 +223,140 @@ async def _lookup(tc, s_val, p_val, o_val, limit, collection, user_context,
                 f"query more selective."
             )
         yield triple
+
+
+# --- Property paths ---
+
+async def _lookup_path(tc, s_val, path, o_val, collection, user_context,
+                       graph):
+    """
+    Matches of a pattern whose predicate is a property path, such as
+    ``rdfs:subClassOf*``.  They have a subject and an object, no predicate.
+    """
+    async def step(path, s, o):
+        """Yield the (subject, object) pairs that ``path`` connects."""
+        if isinstance(path, URIRef):
+            async for t in scan(s, rdflib_term_to_term(path), o):
+                yield _to_term(t.s), _to_term(t.o)
+
+        elif isinstance(path, InvPath):
+            async for x, y in step(path.arg, o, s):
+                yield y, x
+
+        elif isinstance(path, SequencePath):
+            async for pair in sequence(path.args, s, o):
+                yield pair
+
+        elif isinstance(path, AlternativePath):
+            for arg in path.args:
+                async for pair in step(arg, s, o):
+                    yield pair
+
+        elif isinstance(path, NegatedPath):
+            async for pair in negated(path.args, s, o):
+                yield pair
+
+        elif isinstance(path, MulPath):
+            async for pair in repeated(path, s, o):
+                yield pair
+
+        else:
+            raise EvaluationError(f"Unsupported property path: {path}")
+
+    async def scan(s, p, o):
+        # A literal is never the subject of a triple
+        if s is not None and s.type == LITERAL:
+            return
+        async for t in _lookup(
+            tc, s, p, o, UNBOUNDED, collection, user_context, graph
+        ):
+            yield t
+
+    async def sequence(args, s, o):
+        if len(args) == 1:
+            async for pair in step(args[0], s, o):
+                yield pair
+        elif s is None and o is not None:
+            # Only the end is known: walk back from it
+            async for mid, y in step(args[-1], None, o):
+                async for x, _ in sequence(args[:-1], None, mid):
+                    yield x, y
+        else:
+            async for x, mid in step(args[0], s, None):
+                async for _, y in sequence(args[1:], mid, o):
+                    yield x, y
+
+    async def negated(args, s, o):
+        # rdflib's parser drops the IRI of an inverse in !(^p), so there is
+        # no way to tell which edges to leave out
+        if not all(isinstance(a, URIRef) for a in args):
+            raise EvaluationError(
+                "An inverse (^) inside a negated property set is not supported"
+            )
+        excluded = {str(a) for a in args}
+        async for t in scan(s, None, o):
+            if _to_term(t.p).iri not in excluded:
+                yield _to_term(t.s), _to_term(t.o)
+
+    async def repeated(path, s, o):
+        """``?``, ``*`` and ``+``: each pair once, however it is reached."""
+        if s is not None or o is not None:
+            forward = s is not None
+            start, goal = (s, o) if forward else (o, s)
+
+            async def neighbours(node):
+                if forward:
+                    async for _, y in step(path.path, node, None):
+                        yield y
+                else:
+                    async for x, _ in step(path.path, None, node):
+                        yield x
+
+            async for end in reachable(path, start, neighbours):
+                if goal is None or _term_key(end) == _term_key(goal):
+                    yield (start, end) if forward else (end, start)
+                    if goal is not None:
+                        return
+            return
+
+        # Neither end is known: read the edges once and walk them in memory
+        edges = defaultdict(list)
+        nodes = {}
+        async for x, y in step(path.path, None, None):
+            edges[_term_key(x)].append(y)
+            nodes.setdefault(_term_key(x), x)
+        if path.zero:
+            # Every node of the graph is connected to itself
+            async for t in scan(None, None, None):
+                for node in (_to_term(t.s), _to_term(t.o)):
+                    nodes.setdefault(_term_key(node), node)
+
+        async def known(node):
+            for y in edges.get(_term_key(node), ()):
+                yield y
+
+        for start in nodes.values():
+            async for end in reachable(path, start, known):
+                yield start, end
+
+    async def reachable(path, start, neighbours):
+        seen = set()
+        if path.zero:
+            seen.add(_term_key(start))
+            yield start
+        frontier = [start]
+        while frontier:
+            found = []
+            for node in frontier:
+                async for end in neighbours(node):
+                    if _term_key(end) not in seen:
+                        seen.add(_term_key(end))
+                        found.append(end)
+                        yield end
+            frontier = found if path.more else []
+
+    async for s, o in step(path, s_val, o_val):
+        yield Triple(s=s, p=None, o=o)
 
 
 def _pattern_can_drop_rows(sol, *tmpl):
@@ -1124,13 +1269,16 @@ def _resolve_term(tmpl, solution):
     """
     Resolve a triple pattern term. If it's a variable and bound in the
     solution, return the bound Term. Otherwise return None (wildcard)
-    for variables, or convert concrete terms.
+    for variables, or convert concrete terms. A property path is returned
+    as it is, for _lookup to follow.
     """
     if isinstance(tmpl, Variable):
         name = str(tmpl)
         if name in solution:
             return solution[name]
         return None
+    elif isinstance(tmpl, Path):
+        return tmpl
     else:
         return rdflib_term_to_term(tmpl)
 
