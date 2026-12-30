@@ -6,6 +6,7 @@ relevance.
 """
 
 import logging
+import math
 import os
 
 import httpx
@@ -23,9 +24,23 @@ default_url = os.getenv(
     "ASSETFEED_URL", "https://api.assetfeed.com/api/v1/models"
 )
 default_api_key = os.getenv("ASSETFEED_API_KEY")
+default_timeout = 60
 
 # The API scores up to 100 documents per request
 max_documents = 100
+
+
+def _validate_timeout(timeout):
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError(
+            f"timeout must be a positive number, got {timeout!r}"
+        )
+    return timeout
 
 class Processor(RerankerService):
 
@@ -34,7 +49,7 @@ class Processor(RerankerService):
         model = params.get("model", default_model)
         url = params.get("url", default_url)
         api_key = params.get("api_key", default_api_key)
-        timeout = params.get("timeout", 60)
+        timeout = _validate_timeout(params.get("timeout", default_timeout))
 
         if api_key is None:
             raise RuntimeError("AssetFeed API key not specified")
@@ -47,13 +62,14 @@ class Processor(RerankerService):
         )
 
         self.default_model = model
+        self.timeout = timeout
         self.endpoint = url.rstrip("/") + "/rerank"
         self.client = httpx.AsyncClient(
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "User-Agent": "trustgraph-assetfeed-reranker",
             },
-            timeout=timeout,
+            timeout=self.timeout,
         )
 
     async def _rerank(self, query, documents, top_n, model):
@@ -145,6 +161,13 @@ class Processor(RerankerService):
             '-u', '--url',
             default=default_url,
             help=f'AssetFeed models API base URL (default: {default_url})'
+        )
+
+        parser.add_argument(
+            '--timeout',
+            type=float,
+            default=default_timeout,
+            help=f'HTTP request timeout in seconds (default: {default_timeout})'
         )
 
 def run():
