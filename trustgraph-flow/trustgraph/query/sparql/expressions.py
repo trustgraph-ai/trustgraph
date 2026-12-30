@@ -26,9 +26,23 @@ logger = logging.getLogger(__name__)
 
 _exists_callback_var = ContextVar("_exists_callback", default=None)
 
+XSD = "http://www.w3.org/2001/XMLSchema#"
+
 _EXPONENT_DATATYPES = (
     "http://www.w3.org/2001/XMLSchema#double",
     "http://www.w3.org/2001/XMLSchema#float",
+)
+
+_INTEGER_DATATYPES = frozenset(XSD + name for name in (
+    "integer", "nonPositiveInteger", "negativeInteger", "nonNegativeInteger",
+    "positiveInteger", "long", "int", "short", "byte", "unsignedLong",
+    "unsignedInt", "unsignedShort", "unsignedByte",
+))
+
+_INTEGER_RE = re.compile(r"[+-]?[0-9]+")
+_DECIMAL_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)")
+_DOUBLE_RE = re.compile(
+    r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?|[+-]?INF|NaN"
 )
 
 
@@ -322,6 +336,9 @@ def _eval_builtin(name, node, solution):
         val = evaluate_expression(node.arg, solution)
         return isinstance(val, Term) and val.type == BLANK
 
+    if builtin == "isNUMERIC":
+        return _is_numeric(evaluate_expression(node.arg, solution))
+
     if builtin == "STR":
         val = evaluate_expression(node.arg, solution)
         return Term(type=LITERAL, value=_to_string(val))
@@ -331,6 +348,24 @@ def _eval_builtin(name, node, solution):
         if isinstance(val, Term) and val.type == LITERAL:
             return Term(type=LITERAL, value=val.language or "")
         return Term(type=LITERAL, value="")
+
+    if builtin == "STRDT":
+        val = evaluate_expression(node.arg1, solution)
+        datatype = evaluate_expression(node.arg2, solution)
+        if not _is_plain_string(val):
+            return None
+        if not isinstance(datatype, Term) or datatype.type != IRI:
+            return None
+        return Term(type=LITERAL, value=val.value, datatype=datatype.iri)
+
+    if builtin == "STRLANG":
+        val = evaluate_expression(node.arg1, solution)
+        tag = evaluate_expression(node.arg2, solution)
+        if not _is_plain_string(val) or not _is_plain_string(tag):
+            return None
+        if not tag.value:
+            return None
+        return Term(type=LITERAL, value=val.value, language=tag.value)
 
     if builtin == "DATATYPE":
         val = evaluate_expression(node.arg, solution)
@@ -579,6 +614,15 @@ def _eval_builtin(name, node, solution):
                 return Term(type=LITERAL, value=offset[:3] + ":" + offset[3:])
         return Term(type=LITERAL, value="")
 
+    if builtin == "TIMEZONE":
+        dt = _to_datetime(evaluate_expression(node.arg, solution))
+        if dt is None or dt.tzinfo is None:
+            return None
+        return Term(
+            type=LITERAL, value=_format_offset(dt.utcoffset()),
+            datatype=XSD + "dayTimeDuration",
+        )
+
     if builtin == "RAND":
         return random.random()
 
@@ -604,6 +648,12 @@ def _eval_builtin(name, node, solution):
         val = _to_string(evaluate_expression(node.arg, solution))
         return Term(
             type=LITERAL, value=hashlib.sha256(val.encode()).hexdigest()
+        )
+
+    if builtin == "SHA384":
+        val = _to_string(evaluate_expression(node.arg, solution))
+        return Term(
+            type=LITERAL, value=hashlib.sha384(val.encode()).hexdigest()
         )
 
     if builtin == "SHA512":
@@ -737,6 +787,52 @@ def _to_numeric(val):
         except (ValueError, TypeError):
             return None
     return None
+
+
+def _is_plain_string(val):
+    """True for a string literal with no language tag."""
+    return (
+        isinstance(val, Term) and val.type == LITERAL
+        and not val.language
+        and val.datatype in (None, "", XSD + "string")
+    )
+
+
+def _is_numeric(val):
+    """
+    True for a number computed by an expression, or a literal that has a
+    numeric datatype and a valid value for it: "12"^^xsd:integer is numeric,
+    the string "12" and "abc"^^xsd:integer are not.
+    """
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, (int, float)):
+        return True
+    if not isinstance(val, Term) or val.type != LITERAL:
+        return False
+    if val.datatype in _INTEGER_DATATYPES:
+        pattern = _INTEGER_RE
+    elif val.datatype == XSD + "decimal":
+        pattern = _DECIMAL_RE
+    elif val.datatype in _EXPONENT_DATATYPES:
+        pattern = _DOUBLE_RE
+    else:
+        return False
+    return pattern.fullmatch(val.value.strip()) is not None
+
+
+def _format_offset(offset):
+    """Format a UTC offset as xsd:dayTimeDuration: -PT8H, PT5H30M, PT0S."""
+    minutes = int(offset.total_seconds()) // 60
+    if minutes == 0:
+        return "PT0S"
+    sign = "-" if minutes < 0 else ""
+    hours, minutes = divmod(abs(minutes), 60)
+    return (
+        sign + "PT"
+        + (f"{hours}H" if hours else "")
+        + (f"{minutes}M" if minutes else "")
+    )
 
 
 def _to_datetime(val):

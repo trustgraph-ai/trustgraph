@@ -1009,3 +1009,74 @@ class TestBooleanCast:
         )
 
         assert evaluate_expression(expr, {"x": lit(value)}) is expected
+
+
+class TestLiteralFunctions:
+    """isNumeric, STRDT, STRLANG, TIMEZONE and SHA384, as rdflib parses them."""
+
+    def _eval(self, expression, **solution):
+        from trustgraph.query.sparql.parser import parse_sparql
+        parsed = parse_sparql(
+            f"PREFIX xsd: <{XSD}> SELECT ({expression} AS ?r) WHERE {{}}"
+        )
+        return evaluate_expression(parsed.algebra.p.p.expr, solution)
+
+    @pytest.mark.parametrize("value, datatype, expected", [
+        ("30", "integer", True),
+        ("-7", "long", True),
+        ("1.50", "decimal", True),
+        ("2.5e0", "double", True),
+        ("INF", "float", True),
+        ("abc", "integer", False),
+        ("1.5", "integer", False),
+        ("30", "string", False),
+        ("2026-01-01", "date", False),
+    ])
+    def test_is_numeric(self, value, datatype, expected):
+        x = lit(value, datatype=XSD + datatype)
+        assert self._eval("isNumeric(?x)", x=x) is expected
+
+    def test_is_numeric_other_terms(self):
+        assert self._eval("isNumeric(?x)", x=lit("30")) is False
+        assert self._eval("isNumeric(?x)", x=iri("http://e/1")) is False
+        assert self._eval("isNumeric(?x)") is False
+        assert self._eval("isNumeric(1 + 1)") is True
+        assert self._eval("isNumeric(1 = 1)") is False
+
+    def test_strdt(self):
+        result = self._eval("STRDT(?x, xsd:integer)", x=lit("5"))
+        assert (result.value, result.datatype) == ("5", XSD + "integer")
+
+    def test_strlang(self):
+        result = self._eval("STRLANG(?x, 'en')", x=lit("chat"))
+        assert (result.value, result.language) == ("chat", "en")
+
+    @pytest.mark.parametrize("call", [
+        "STRDT(?x, xsd:integer)", "STRLANG(?x, 'en')",
+    ])
+    def test_strdt_strlang_need_a_plain_string(self, call):
+        assert self._eval(call) is None
+        assert self._eval(call, x=iri("http://e/1")) is None
+        assert self._eval(call, x=lit("chat", language="fr")) is None
+        assert self._eval(call, x=lit("5", datatype=XSD + "integer")) is None
+
+    @pytest.mark.parametrize("value, expected", [
+        ("2026-01-10T14:45:13-08:00", "-PT8H"),
+        ("2026-01-10T14:45:13+05:30", "PT5H30M"),
+        ("2026-01-10T14:45:13+00:00", "PT0S"),
+    ])
+    def test_timezone(self, value, expected):
+        result = self._eval(
+            "TIMEZONE(?x)", x=lit(value, datatype=XSD + "dateTime")
+        )
+        assert result.value == expected
+        assert result.datatype == XSD + "dayTimeDuration"
+
+    def test_timezone_without_zone_is_an_error(self):
+        x = lit("2026-01-10T14:45:13", datatype=XSD + "dateTime")
+        assert self._eval("TIMEZONE(?x)", x=x) is None
+
+    def test_sha384(self):
+        import hashlib
+        result = self._eval("SHA384(?x)", x=lit("abc"))
+        assert result.value == hashlib.sha384(b"abc").hexdigest()
