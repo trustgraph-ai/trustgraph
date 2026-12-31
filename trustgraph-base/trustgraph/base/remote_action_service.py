@@ -31,12 +31,29 @@ default_topic = "action"
 DEFAULT_IDLE_TIMEOUT = 90
 
 
+def _validate_idle_timeout(idle_timeout):
+    if (
+        isinstance(idle_timeout, bool)
+        or not isinstance(idle_timeout, int)
+        or idle_timeout <= 0
+    ):
+        raise ValueError(
+            f"idle_timeout must be a positive integer, "
+            f"got {idle_timeout!r}"
+        )
+    return idle_timeout
+
+
 class RemoteActionService(AsyncProcessor):
 
     inputs = {}
     outputs = {}
 
     def __init__(self, **params):
+
+        idle_timeout = _validate_idle_timeout(
+            params.get("idle_timeout", DEFAULT_IDLE_TIMEOUT),
+        )
 
         super(RemoteActionService, self).__init__(**params)
 
@@ -49,9 +66,7 @@ class RemoteActionService(AsyncProcessor):
         self._buffers = {}
         self._invocations = {}
         self._timers = {}
-        self._idle_timeout = params.get(
-            "idle_timeout", DEFAULT_IDLE_TIMEOUT,
-        )
+        self._idle_timeout = idle_timeout
 
         if not hasattr(__class__, "remote_action_metric"):
             __class__.remote_action_metric = Counter(
@@ -309,4 +324,14 @@ class RemoteActionService(AsyncProcessor):
             default=default_topic,
             help=f'Topic name for request/response '
                  f'(default: {default_topic})'
+        )
+
+        parser.add_argument(
+            '--idle-timeout',
+            type=int,
+            default=DEFAULT_IDLE_TIMEOUT,
+            help=(
+                'Invocation idle timeout in seconds '
+                f'(default: {DEFAULT_IDLE_TIMEOUT})'
+            ),
         )
