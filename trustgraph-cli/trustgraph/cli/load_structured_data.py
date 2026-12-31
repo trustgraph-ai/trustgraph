@@ -327,7 +327,7 @@ def _read_input_data(input_file, format_info):
         encoding = format_info.get('encoding', 'utf-8')
         
         with open(input_file, 'r', encoding=encoding) as f:
-            raw_data = f.read()
+            raw_data = f.read().removeprefix('\ufeff')
         
         logger.info(f"Read {len(raw_data)} characters from input file")
         return raw_data
@@ -632,7 +632,7 @@ def _auto_discover_schema(api_url, input_file, sample_chars, flow, logger, retur
     try:
         # Read sample data
         with open(input_file, 'r', encoding='utf-8') as f:
-            sample_data = f.read(sample_chars)
+            sample_data = f.read(sample_chars).removeprefix('\ufeff')
             logger.info(f"Read {len(sample_data)} characters for analysis")
         
         # Import API modules
@@ -724,7 +724,7 @@ def _auto_generate_descriptor(api_url, input_file, schema_name, sample_chars, fl
     try:
         # Read sample data
         with open(input_file, 'r', encoding='utf-8') as f:
-            sample_data = f.read(sample_chars)
+            sample_data = f.read(sample_chars).removeprefix('\ufeff')
         
         # Import API modules
         from trustgraph.api import Api
@@ -775,7 +775,7 @@ def _auto_parse_preview(input_file, descriptor, max_records, logger):
         encoding = format_info.get('encoding', 'utf-8')
         
         with open(input_file, 'r', encoding=encoding) as f:
-            raw_data = f.read()
+            raw_data = f.read().removeprefix('\ufeff')
         
         parsed_records = []
         
