@@ -13,7 +13,7 @@ from trustgraph.base.logging import setup_logging, add_logging_args
 from trustgraph.base.pubsub import get_async_pubsub, add_pubsub_args
 from trustgraph.base import AuditPublisher
 
-from . auth import IamAuth
+from . auth import IamAuth, default_iam_timeout
 from . audit import make_audit_middleware
 from . config.receiver import ConfigReceiver, default_config_timeout
 from . dispatch.manager import DispatcherManager
@@ -66,10 +66,14 @@ class Api:
         # shared-token path has been removed — there is no
         # "open for everyone" fallback.  The gateway cannot
         # authenticate any request until IAM is reachable.
-        self.auth = IamAuth(
-            backend=self.pubsub_backend,
-            id=config.get("id", "api-gateway"),
-        )
+        auth_kwargs = {
+            "backend": self.pubsub_backend,
+            "id": config.get("id", "api-gateway"),
+        }
+        if "iam_timeout" in config:
+            auth_kwargs["iam_timeout"] = config["iam_timeout"]
+
+        self.auth = IamAuth(**auth_kwargs)
 
         # Config service
         config_req = config.get("config_request_queue")
@@ -232,6 +236,16 @@ def run():
         help=(
             'Config receiver request timeout in seconds '
             f'(default: {default_config_timeout})'
+        ),
+    )
+
+    parser.add_argument(
+        '--iam-timeout',
+        type=int,
+        default=default_iam_timeout,
+        help=(
+            'IAM request timeout in seconds '
+            f'(default: {default_iam_timeout})'
         ),
     )
 
