@@ -5,6 +5,7 @@ and updates the tool index accordingly.
 """
 
 import argparse
+import sys
 import os
 from trustgraph.api import Api, ConfigKey, ConfigValue
 import json
@@ -110,7 +111,8 @@ def main():
 
     except Exception as e:
 
-        print("Exception:", e, flush=True)
+        print("Exception:", e, file=sys.stderr, flush=True)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

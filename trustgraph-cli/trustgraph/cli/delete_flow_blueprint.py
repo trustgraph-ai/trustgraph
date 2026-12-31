@@ -3,6 +3,7 @@ Deletes a flow blueprint
 """
 
 import argparse
+import sys
 import os
 import tabulate
 from trustgraph.api import Api
@@ -62,7 +63,8 @@ def main():
 
     except Exception as e:
 
-        print("Exception:", e, flush=True)
+        print("Exception:", e, file=sys.stderr, flush=True)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
