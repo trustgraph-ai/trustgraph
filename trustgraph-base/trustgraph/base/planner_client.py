@@ -5,12 +5,14 @@ from .. schema import PlannerRequest, PlannerResponse
 
 class PlannerClient:
 
-    async def plan(self, run_id, goal, user_context=None, timeout=300):
+    async def plan(self, run_id, goal, effort="", user_context=None,
+                   timeout=300):
 
         resp = await self.request(
             PlannerRequest(
                 run_id=run_id,
                 goal=goal,
+                effort=effort,
                 user_context=user_context,
             ),
             timeout=timeout,

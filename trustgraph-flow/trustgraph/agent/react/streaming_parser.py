@@ -290,6 +290,10 @@ class StreamingReActParser:
         # In streaming mode, we can't know when answer is complete until stream ends
         # So we emit chunks and accumulate
 
+        if not self.answer_buffer:
+            # Whitespace after "Final Answer:" can arrive in a later chunk
+            self.line_buffer = self.line_buffer.lstrip()
+
         # Check if this might be JSON
         is_json = self.answer_buffer.strip().startswith('{') or \
                   self.line_buffer.strip().startswith('{')

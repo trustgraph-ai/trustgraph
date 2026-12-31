@@ -76,6 +76,19 @@ class TestRelationalExpressions:
         expr = self._make_relational(Literal("a"), "=", Literal("a"))
         assert evaluate_expression(expr, {}) is True
 
+    @pytest.mark.parametrize("name,expected", [("Bob", True), ("Alice", False)])
+    def test_function_result_against_boolean_literal(self, name, expected):
+        from rdflib import Literal
+        from rdflib.plugins.sparql.parserutils import CompValue
+        contains = CompValue("Builtin_CONTAINS",
+                             arg1=Literal(name), arg2=Literal("o"))
+        for op, literal, result in [
+            ("=", True, expected), ("=", False, not expected),
+            ("!=", True, not expected), ("!=", False, expected),
+        ]:
+            expr = self._make_relational(contains, op, Literal(literal))
+            assert evaluate_expression(expr, {}) is result
+
     def test_not_equal_literals(self):
         from rdflib import Literal
         expr = self._make_relational(Literal("a"), "!=", Literal("b"))
@@ -566,6 +579,15 @@ class TestBuiltinFunctions:
         expr = self._make_builtin("ROUND", arg=Variable("x"))
         assert evaluate_expression(expr, {"x": lit("3.2")}) == 3
 
+    @pytest.mark.parametrize("value,expected", [
+        ("0.5", 1), ("2.5", 3), ("3.5", 4), ("-0.5", 0), ("-2.5", -2),
+        ("-2.6", -3), ("7", 7), ("0.49999999999999994", 0),
+    ])
+    def test_round_half_goes_up(self, value, expected):
+        from rdflib.term import Variable
+        expr = self._make_builtin("ROUND", arg=Variable("x"))
+        assert evaluate_expression(expr, {"x": lit(value)}) == expected
+
     def test_round_none(self):
         from rdflib.term import Variable
         expr = self._make_builtin("ROUND", arg=Variable("x"))
@@ -971,3 +993,19 @@ class TestComparableValue:
         assert sorted_vals[0].value == "a"
         assert sorted_vals[1].value == "b"
         assert sorted_vals[2].value == "c"
+
+
+class TestBooleanCast:
+
+    @pytest.mark.parametrize("value,expected", [
+        ("true", True), ("1", True), ("false", False), ("0", False),
+    ])
+    def test_cast_reads_the_lexical_form(self, value, expected):
+        from rdflib import URIRef, Variable
+        from rdflib.plugins.sparql.parserutils import CompValue
+
+        expr = CompValue(
+            "Function", iri=URIRef(XSD + "boolean"), expr=[Variable("x")],
+        )
+
+        assert evaluate_expression(expr, {"x": lit(value)}) is expected

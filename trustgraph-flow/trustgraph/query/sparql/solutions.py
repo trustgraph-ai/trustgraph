@@ -127,18 +127,14 @@ def hash_join(left, right):
         return results
 
 
-def left_join(left, right, filter_fn=None):
+def left_join_matches(left, right):
     """
-    Left outer join (OPTIONAL semantics).
-    Every left solution is preserved. If it joins with right solutions
-    (and passes the optional filter), the merged solutions are included.
-    Otherwise the original left solution is kept.
+    Pair every left solution with the list of solutions it makes when merged
+    with the right solutions it joins with.
     """
-    if not left:
-        return []
-
-    if not right:
-        return list(left)
+    if not left or not right:
+        yield from ((sol, []) for sol in left)
+        return
 
     all_shared, hash_vars = _join_vars(left, right)
     need_compat = len(hash_vars) < len(all_shared)
@@ -149,22 +145,25 @@ def left_join(left, right, filter_fn=None):
         key = _solution_key(sol, hash_vars) if hash_vars else ()
         index[key].append(sol)
 
-    results = []
     for sol_l in left:
         key = _solution_key(sol_l, hash_vars) if hash_vars else ()
-        matches = index.get(key, [])
+        yield sol_l, [
+            _merge(sol_l, sol_r)
+            for sol_r in index.get(key, [])
+            if not need_compat or _compatible(sol_l, sol_r)
+        ]
 
-        matched = False
-        for sol_r in matches:
-            if need_compat and not _compatible(sol_l, sol_r):
-                continue
-            merged = _merge(sol_l, sol_r)
-            if filter_fn is None or filter_fn(merged):
-                results.append(merged)
-                matched = True
 
-        if not matched:
-            results.append(dict(sol_l))
+def left_join(left, right):
+    """
+    Left outer join (OPTIONAL semantics).
+    Every left solution is preserved. If it joins with right solutions,
+    the merged solutions are included. Otherwise the original left solution
+    is kept.
+    """
+    results = []
+    for sol_l, matches in left_join_matches(left, right):
+        results.extend(matches or [dict(sol_l)])
 
     return results
 

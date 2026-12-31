@@ -13,12 +13,13 @@ from trustgraph.base.logging import setup_logging, add_logging_args
 from trustgraph.base.pubsub import get_async_pubsub, add_pubsub_args
 from trustgraph.base import AuditPublisher
 
-from . auth import IamAuth
+from . auth import IamAuth, default_iam_timeout
 from . audit import make_audit_middleware
-from . config.receiver import ConfigReceiver
+from . config.receiver import ConfigReceiver, default_config_timeout
 from . dispatch.manager import DispatcherManager
 
 from . endpoint.manager import EndpointManager
+from . endpoint.socket import default_shutdown_timeout
 
 from prometheus_client import start_http_server
 
@@ -65,10 +66,14 @@ class Api:
         # shared-token path has been removed — there is no
         # "open for everyone" fallback.  The gateway cannot
         # authenticate any request until IAM is reachable.
-        self.auth = IamAuth(
-            backend=self.pubsub_backend,
-            id=config.get("id", "api-gateway"),
-        )
+        auth_kwargs = {
+            "backend": self.pubsub_backend,
+            "id": config.get("id", "api-gateway"),
+        }
+        if "iam_timeout" in config:
+            auth_kwargs["iam_timeout"] = config["iam_timeout"]
+
+        self.auth = IamAuth(**auth_kwargs)
 
         # Config service
         config_req = config.get("config_request_queue")
@@ -82,6 +87,8 @@ class Api:
             receiver_kwargs["config_response_queue"] = config_resp
         if config_push:
             receiver_kwargs["config_push_queue"] = config_push
+        if "config_timeout" in config:
+            receiver_kwargs["config_timeout"] = config["config_timeout"]
 
         self.config_receiver = ConfigReceiver(
             self.pubsub_backend, **receiver_kwargs
@@ -141,12 +148,16 @@ class Api:
             component_name="api-gateway",
         )
 
+        self.socket_shutdown_timeout = config.get(
+            "socket_shutdown_timeout", default_shutdown_timeout
+        )
+
         self.endpoint_manager = EndpointManager(
             dispatcher_manager = self.dispatcher_manager,
             auth = self.auth,
             prometheus_url = self.prometheus_url,
             timeout = self.timeout,
-
+            socket_shutdown_timeout = self.socket_shutdown_timeout,
         )
 
         self.endpoints = [
@@ -216,6 +227,33 @@ def run():
         type=int,
         default=default_timeout,
         help=f'API request timeout in seconds (default: {default_timeout})',
+    )
+
+    parser.add_argument(
+        '--config-timeout',
+        type=int,
+        default=default_config_timeout,
+        help=(
+            'Config receiver request timeout in seconds '
+            f'(default: {default_config_timeout})'
+        ),
+    )
+
+    parser.add_argument(
+        '--iam-timeout',
+        type=int,
+        default=default_iam_timeout,
+        help=(
+            'IAM request timeout in seconds '
+            f'(default: {default_iam_timeout})'
+        ),
+    )
+
+    parser.add_argument(
+        '--socket-shutdown-timeout',
+        type=float,
+        default=default_shutdown_timeout,
+        help=f'WebSocket dispatcher shutdown timeout in seconds (default: {default_shutdown_timeout})',
     )
 
     add_logging_args(parser)

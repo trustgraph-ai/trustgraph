@@ -461,7 +461,9 @@ def _eval_builtin(name, node, solution):
         val = _to_numeric(evaluate_expression(node.arg, solution))
         if val is None:
             return None
-        return round(val)
+        # SPARQL rounds a half up; Python's round() goes to the even number
+        floor = math.floor(val)
+        return floor + 1 if val - floor >= 0.5 else floor
 
     if builtin == "STRBEFORE":
         string = _to_string(evaluate_expression(node.arg1, solution))
@@ -642,7 +644,11 @@ def _eval_function(node, solution):
     elif iri == xsd + "string":
         return Term(type=LITERAL, value=_to_string(args[0]))
     elif iri == xsd + "boolean":
-        return _effective_boolean(args[0])
+        val = args[0]
+        # Untyped "false" and "0" would be true as non-empty strings
+        if isinstance(val, Term) and val.value in ("false", "0"):
+            return False
+        return _effective_boolean(val)
 
     logger.warning(f"Unsupported function: {iri}")
     return None
@@ -762,7 +768,8 @@ def _comparable_value(val):
     if val is None:
         return (0, "")
     if isinstance(val, bool):
-        return (1, val)
+        # Same form as the literals true and false, so the two compare equal
+        return (3, "true" if val else "false")
     if isinstance(val, (int, float)):
         return (2, val)
     if isinstance(val, str):

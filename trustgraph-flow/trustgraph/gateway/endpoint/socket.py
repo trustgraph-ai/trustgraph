@@ -2,6 +2,7 @@
 import asyncio
 from aiohttp import web, WSMsgType
 import logging
+import math
 
 from .. running import Running
 from .. capabilities import (
@@ -11,11 +12,27 @@ from .. capabilities import (
 logger = logging.getLogger("socket")
 logger.setLevel(logging.INFO)
 
+default_shutdown_timeout = 5.0
+
+
+def _validate_shutdown_timeout(timeout):
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError(
+            f"shutdown_timeout must be a positive number, got {timeout!r}"
+        )
+    return timeout
+
 class SocketEndpoint:
 
     def __init__(
             self, endpoint_path, auth, dispatcher, capability,
             in_band_auth=False,
+            shutdown_timeout=default_shutdown_timeout,
     ):
         """
         ``in_band_auth=True`` skips the handshake-time auth check.
@@ -33,6 +50,7 @@ class SocketEndpoint:
         self.auth = auth
         self.capability = capability
         self.in_band_auth = in_band_auth
+        self.shutdown_timeout = _validate_shutdown_timeout(shutdown_timeout)
 
         self.dispatcher = dispatcher
 
@@ -150,7 +168,7 @@ class SocketEndpoint:
                 try:
                     await asyncio.wait_for(
                         dispatcher.destroy(), 
-                        timeout=5.0
+                        timeout=self.shutdown_timeout
                     )
                 except asyncio.TimeoutError:
                     logger.warning("Dispatcher shutdown timed out")

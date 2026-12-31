@@ -236,11 +236,22 @@ class Processor(ActionService):
             types=["remote-action"],
         )
 
-        self._invocations = {}
-        self._timers = {}
-        self._idle_timeout = params.get(
+        idle_timeout = params.get(
             "idle_timeout", DEFAULT_IDLE_TIMEOUT,
         )
+        if (
+            isinstance(idle_timeout, bool)
+            or not isinstance(idle_timeout, int)
+            or idle_timeout <= 0
+        ):
+            raise ValueError(
+                f"idle_timeout must be a positive integer, "
+                f"got {idle_timeout!r}"
+            )
+
+        self._invocations = {}
+        self._timers = {}
+        self._idle_timeout = idle_timeout
         self._explain_text_limit = params.get(
             "explain_text_limit", 1000,
         )
@@ -547,6 +558,16 @@ class Processor(ActionService):
     @staticmethod
     def add_args(parser):
         ActionService.add_args(parser)
+
+        parser.add_argument(
+            '--idle-timeout',
+            type=int,
+            default=DEFAULT_IDLE_TIMEOUT,
+            help=(
+                'Invocation idle timeout in seconds '
+                f'(default: {DEFAULT_IDLE_TIMEOUT})'
+            ),
+        )
 
 
 def run():

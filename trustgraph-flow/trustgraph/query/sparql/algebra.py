@@ -24,7 +24,7 @@ from ... knowledge import Uri
 from ... knowledge import Literal as KgLiteral
 from . parser import rdflib_term_to_term
 from . solutions import (
-    hash_join, left_join, minus, union, project, distinct,
+    hash_join, left_join, left_join_matches, minus, union, project, distinct,
     order_by, slice_solutions, _term_key, _sort_comparable,
 )
 from . expressions import (
@@ -568,16 +568,27 @@ async def _eval_left_join(node, tc, collection, limit, user_context, graph):
         node.p2, tc, collection, UNBOUNDED, user_context, graph
     )
 
-    filter_fn = None
-    if hasattr(node, "expr") and node.expr is not None:
-        expr = node.expr
-        if not (isinstance(expr, CompValue) and expr.name == "TrueFilter"):
-            filter_fn = lambda sol: _effective_boolean(
-                evaluate_expression(expr, sol)
-            )
+    expr = getattr(node, "expr", None)
+    if expr is None or (
+        isinstance(expr, CompValue) and expr.name == "TrueFilter"
+    ):
+        for sol in left_join(left_sols, right_sols)[:limit]:
+            yield sol
+        return
 
-    for sol in left_join(left_sols, right_sols, filter_fn)[:limit]:
-        yield sol
+    # Stop at the limit: each EXISTS costs a query per candidate row
+    count = 0
+    for left_sol, matches in left_join_matches(left_sols, right_sols):
+        if count >= limit:
+            return
+        passed = [
+            sol for sol in matches
+            if await _passes_filter(expr, sol, tc, collection, user_context,
+                                    graph)
+        ]
+        for sol in (passed or [left_sol])[:limit - count]:
+            yield sol
+            count += 1
 
 
 async def _eval_minus(node, tc, collection, limit, user_context, graph):
@@ -714,15 +725,25 @@ async def _pre_eval_exists(expr, sol, tc, collection, limit, user_context,
                     )
 
 
-async def _eval_filter(node, tc, collection, limit, user_context, graph,
-                       bindings=None):
-    expr = node.expr
+async def _passes_filter(expr, sol, tc, collection, user_context, graph):
+    """Test a FILTER condition, including any EXISTS in it."""
     exists_cache = {}
 
     def exists_cb(graph_node, sol):
         key = id(graph_node), id(sol)
         return exists_cache.get(key, False)
 
+    await _pre_eval_exists(
+        expr, sol, tc, collection, UNBOUNDED, user_context, exists_cache,
+        graph
+    )
+    return _effective_boolean(
+        evaluate_expression(expr, sol, exists_cb=exists_cb)
+    )
+
+
+async def _eval_filter(node, tc, collection, limit, user_context, graph,
+                       bindings=None):
     source = (
         _evaluate_with_bindings(
             node.p, bindings, tc, collection, UNBOUNDED, user_context, graph
@@ -733,12 +754,8 @@ async def _eval_filter(node, tc, collection, limit, user_context, graph,
         )
     )
     async for sol in source:
-        exists_cache.clear()
-        await _pre_eval_exists(
-            expr, sol, tc, collection, UNBOUNDED, user_context, exists_cache,
-            graph
-        )
-        if _effective_boolean(evaluate_expression(expr, sol, exists_cb=exists_cb)):
+        if await _passes_filter(node.expr, sol, tc, collection, user_context,
+                                graph):
             yield sol
 
 

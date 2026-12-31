@@ -5,7 +5,11 @@ from aiohttp import web
 
 from . stream_endpoint import StreamEndpoint
 from . variable_endpoint import VariableEndpoint
-from . socket import SocketEndpoint
+from . socket import (
+    SocketEndpoint,
+    default_shutdown_timeout,
+    _validate_shutdown_timeout,
+)
 from . metrics import MetricsEndpoint
 from . i18n import I18nPackEndpoint
 from . auth_endpoints import AuthEndpoints
@@ -43,11 +47,15 @@ class _RoutedVariableEndpoint:
     global services) goes through ``RegistryRoutedVariableEndpoint``
     which discriminates on body operation as well as URL kind."""
 
-    def __init__(self, endpoint_path, auth, dispatcher, registry_prefix):
+    def __init__(
+            self, endpoint_path, auth, dispatcher, registry_prefix,
+            shutdown_timeout=default_shutdown_timeout,
+    ):
         self.path = endpoint_path
         self.auth = auth
         self.dispatcher = dispatcher
         self._registry_prefix = registry_prefix
+        self.shutdown_timeout = _validate_shutdown_timeout(shutdown_timeout)
 
     async def start(self):
         pass
@@ -121,11 +129,15 @@ class _RoutedSocketEndpoint:
     registry.  Like ``_RoutedVariableEndpoint`` but for the
     streaming flow import / export socket paths."""
 
-    def __init__(self, endpoint_path, auth, dispatcher, registry_prefix):
+    def __init__(
+            self, endpoint_path, auth, dispatcher, registry_prefix,
+            shutdown_timeout=default_shutdown_timeout,
+    ):
         self.path = endpoint_path
         self.auth = auth
         self.dispatcher = dispatcher
         self._registry_prefix = registry_prefix
+        self.shutdown_timeout = _validate_shutdown_timeout(shutdown_timeout)
 
     async def start(self):
         pass
@@ -195,6 +207,7 @@ class _RoutedSocketEndpoint:
             dispatcher=resolved_dispatcher,
             capability=capability,
             in_band_auth=True,
+            shutdown_timeout=self.shutdown_timeout,
         )
         return await ws_ep.handle(request)
 
@@ -203,10 +216,14 @@ class EndpointManager:
 
     def __init__(
             self, dispatcher_manager, auth, prometheus_url, timeout=600,
+            socket_shutdown_timeout=default_shutdown_timeout,
     ):
 
         self.dispatcher_manager = dispatcher_manager
         self.timeout = timeout
+        self.socket_shutdown_timeout = _validate_shutdown_timeout(
+            socket_shutdown_timeout
+        )
 
         self.endpoints = [
 
@@ -266,6 +283,7 @@ class EndpointManager:
                 dispatcher=dispatcher_manager.dispatch_socket(),
                 capability=AUTHENTICATED,  # informational only; bypassed
                 in_band_auth=True,
+                shutdown_timeout=self.socket_shutdown_timeout,
             ),
 
             # Per-flow passthrough services — must be registered
@@ -295,12 +313,14 @@ class EndpointManager:
                 auth=auth,
                 dispatcher=dispatcher_manager.dispatch_flow_import(),
                 registry_prefix="flow-import",
+                shutdown_timeout=self.socket_shutdown_timeout,
             ),
             _RoutedSocketEndpoint(
                 endpoint_path="/api/v1/flow/{flow}/export/{kind}",
                 auth=auth,
                 dispatcher=dispatcher_manager.dispatch_flow_export(),
                 registry_prefix="flow-export",
+                shutdown_timeout=self.socket_shutdown_timeout,
             ),
 
             StreamEndpoint(

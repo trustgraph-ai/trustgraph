@@ -15,7 +15,7 @@ from typing import Optional
 from urllib.parse import urlparse, urlunparse
 
 from .dispatcher import MessageDispatcher
-from ..gateway.auth import IamAuth
+from ..gateway.auth import IamAuth, default_iam_timeout
 from ..gateway.config.receiver import ConfigReceiver
 from ..base.pubsub import get_async_pubsub, add_pubsub_args
 from ..base.logging import setup_logging, add_logging_args
@@ -64,10 +64,14 @@ class ReverseGateway:
 
         self.backend = get_async_pubsub(**config)
 
-        self.auth = IamAuth(
-            backend=self.backend,
-            id=config.get("id", "rev-gateway"),
-        )
+        auth_kwargs = {
+            "backend": self.backend,
+            "id": config.get("id", "rev-gateway"),
+        }
+        if "iam_timeout" in config:
+            auth_kwargs["iam_timeout"] = config["iam_timeout"]
+
+        self.auth = IamAuth(**auth_kwargs)
 
         self.config_receiver = ConfigReceiver(
             self.backend, auth=self.auth,
@@ -215,6 +219,16 @@ def run():
         type=int,
         default=default_timeout,
         help=f'Request timeout in seconds (default: {default_timeout})',
+    )
+
+    parser.add_argument(
+        '--iam-timeout',
+        type=int,
+        default=default_iam_timeout,
+        help=(
+            'IAM request timeout in seconds '
+            f'(default: {default_iam_timeout})'
+        ),
     )
 
     add_pubsub_args(parser)

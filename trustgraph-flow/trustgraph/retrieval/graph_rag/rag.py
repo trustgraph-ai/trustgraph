@@ -10,7 +10,9 @@ import logging
 from ... schema import GraphRagQuery, GraphRagResponse, Error, Source
 from ... schema import Triples, Metadata
 from ... provenance import GRAPH_RETRIEVAL
-from . graph_rag import GraphRag
+from . graph_rag import (
+    GraphRag, DEFAULT_CONCEPT_EXTRACTION_TIMEOUT, DEFAULT_KNOWLEDGE_RETRIEVAL_TIMEOUT,
+)
 from ... base import FlowProcessor, ConsumerSpec, ProducerSpec
 from ... base import ConceptExtractionClientSpec
 from ... base import KnowledgeRetrievalClientSpec
@@ -39,6 +41,15 @@ class Processor(FlowProcessor):
         max_path_length = params.get("max_path_length", 2)
         edge_limit = params.get("edge_limit", 25)
         max_reranker_input = params.get("max_reranker_input", 350)
+
+        self.concept_extraction_timeout = int(params.get(
+            "concept_extraction_timeout", DEFAULT_CONCEPT_EXTRACTION_TIMEOUT,
+        ))
+        self.knowledge_retrieval_timeout = int(params.get(
+            "knowledge_retrieval_timeout", DEFAULT_KNOWLEDGE_RETRIEVAL_TIMEOUT,
+        ))
+        if self.concept_extraction_timeout <= 0 or self.knowledge_retrieval_timeout <= 0:
+            raise ValueError("Graph RAG timeouts must be positive seconds")
 
         super(Processor, self).__init__(
             **params | {
@@ -162,6 +173,8 @@ class Processor(FlowProcessor):
                 triples_client=flow("triples-request"),
                 prompt_client=flow("prompt-request"),
                 verbose=True,
+                concept_extraction_timeout=self.concept_extraction_timeout,
+                knowledge_retrieval_timeout=self.knowledge_retrieval_timeout,
             )
 
             entity_limit = (
@@ -306,6 +319,19 @@ class Processor(FlowProcessor):
     def add_args(parser):
 
         FlowProcessor.add_args(parser)
+
+        parser.add_argument(
+            '--concept-extraction-timeout',
+            type=int,
+            default=DEFAULT_CONCEPT_EXTRACTION_TIMEOUT,
+            help='Concept extraction timeout in seconds (default: %(default)s)',
+        )
+        parser.add_argument(
+            '--knowledge-retrieval-timeout',
+            type=int,
+            default=DEFAULT_KNOWLEDGE_RETRIEVAL_TIMEOUT,
+            help='Knowledge retrieval timeout in seconds (default: %(default)s)',
+        )
 
         parser.add_argument(
             '-e', '--entity-limit',

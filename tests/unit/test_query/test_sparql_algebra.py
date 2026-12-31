@@ -1612,6 +1612,31 @@ class TestExistsOuterBindings:
         got = {sol["x"].iri for sol in solutions}
         assert got == {"http://ex/alice", "http://ex/bob"}
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("condition, expected", [
+        ("?b > ?a", [("20", "30"), ("20", "40"), ("30", "40"), ("40", None)]),
+        ("?b > ?a && EXISTS { ?z <http://ex/age> ?c . FILTER(?c > ?b) }",
+         [("20", "30"), ("30", None), ("40", None)]),
+        ("?b > ?a && NOT EXISTS { ?z <http://ex/age> ?c . FILTER(?c > ?b) }",
+         [("20", "40"), ("30", "40"), ("40", None)]),
+    ])
+    async def test_optional_filter(self, condition, expected):
+        query = (
+            "SELECT ?a ?b WHERE { ?x <http://ex/age> ?a . "
+            f"OPTIONAL {{ ?y <http://ex/age> ?b . FILTER({condition}) }} }}"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            self._make_age_tc(),
+            collection="default",
+        )
+        got = [
+            (sol["a"].value, sol["b"].value if "b" in sol else None)
+            for sol in solutions
+        ]
+        assert got == expected
+
+
 class TestAskQuery:
     """Regression tests for AskQuery evaluation in the SPARQL algebra evaluator."""
 

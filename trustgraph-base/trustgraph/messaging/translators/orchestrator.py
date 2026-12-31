@@ -13,6 +13,7 @@ class OrchestratorRequestTranslator(MessageTranslator):
             goal=data.get("goal", ""),
             user_context=dict_to_dataclass(uc, UserContext) if uc else None,
             operation=data.get("operation", "plan-execute"),
+            effort=data.get("effort", ""),
             plan=data.get("plan", ""),
             workflow=data.get("workflow", ""),
             bindings=data.get("bindings", ""),
@@ -27,6 +28,8 @@ class OrchestratorRequestTranslator(MessageTranslator):
             result["user-context"] = dataclass_to_dict(obj.user_context)
         if obj.operation and obj.operation != "plan-execute":
             result["operation"] = obj.operation
+        if obj.effort:
+            result["effort"] = obj.effort
         if obj.plan:
             result["plan"] = obj.plan
         if obj.workflow:

@@ -325,6 +325,7 @@ class Processor(WorkspaceProcessor):
 
         self.collection_manager = CollectionManager(
             config_client=self.config_client,
+            config_timeout=self.config_timeout,
         )
 
     async def stop(self):

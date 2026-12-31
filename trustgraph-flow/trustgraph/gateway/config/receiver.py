@@ -19,6 +19,8 @@ from ... base.request_response_client import RequestResponseClient
 logger = logging.getLogger("config.receiver")
 logger.setLevel(logging.INFO)
 
+default_config_timeout = 10
+
 
 _flow_count_gauge = Gauge(
     'tg_gateway_active_flow_count',
@@ -35,13 +37,25 @@ class ConfigReceiver:
         config_request_queue=config_request_queue,
         config_response_queue=config_response_queue,
         config_push_queue=config_push_queue,
+        config_timeout=default_config_timeout,
     ):
+
+        if (
+            isinstance(config_timeout, bool)
+            or not isinstance(config_timeout, int)
+            or config_timeout <= 0
+        ):
+            raise ValueError(
+                "config_timeout must be a positive integer, "
+                f"got {config_timeout!r}"
+            )
 
         self.backend = backend
         self.auth = auth
         self.config_request_queue = config_request_queue
         self.config_response_queue = config_response_queue
         self.config_push_queue = config_push_queue
+        self.config_timeout = config_timeout
 
         self.flow_handlers = []
 
@@ -130,7 +144,7 @@ class ConfigReceiver:
                             operation="config",
                             workspace=workspace,
                         ),
-                        timeout=10,
+                        timeout=self.config_timeout,
                     )
                 finally:
                     await client.close()
@@ -206,7 +220,7 @@ class ConfigReceiver:
                             workspace="__workspaces__",
                             type="workspace",
                         ),
-                        timeout=10,
+                        timeout=self.config_timeout,
                     )
 
                     if ws_resp.error:
@@ -236,7 +250,7 @@ class ConfigReceiver:
                             operation="getvalues-all-ws",
                             type="flow",
                         ),
-                        timeout=10,
+                        timeout=self.config_timeout,
                     )
 
                     if resp.error:

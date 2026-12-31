@@ -18,6 +18,8 @@ from .. exceptions import RequestError
 # Module logger
 logger = logging.getLogger(__name__)
 
+DEFAULT_CONFIG_TIMEOUT = 60
+
 def metadata_to_dict(metadata: CollectionMetadata) -> dict:
     """Convert CollectionMetadata to dictionary for JSON serialization"""
     return {
@@ -33,14 +35,21 @@ class CollectionManager:
     def __init__(
         self,
         config_client,
+        config_timeout: int = DEFAULT_CONFIG_TIMEOUT,
     ):
         """
         Initialize the CollectionManager
 
         Args:
             config_client: RequestResponseClient for config service
+            config_timeout: Timeout in seconds for config service requests
         """
+        config_timeout = int(config_timeout)
+        if config_timeout <= 0:
+            raise ValueError("config_timeout must be positive")
+
         self.config_client = config_client
+        self.config_timeout = config_timeout
 
         logger.info("Collection manager initialized with config service backend")
 
@@ -54,7 +63,9 @@ class CollectionManager:
         Returns:
             ConfigResponse from config service
         """
-        return await self.config_client.request(request, timeout=60)
+        return await self.config_client.request(
+            request, timeout=self.config_timeout
+        )
 
     async def ensure_collection_exists(self, workspace: str, collection: str):
         """

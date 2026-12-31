@@ -28,6 +28,7 @@ Example remote-action config (two capabilities, same queue):
 """
 
 import ipaddress
+import math
 import re
 import logging
 import socket
@@ -44,6 +45,7 @@ logger = logging.getLogger(__name__)
 
 default_ident = "web-action-service"
 default_topic = "web"
+default_http_timeout = 30.0
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -91,6 +93,18 @@ class Processor(RemoteActionService):
     }
 
     def __init__(self, **params):
+        http_timeout = params.get("http_timeout", default_http_timeout)
+        if (
+            isinstance(http_timeout, bool)
+            or not isinstance(http_timeout, (int, float))
+            or not math.isfinite(http_timeout)
+            or http_timeout <= 0
+        ):
+            raise ValueError(
+                "http_timeout must be a positive number, "
+                f"got {http_timeout!r}"
+            )
+        self.http_timeout = float(http_timeout)
         super(Processor, self).__init__(**params)
         self.search_limiter = RateLimiter(requests_per_minute=30)
         self.fetch_limiter = RateLimiter(requests_per_minute=20)
@@ -195,7 +209,7 @@ class Processor(RemoteActionService):
                 "https://html.duckduckgo.com/html",
                 data=data,
                 headers={"User-Agent": USER_AGENT},
-                timeout=30.0,
+                timeout=self.http_timeout,
             )
             response.raise_for_status()
 
@@ -341,7 +355,7 @@ class Processor(RemoteActionService):
                 url,
                 headers={"User-Agent": USER_AGENT},
                 follow_redirects=False,
-                timeout=30.0,
+                timeout=self.http_timeout,
             )
             response.raise_for_status()
 
@@ -377,6 +391,15 @@ class Processor(RemoteActionService):
             if '--topic' in action.option_strings:
                 action.default = default_topic
                 break
+        parser.add_argument(
+            '--http-timeout',
+            type=float,
+            default=default_http_timeout,
+            help=(
+                'HTTP request timeout in seconds for web search and fetch '
+                f'(default: {default_http_timeout})'
+            ),
+        )
 
 
 def run():

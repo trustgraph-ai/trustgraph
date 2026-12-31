@@ -27,6 +27,9 @@ from trustgraph.provenance import (
 # Module logger
 logger = logging.getLogger(__name__)
 
+DEFAULT_CONCEPT_EXTRACTION_TIMEOUT = 300
+DEFAULT_KNOWLEDGE_RETRIEVAL_TIMEOUT = 300
+
 SKIP_PREDICATES = {
     "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
     TG_CONTAINS,
@@ -53,8 +56,12 @@ class GraphRag:
             self, concept_extraction_client, knowledge_retrieval_client,
             triples_client, prompt_client,
             verbose=False,
+            concept_extraction_timeout=DEFAULT_CONCEPT_EXTRACTION_TIMEOUT,
+            knowledge_retrieval_timeout=DEFAULT_KNOWLEDGE_RETRIEVAL_TIMEOUT,
     ):
         self.verbose = verbose
+        self.concept_extraction_timeout = concept_extraction_timeout
+        self.knowledge_retrieval_timeout = knowledge_retrieval_timeout
         self.concept_extraction_client = concept_extraction_client
         self.knowledge_retrieval_client = knowledge_retrieval_client
         self.triples_client = triples_client
@@ -132,7 +139,7 @@ class GraphRag:
             entities = []
         else:
             concepts = await self.concept_extraction_client.extract(
-                query, timeout=300,
+                query, timeout=self.concept_extraction_timeout,
             )
             entities = []
             logger.info(f"Extracted concepts: {concepts}")
@@ -159,7 +166,7 @@ class GraphRag:
             languages=languages or [],
             graph=graph or "",
             version=version or "",
-            timeout=300,
+            timeout=self.knowledge_retrieval_timeout,
         )
 
         seed_entities = kr_resp.seed_entities

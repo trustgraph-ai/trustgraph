@@ -20,6 +20,7 @@ default_ident = "no-auth-svc"
 
 default_iam_request_queue = iam_request_queue
 default_iam_response_queue = iam_response_queue
+default_workspace_config_timeout = 10
 
 
 class Processor(AsyncProcessor):
@@ -35,6 +36,20 @@ class Processor(AsyncProcessor):
 
         default_user_id = params.get("default_user_id", "anonymous")
         default_workspace = params.get("default_workspace", "default")
+
+        workspace_config_timeout = params.get(
+            "workspace_config_timeout", default_workspace_config_timeout,
+        )
+        if (
+            isinstance(workspace_config_timeout, bool)
+            or not isinstance(workspace_config_timeout, int)
+            or workspace_config_timeout <= 0
+        ):
+            raise ValueError(
+                f"workspace_config_timeout must be a positive integer, "
+                f"got {workspace_config_timeout!r}"
+            )
+        self.workspace_config_timeout = workspace_config_timeout
 
         super().__init__(**params)
 
@@ -83,7 +98,7 @@ class Processor(AsyncProcessor):
                         value='{"enabled": true}',
                     )],
                 ),
-                timeout=10,
+                timeout=self.workspace_config_timeout,
             )
         finally:
             await client.close()
@@ -140,6 +155,15 @@ class Processor(AsyncProcessor):
             "--default-workspace",
             default="default",
             help="Workspace for all requests (default: default)",
+        )
+        parser.add_argument(
+            "--workspace-config-timeout",
+            type=int,
+            default=default_workspace_config_timeout,
+            help=(
+                "Timeout in seconds for workspace registration config "
+                f"requests (default: {default_workspace_config_timeout})"
+            ),
         )
 
 

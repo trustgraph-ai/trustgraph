@@ -7,6 +7,7 @@ from ... base import EmbeddingsService
 from ... exceptions import TooManyRequests
 
 import httpx
+import math
 import os
 import logging
 
@@ -19,9 +20,23 @@ default_url = os.getenv(
     "ASSETFEED_URL", "https://api.assetfeed.com/api/v1/models"
 )
 default_api_key = os.getenv("ASSETFEED_API_KEY")
+default_timeout = 60
 
 # The API accepts up to 64 inputs per request
 max_batch = 64
+
+
+def _validate_timeout(timeout):
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError(
+            f"timeout must be a positive number, got {timeout!r}"
+        )
+    return timeout
 
 class Processor(EmbeddingsService):
 
@@ -30,7 +45,7 @@ class Processor(EmbeddingsService):
         model = params.get("model", default_model)
         url = params.get("url", default_url)
         api_key = params.get("api_key", default_api_key)
-        timeout = params.get("timeout", 60)
+        timeout = _validate_timeout(params.get("timeout", default_timeout))
 
         if api_key is None:
             raise RuntimeError("AssetFeed API key not specified")
@@ -43,13 +58,14 @@ class Processor(EmbeddingsService):
         )
 
         self.default_model = model
+        self.timeout = timeout
         self.endpoint = url.rstrip("/") + "/embeddings"
         self.client = httpx.AsyncClient(
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "User-Agent": "trustgraph-assetfeed-embeddings",
             },
-            timeout=timeout,
+            timeout=self.timeout,
         )
 
     async def _embed_batch(self, texts, model):
@@ -120,6 +136,13 @@ class Processor(EmbeddingsService):
             '-u', '--url',
             default=default_url,
             help=f'AssetFeed models API base URL (default: {default_url})'
+        )
+
+        parser.add_argument(
+            '--timeout',
+            type=float,
+            default=default_timeout,
+            help=f'HTTP request timeout in seconds (default: {default_timeout})'
         )
 
 def run():

@@ -45,11 +45,22 @@ class PulsarTopology(Initialiser):
             self,
             admin_url="http://pulsar:8080",
             tenant="tg",
+            request_timeout=REQUEST_TIMEOUT,
             **kwargs,
     ):
+        if (
+            isinstance(request_timeout, bool)
+            or not isinstance(request_timeout, int)
+            or request_timeout <= 0
+        ):
+            raise ValueError(
+                f"request_timeout must be a positive integer, "
+                f"got {request_timeout!r}"
+            )
         super().__init__(**kwargs)
         self.admin_url = admin_url.rstrip("/")
         self.tenant = tenant
+        self.request_timeout = request_timeout
 
     async def run(self, ctx, old_flag, new_flag):
         # requests is blocking; offload to executor so the loop stays
@@ -64,7 +75,7 @@ class PulsarTopology(Initialiser):
     def _get_clusters(self):
         resp = requests.get(
             f"{self.admin_url}/admin/v2/clusters",
-            timeout=REQUEST_TIMEOUT,
+            timeout=self.request_timeout,
         )
         resp.raise_for_status()
         return resp.json()
@@ -72,7 +83,7 @@ class PulsarTopology(Initialiser):
     def _tenant_exists(self):
         resp = requests.get(
             f"{self.admin_url}/admin/v2/tenants/{self.tenant}",
-            timeout=REQUEST_TIMEOUT,
+            timeout=self.request_timeout,
         )
         return resp.status_code == 200
 
@@ -80,7 +91,7 @@ class PulsarTopology(Initialiser):
         resp = requests.put(
             f"{self.admin_url}/admin/v2/tenants/{self.tenant}",
             json={"adminRoles": [], "allowedClusters": clusters},
-            timeout=REQUEST_TIMEOUT,
+            timeout=self.request_timeout,
         )
         if resp.status_code != 204:
             raise RuntimeError(
@@ -92,7 +103,7 @@ class PulsarTopology(Initialiser):
         resp = requests.get(
             f"{self.admin_url}/admin/v2/namespaces/"
             f"{self.tenant}/{namespace}",
-            timeout=REQUEST_TIMEOUT,
+            timeout=self.request_timeout,
         )
         return resp.status_code == 200
 
@@ -101,7 +112,7 @@ class PulsarTopology(Initialiser):
             f"{self.admin_url}/admin/v2/namespaces/"
             f"{self.tenant}/{namespace}",
             json=config,
-            timeout=REQUEST_TIMEOUT,
+            timeout=self.request_timeout,
         )
         if resp.status_code != 204:
             raise RuntimeError(

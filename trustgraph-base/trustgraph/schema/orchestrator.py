@@ -18,6 +18,9 @@ class OrchestratorRequest:
     # planner, use the plan field), "execute-workflow" (look up a
     # stored workflow by name from the workflow field).
     operation: str = "plan-execute"
+    # Planner effort level: "low" (single prompt) or "high" (staged
+    # pipeline). Only used when operation is "plan-execute".
+    effort: str = ""
     # Inline plan — list of step dicts, used when operation is
     # "execute-plan".
     plan: str = ""

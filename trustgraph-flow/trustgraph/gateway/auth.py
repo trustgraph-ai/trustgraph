@@ -29,7 +29,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from .audit import audit_identity_key, audit_request_id_key
-from ..base.iam_client import IamClient
+from ..base.iam_client import IAM_TIMEOUT, IamClient
 from ..base.request_response_client import RequestResponseClient
 from ..base.request_response_spec import _make_impl_wrapper
 from ..schema import (
@@ -45,6 +45,8 @@ API_KEY_CACHE_TTL = 60  # seconds
 # decision, regardless of what the regime suggested.  Caps the
 # revocation latency window.
 AUTHZ_CACHE_TTL_MAX = 60  # seconds
+
+default_iam_timeout = IAM_TIMEOUT
 
 
 @dataclass
@@ -120,9 +122,21 @@ class IamAuth:
     cache (short TTL so revoked keys stop working within the TTL
     window without any push mechanism)."""
 
-    def __init__(self, backend, id="api-gateway"):
+    def __init__(self, backend, id="api-gateway",
+                 iam_timeout=default_iam_timeout):
+        if (
+            isinstance(iam_timeout, bool)
+            or not isinstance(iam_timeout, int)
+            or iam_timeout <= 0
+        ):
+            raise ValueError(
+                "iam_timeout must be a positive integer, "
+                f"got {iam_timeout!r}"
+            )
+
         self.backend = backend
         self.id = id
+        self.iam_timeout = iam_timeout
 
         if not hasattr(__class__, "_metrics_initialized"):
             __class__._metrics_initialized = True
@@ -183,6 +197,7 @@ class IamAuth:
             response_topic=iam_response_queue,
             request_schema=IamRequest,
             response_schema=IamResponse,
+            default_timeout=self.iam_timeout,
         )
         return _make_impl_wrapper(rr_client, IamClient)
 
@@ -206,7 +221,9 @@ class IamAuth:
         Returns True on success."""
         try:
             async def _fetch(client):
-                return await client.get_signing_key_public()
+                return await client.get_signing_key_public(
+                    timeout=self.iam_timeout,
+                )
 
             pem = await self._with_client(_fetch)
             if pem:
@@ -339,6 +356,7 @@ class IamAuth:
             async def _call(client):
                 return await client.authenticate_anonymous(
                     request_id=request_id, client_ip=client_ip,
+                    timeout=self.iam_timeout,
                 )
             user_id, default_workspace, _roles = await self._with_client(
                 _call,
@@ -382,6 +400,7 @@ class IamAuth:
                     return await client.resolve_api_key(
                         plaintext, request_id=request_id,
                         client_ip=client_ip,
+                        timeout=self.iam_timeout,
                     )
                 # ``roles`` is returned by the OSS regime as a hint
                 # but is not consulted by the gateway; all policy
@@ -478,6 +497,7 @@ class IamAuth:
                         identity.handle, capability,
                         resource or {}, parameters or {},
                         request_id=request_id, client_ip=client_ip,
+                        timeout=self.iam_timeout,
                     )
                 allow, ttl = await self._with_client(_call)
             except Exception as e:

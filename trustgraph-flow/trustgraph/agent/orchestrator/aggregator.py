@@ -33,6 +33,14 @@ class Aggregator:
     """
 
     def __init__(self, timeout=DEFAULT_TIMEOUT):
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, int)
+            or timeout <= 0
+        ):
+            raise ValueError(
+                f"timeout must be a positive integer, got {timeout!r}"
+            )
         self.timeout = timeout
 
         # correlation_id -> {

@@ -223,27 +223,27 @@ def _add_artifact_field(g, parent, key, value):
                     g.add((field_node, TG_EXEC[k], Literal(str(item))))
 
 
-def _add_param_value(g, parent, key, value):
-    """Add a step parameter to the graph as a typed artifact."""
-    param_node = BNode()
-    g.add((parent, TG_EXEC.param, param_node))
-    g.add((param_node, TG_EXEC.paramKey, Literal(key)))
+def _add_input_value(g, parent, key, value):
+    """Add a step input to the graph as a typed artifact."""
+    input_node = BNode()
+    g.add((parent, TG_EXEC.input, input_node))
+    g.add((input_node, TG_EXEC.inputKey, Literal(key)))
     if isinstance(value, dict) and "artifact-type" in value:
-        _add_artifact(g, param_node, value)
+        _add_artifact(g, input_node, value)
     elif isinstance(value, str) and value.startswith("ref:"):
-        g.add((param_node, TG_EXEC.paramRef, Literal(value[4:])))
+        g.add((input_node, TG_EXEC.inputRef, Literal(value[4:])))
     elif isinstance(value, str) and value.startswith("input:"):
-        g.add((param_node, TG_EXEC.paramBinding, Literal(value[6:])))
+        g.add((input_node, TG_EXEC.inputBinding, Literal(value[6:])))
     elif isinstance(value, str):
         raise ValueError(
-            f"Bare string param '{key}': '{value}'. "
-            f"Params must be artifact dicts, ref: or input: strings."
+            f"Bare string input '{key}': '{value}'. "
+            f"Inputs must be artifact dicts, ref: or input: strings."
         )
     else:
         raise ValueError(
-            f"Unsupported param type for '{key}': "
+            f"Unsupported input type for '{key}': "
             f"{type(value).__name__}. "
-            f"Params must be artifact dicts, ref: or input: strings."
+            f"Inputs must be artifact dicts, ref: or input: strings."
         )
 
 
@@ -265,7 +265,7 @@ def _add_plan_step(g, plan_iri, step, index):
     for dep in step.depends_on:
         g.add((step_node, TG_EXEC.dependsOn, Literal(dep)))
     for key, value in step.inputs.items():
-        _add_param_value(g, step_node, key, value)
+        _add_input_value(g, step_node, key, value)
 
 
 def _build_plan_subject(g, plan):
@@ -303,7 +303,7 @@ def _build_step_subject(g, step):
     for dep in step.depends_on:
         g.add((SUBJECT_IRI, TG_EXEC.dependsOn, Literal(dep)))
     for key, value in step.inputs.items():
-        _add_param_value(g, SUBJECT_IRI, key, value)
+        _add_input_value(g, SUBJECT_IRI, key, value)
 
 
 def _build_artifact_content(g, artifacts_json):
