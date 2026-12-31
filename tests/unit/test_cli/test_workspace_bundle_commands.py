@@ -448,3 +448,46 @@ class TestCollectionDiscovery:
         )
         run_import(mock_api, path)
         mock_api.collection.return_value.update_collection.assert_not_called()
+
+
+class TestExportLeavesNoPartialBundle:
+    """A failed export must not leave a truncated .tgx at the real name.
+
+    The archive is written straight to the output path, so a failure halfway
+    through the knowledge tree used to leave a gzipped tar that ends early at
+    the name the user asked for: import-workspace would read it as a whole
+    bundle and restore what little made it in.
+    """
+
+    def test_a_failure_midway_leaves_nothing_at_the_target(
+            self, tmp_path):
+        path = tmp_path / "ws.tgx"
+        mock_api, _ = make_mock_api(
+            collections=[SimpleNamespace(collection="research")]
+        )
+
+        with (
+            patch("trustgraph.cli.export_workspace.Api") as api_cls,
+            patch(
+                "trustgraph.cli.export_workspace._export_triples",
+                side_effect=RuntimeError("collection query failed"),
+            ),
+        ):
+            api_cls.return_value = mock_api
+            with pytest.raises(RuntimeError, match="collection query failed"):
+                export_workspace(
+                    url="http://api/", workspace="ws", output=str(path),
+                )
+
+        assert not path.exists()
+        assert not (tmp_path / "ws.tgx.part").exists()
+
+    def test_a_complete_export_is_moved_onto_the_target(self, tmp_path):
+        path = tmp_path / "ws.tgx"
+
+        export_bundle(path)
+
+        assert path.exists()
+        assert not (tmp_path / "ws.tgx.part").exists()
+        with tarfile.open(path, "r:gz") as tar:
+            assert "manifest.json" in tar.getnames()
