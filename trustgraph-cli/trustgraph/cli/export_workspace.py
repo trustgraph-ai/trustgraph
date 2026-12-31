@@ -170,40 +170,50 @@ def export_workspace(
         collections = sorted(set(registered) | set(extra_collections))
         print(f"Exporting collections: {', '.join(collections)}", flush=True)
 
-    with tarfile.open(output, "w:gz") as tar:
+    # Write beside the target and move it into place only once the bundle
+    # is complete: a failure halfway leaves a truncated .tgx at the real
+    # name, and import-workspace would read it as a whole bundle.
+    part = f"{output}.part"
+    try:
+        with tarfile.open(part, "w:gz") as tar:
 
-        config_count = _export_config(tar, config)
+            config_count = _export_config(tar, config)
 
-        triple_counts = {}
-        skipped = 0
-        doc_count = 0
-        if not config_only:
-            triple_counts, skipped = _export_triples(
-                tar, api, flow_id, collections, triples_limit,
-            )
-            doc_count = _export_library(tar, api)
+            triple_counts = {}
+            skipped = 0
+            doc_count = 0
+            if not config_only:
+                triple_counts, skipped = _export_triples(
+                    tar, api, flow_id, collections, triples_limit,
+                )
+                doc_count = _export_library(tar, api)
 
-        manifest = {
-            "format": MANIFEST_FORMAT,
-            "format_version": MANIFEST_FORMAT_VERSION,
-            "workspace": workspace,
-            "config_version": version,
-            "exported_at": time.strftime(
-                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(),
-            ),
-            "contents": {"config": True, "knowledge": not config_only},
-        }
-        if not config_only:
-            manifest["knowledge"] = {
-                "collections": collections,
-                "documents": doc_count,
-                "triples": triple_counts,
+            manifest = {
+                "format": MANIFEST_FORMAT,
+                "format_version": MANIFEST_FORMAT_VERSION,
+                "workspace": workspace,
+                "config_version": version,
+                "exported_at": time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime(),
+                ),
+                "contents": {"config": True, "knowledge": not config_only},
             }
+            if not config_only:
+                manifest["knowledge"] = {
+                    "collections": collections,
+                    "documents": doc_count,
+                    "triples": triple_counts,
+                }
 
-        _add_bytes(
-            tar, "manifest.json",
-            json.dumps(manifest, indent=2).encode("utf-8"),
-        )
+            _add_bytes(
+                tar, "manifest.json",
+                json.dumps(manifest, indent=2).encode("utf-8"),
+            )
+
+        os.replace(part, output)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
 
     summary = f"Exported {config_count} config item(s)"
     if not config_only:
