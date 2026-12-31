@@ -3,6 +3,7 @@ Deletes a configuration item
 """
 
 import argparse
+import sys
 import os
 from trustgraph.api import Api
 from trustgraph.api.types import ConfigKey
@@ -72,7 +73,8 @@ def main():
 
     except Exception as e:
 
-        print("Exception:", e, flush=True)
+        print("Exception:", e, file=sys.stderr, flush=True)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

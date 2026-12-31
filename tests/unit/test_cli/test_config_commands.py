@@ -379,13 +379,18 @@ class TestErrorHandling:
 
     @patch('trustgraph.cli.delete_config_item.Api')
     def test_delete_handles_api_exception(self, mock_api_class, capsys):
-        """Test that delete command handles API exceptions."""
+        """A delete that failed says so on stderr and exits 1.
+
+        A script that deletes a config item has to be able to tell a delete
+        that happened from one that did not.
+        """
         mock_api_class.side_effect = Exception("API connection failed")
-        
-        delete_main_with_args(['--type', 'prompt', '--key', 'test'])
-        
+
+        exit_info = delete_main_with_args(['--type', 'prompt', '--key', 'test'])
+
+        assert exit_info is not None and exit_info.code == 1
         captured = capsys.readouterr()
-        assert "Exception: API connection failed" in captured.out
+        assert "Exception: API connection failed" in captured.err
 
 
 class TestDataValidation:
@@ -461,10 +466,15 @@ def put_main_with_args(args):
             pass
 
 def delete_main_with_args(args):
-    """Helper to test delete_main with custom arguments."""
+    """Helper to test delete_main with custom arguments.
+
+    Returns the ``SystemExit`` the command raised, if any, so a test can read
+    the exit code it answered with.
+    """
     test_args = ['tg-delete-config-item'] + args
     with patch('sys.argv', test_args):
         try:
             delete_main()
-        except SystemExit:
-            pass
+        except SystemExit as exc:
+            return exc
+    return None
