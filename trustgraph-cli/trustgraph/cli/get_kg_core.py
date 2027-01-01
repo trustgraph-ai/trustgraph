@@ -5,9 +5,12 @@ to a local file in msgpack format.
 
 import argparse
 import os
+import sys
 import msgpack
 
 from trustgraph.api import Api
+
+from trustgraph.cli._core_download import CoreFetchError, write_core
 
 default_url = os.getenv("TRUSTGRAPH_URL", 'http://localhost:8888/')
 default_token = os.getenv("TRUSTGRAPH_TOKEN", None)
@@ -78,39 +81,23 @@ def fetch(url, workspace, id, output, token=None):
     socket = api.socket()
 
     try:
-        ge = 0
-        t = 0
-        lm = 0
-        lb = 0
+        counts = write_core(
+            output,
+            socket.get_kg_core(id),
+            {
+                "triples": write_triple,
+                "graph-embeddings": write_ge,
+                "library-metadata": write_library_metadata,
+                "library-blob": write_library_blob,
+            },
+        )
 
-        with open(output, "wb") as f:
-
-            for response in socket.get_kg_core(id):
-
-                if response.get("error"):
-                    err = response["error"]
-                    print(
-                        f"Error: {err.get('type', 'unknown')}: "
-                        f"{err.get('message', 'Unknown error')}"
-                    )
-
-                if "triples" in response:
-                    t += 1
-                    write_triple(f, response["triples"])
-
-                if "graph-embeddings" in response:
-                    ge += 1
-                    write_ge(f, response["graph-embeddings"])
-
-                if "library-metadata" in response:
-                    lm += 1
-                    write_library_metadata(f, response["library-metadata"])
-
-                if "library-blob" in response:
-                    lb += 1
-                    write_library_blob(f, response["library-blob"])
-
-        print(f"Got: {t} triple, {ge} GE, {lm} library metadata, {lb} library blob messages.")
+        print(
+            f"Got: {counts['triples']} triple, "
+            f"{counts['graph-embeddings']} GE, "
+            f"{counts['library-metadata']} library metadata, "
+            f"{counts['library-blob']} library blob messages."
+        )
 
     finally:
         socket.close()
@@ -164,9 +151,15 @@ def main():
             token=args.token,
         )
 
+    except CoreFetchError as e:
+
+        print(f"Error: {e}", flush=True)
+        sys.exit(1)
+
     except Exception as e:
 
         print("Exception:", e, flush=True)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
