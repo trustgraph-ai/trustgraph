@@ -181,7 +181,7 @@ class AsyncProcessor:
 
                     version = 0
 
-                    for entry in self.config_handlers:
+                    for entry in self.ordered_config_handlers():
                         handler_types = entry["types"]
 
                         if not handler_types:
@@ -259,6 +259,10 @@ class AsyncProcessor:
             "types": set(types) if types else None,
         })
 
+    def ordered_config_handlers(self) -> list[dict[str, Any]]:
+        """Config handlers, in the order they are to be applied."""
+        return self.config_handlers
+
     def register_workspace_handler(
         self, handler: Callable[..., Any],
     ) -> None:
@@ -291,7 +295,7 @@ class AsyncProcessor:
         notify_types = set(changes.keys())
 
         interested = []
-        for entry in self.config_handlers:
+        for entry in self.ordered_config_handlers():
             handler_types = entry["types"]
             if handler_types and notify_types & handler_types:
                 interested.append(entry)
