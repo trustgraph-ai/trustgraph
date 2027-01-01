@@ -3,6 +3,7 @@ Puts a knowledge core into the knowledge manager via the API socket.
 """
 
 import argparse
+import sys
 import os
 import msgpack
 
@@ -159,7 +160,8 @@ def main():
 
     except Exception as e:
 
-        print("Exception:", e, flush=True)
+        print("Exception:", e, file=sys.stderr, flush=True)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
