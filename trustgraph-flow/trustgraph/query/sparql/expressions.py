@@ -205,8 +205,7 @@ def _eval_relational(node, solution):
     if left is None or right is None:
         return False
 
-    left_cmp = _comparable_value(left)
-    right_cmp = _comparable_value(right)
+    left_cmp, right_cmp = _comparable_pair(left, right)
 
     ops = {
         "=": operator.eq, "==": operator.eq,
@@ -221,7 +220,7 @@ def _eval_relational(node, solution):
         items = node.other if isinstance(node.other, list) else [node.other]
         for item in items:
             other_val = evaluate_expression(item, solution)
-            if _comparable_value(left) == _comparable_value(other_val):
+            if _same_value(left, other_val):
                 return True
         return False
 
@@ -229,7 +228,7 @@ def _eval_relational(node, solution):
         items = node.other if isinstance(node.other, list) else [node.other]
         for item in items:
             other_val = evaluate_expression(item, solution)
-            if _comparable_value(left) == _comparable_value(other_val):
+            if _same_value(left, other_val):
                 return False
         return True
 
@@ -659,7 +658,7 @@ def _eval_in(node, solution):
     val = evaluate_expression(node.expr, solution)
     for item in node.other:
         other = evaluate_expression(item, solution)
-        if _comparable_value(val) == _comparable_value(other):
+        if _same_value(val, other):
             return True
     return False
 
@@ -758,6 +757,55 @@ def _to_datetime(val):
     except ValueError:
         pass
     return None
+
+
+_DATETIME_RE = re.compile(
+    r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?"
+)
+
+
+def _to_instant(val):
+    """
+    The point in time an xsd:dateTime literal stands for, as an aware
+    datetime in UTC, or None for anything else. A value with no time zone is
+    taken as UTC.
+    """
+    if (
+        not isinstance(val, Term) or val.type != LITERAL
+        or val.datatype != "http://www.w3.org/2001/XMLSchema#dateTime"
+    ):
+        return None
+    match = _DATETIME_RE.fullmatch(val.value.strip())
+    if match is None:
+        return None
+    base, fraction, zone = match.groups()
+    if zone in (None, "Z"):
+        zone = "+00:00"
+    micros = (fraction or "")[:6].ljust(6, "0")
+    try:
+        return datetime.fromisoformat(
+            f"{base}.{micros}{zone}"
+        ).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _comparable_pair(left, right):
+    """
+    Comparable forms of two values. Two xsd:dateTime literals compare as
+    points in time, so that 10:00+05:00 is before 06:00Z.
+    """
+    left_instant = _to_instant(left)
+    if left_instant is not None:
+        right_instant = _to_instant(right)
+        if right_instant is not None:
+            return left_instant, right_instant
+    return _comparable_value(left), _comparable_value(right)
+
+
+def _same_value(left, right):
+    left_cmp, right_cmp = _comparable_pair(left, right)
+    return left_cmp == right_cmp
 
 
 def _comparable_value(val):
