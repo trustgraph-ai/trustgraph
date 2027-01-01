@@ -51,6 +51,16 @@ class FlowProcessor(WorkspaceProcessor):
 
         logger.info("Service initialised.")
 
+    # Starting a flow starts its consumers, so flows are configured last:
+    # messages must not arrive before the config needed to handle them
+    # (collections, schemas, prompts...) has been applied. This class
+    # registers its handler first, ahead of any derived class.
+    def ordered_config_handlers(self) -> list[dict[str, Any]]:
+        return sorted(
+            self.config_handlers,
+            key=lambda entry: entry["handler"] == self.on_configure_flows,
+        )
+
     # Register a configuration variable
     def register_specification(self, spec: Any) -> None:
         self.specifications.append(spec)
