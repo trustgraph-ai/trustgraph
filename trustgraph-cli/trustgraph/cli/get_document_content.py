@@ -28,11 +28,29 @@ def get_content(url, document_id, output_file, token=None, workspace="default"):
     resp.raise_for_status()
 
     if output_file:
+        # The body is written beside the target and moved into place only
+        # once the whole stream arrived: a connection that drops part way
+        # used to leave a truncated document at the real name and still
+        # print that it had been written.
+        part = f"{output_file}.part"
         total = 0
-        with open(output_file, 'wb') as f:
-            for chunk in resp.iter_content(chunk_size=65536):
-                f.write(chunk)
-                total += len(chunk)
+        try:
+            with open(part, 'wb') as f:
+                for chunk in resp.iter_content(chunk_size=65536):
+                    f.write(chunk)
+                    total += len(chunk)
+
+            expected = resp.headers.get("Content-Length")
+            if expected and expected.isdigit() and total != int(expected):
+                raise requests.exceptions.ChunkedEncodingError(
+                    f"received {total} of {expected} bytes"
+                )
+
+            os.replace(part, output_file)
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+
         print(f"Written {total} bytes to {output_file}")
     else:
         content = resp.content
@@ -94,6 +112,7 @@ def main():
     except Exception as e:
 
         print("Exception:", e, flush=True)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
