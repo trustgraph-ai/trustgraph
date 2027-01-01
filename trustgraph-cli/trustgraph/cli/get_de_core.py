@@ -5,9 +5,12 @@ saved to a local file in msgpack format.
 
 import argparse
 import os
+import sys
 import msgpack
 
 from trustgraph.api import Api
+
+from trustgraph.cli._core_download import CoreFetchError, write_core
 
 default_url = os.getenv("TRUSTGRAPH_URL", 'http://localhost:8888/')
 default_token = os.getenv("TRUSTGRAPH_TOKEN", None)
@@ -39,17 +42,15 @@ def fetch(url, workspace, id, output, token=None):
     socket = api.socket()
 
     try:
-        de = 0
+        counts = write_core(
+            output,
+            socket.get_de_core(id),
+            {"document-embeddings": write_de},
+        )
 
-        with open(output, "wb") as f:
-
-            for response in socket.get_de_core(id):
-
-                if "document-embeddings" in response:
-                    de += 1
-                    write_de(f, response["document-embeddings"])
-
-        print(f"Got: {de} document embeddings messages.")
+        print(
+            f"Got: {counts['document-embeddings']} document embeddings messages."
+        )
 
     finally:
         socket.close()
@@ -103,9 +104,15 @@ def main():
             token=args.token,
         )
 
+    except CoreFetchError as e:
+
+        print(f"Error: {e}", flush=True)
+        sys.exit(1)
+
     except Exception as e:
 
         print("Exception:", e, flush=True)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
