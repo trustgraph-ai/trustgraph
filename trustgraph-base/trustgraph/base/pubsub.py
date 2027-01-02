@@ -23,6 +23,12 @@ DEFAULT_KAFKA_PROTOCOL = os.getenv("KAFKA_SECURITY_PROTOCOL", 'PLAINTEXT')
 DEFAULT_KAFKA_SASL_MECHANISM = os.getenv("KAFKA_SASL_MECHANISM", None)
 DEFAULT_KAFKA_SASL_USERNAME = os.getenv("KAFKA_SASL_USERNAME", None)
 DEFAULT_KAFKA_SASL_PASSWORD = os.getenv("KAFKA_SASL_PASSWORD", None)
+DEFAULT_KAFKA_SESSION_TIMEOUT_MS = int(
+    os.getenv("KAFKA_SESSION_TIMEOUT_MS", '10000')
+)
+DEFAULT_KAFKA_HEARTBEAT_INTERVAL_MS = int(
+    os.getenv("KAFKA_HEARTBEAT_INTERVAL_MS", '3000')
+)
 
 
 def get_async_pubsub(**config: Any) -> Any:
@@ -68,6 +74,13 @@ def get_async_pubsub(**config: Any) -> Any:
             ),
             sasl_password=config.get(
                 'kafka_sasl_password', DEFAULT_KAFKA_SASL_PASSWORD,
+            ),
+            session_timeout_ms=config.get(
+                'kafka_session_timeout_ms', DEFAULT_KAFKA_SESSION_TIMEOUT_MS,
+            ),
+            heartbeat_interval_ms=config.get(
+                'kafka_heartbeat_interval_ms',
+                DEFAULT_KAFKA_HEARTBEAT_INTERVAL_MS,
             ),
         )
     else:
@@ -187,4 +200,24 @@ def add_pubsub_args(parser: ArgumentParser, standalone: bool = False) -> None:
         '--kafka-sasl-password',
         default=DEFAULT_KAFKA_SASL_PASSWORD,
         help='Kafka SASL password',
+    )
+
+    parser.add_argument(
+        '--kafka-session-timeout-ms',
+        type=int,
+        default=DEFAULT_KAFKA_SESSION_TIMEOUT_MS,
+        help=(
+            'Kafka consumer session timeout in milliseconds '
+            f'(default: {DEFAULT_KAFKA_SESSION_TIMEOUT_MS})'
+        ),
+    )
+
+    parser.add_argument(
+        '--kafka-heartbeat-interval-ms',
+        type=int,
+        default=DEFAULT_KAFKA_HEARTBEAT_INTERVAL_MS,
+        help=(
+            'Kafka consumer heartbeat interval in milliseconds '
+            f'(default: {DEFAULT_KAFKA_HEARTBEAT_INTERVAL_MS})'
+        ),
     )
