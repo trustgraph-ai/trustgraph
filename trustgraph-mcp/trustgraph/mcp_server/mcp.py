@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from functools import partial
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.server import Context
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -630,30 +631,54 @@ class McpServer:
             "agent", request_data, flow_id, workspace=workspace,
         )
 
+        answer_chunks = []
         async for response in gen:
 
             logger.debug("Agent response: %s", response)
 
-            if ctx:
-                if "thought" in response:
+            message_type = response.get("message_type", "")
+            content = response.get("content", "")
+
+            # Raised as ToolError, the MCP SDK doesn't pass the message of
+            # any other exception on to the caller
+            if message_type == "error" or response.get("error"):
+                error = response.get("error") or {}
+                raise ToolError(
+                    error.get("message") or content or "Agent request failed"
+                )
+
+            if ctx and content:
+                if message_type == "thought":
                     await ctx.session.send_log_message(
                         level="info",
-                        data=f"Thinking: {response['thought']}",
+                        data=f"Thinking: {content}",
                         logger="notification_stream",
                         related_request_id=ctx.request_id,
                     )
 
-                if "observation" in response:
+                if message_type == "observation":
                     await ctx.session.send_log_message(
                         level="info",
-                        data=f"Observation: {response['observation']}",
+                        data=f"Observation: {content}",
                         logger="notification_stream",
                         related_request_id=ctx.request_id,
                     )
 
+            if message_type == "answer":
+                answer_chunks.append(content)
+
+            # Older response format
             if "answer" in response:
-                answer = response.get("answer", "")
-                return AgentResponse(answer=answer)
+                answer_chunks.append(response["answer"])
+                break
+
+            if response.get("end_of_dialog"):
+                break
+
+        if not answer_chunks:
+            raise ToolError("Agent finished without an answer")
+
+        return AgentResponse(answer="".join(answer_chunks))
 
     async def triples_query(
             self,
