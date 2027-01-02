@@ -16,6 +16,7 @@ import json
 import logging
 import math
 import re
+import ssl
 from typing import Dict, Any, Optional, List, Set
 
 from cassandra.cluster import Cluster
@@ -177,7 +178,8 @@ class Processor(FlowProcessor):
                     )
                     cluster = Cluster(
                         contact_points=self.cassandra_host,
-                        auth_provider=auth_provider
+                        auth_provider=auth_provider,
+                        ssl_context=ssl.create_default_context()
                     )
                 else:
                     cluster = Cluster(contact_points=self.cassandra_host)

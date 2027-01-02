@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import re
+import ssl
 from typing import Dict, Set, Optional, Any, List, Tuple
 
 from cassandra.cluster import Cluster
@@ -115,7 +116,8 @@ class Processor(CollectionConfigHandler, FlowProcessor):
                 )
                 self.cluster = Cluster(
                     contact_points=self.cassandra_host,
-                    auth_provider=auth_provider
+                    auth_provider=auth_provider,
+                    ssl_context=ssl.create_default_context()
                 )
             else:
                 self.cluster = Cluster(contact_points=self.cassandra_host)

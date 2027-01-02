@@ -6,12 +6,14 @@ and handle environment variables, CLI args, and backward compatibility.
 """
 
 import os
+import ssl
 import pytest
 from unittest.mock import Mock, patch, MagicMock
 
 from trustgraph.storage.triples.cassandra.write import Processor as TriplesWriter
 from trustgraph.storage.rows.cassandra.write import Processor as RowsWriter
 from trustgraph.query.triples.cassandra.service import Processor as TriplesQuery
+from trustgraph.query.rows.cassandra.service import Processor as RowsQuery
 from trustgraph.storage.knowledge.store import Processor as KgStore
 
 
@@ -158,6 +160,30 @@ class TestRowsWriterConfiguration:
             call_args = mock_cluster.call_args
             assert 'auth_provider' in call_args.kwargs
             assert call_args.kwargs['auth_provider'] == mock_auth_instance
+            assert isinstance(call_args.kwargs['ssl_context'], ssl.SSLContext)
+
+
+class TestRowsQueryConfiguration:
+    """Test Cassandra configuration in rows query processor."""
+
+    @pytest.mark.asyncio
+    @patch('trustgraph.query.rows.cassandra.service.Cluster')
+    async def test_tls_follows_credentials(self, mock_cluster):
+        """Test TLS is used with credentials, and only then."""
+        with patch.dict(os.environ, {}, clear=True):
+            processor = RowsQuery(
+                taskgroup=MagicMock(),
+                cassandra_username='query-user',
+                cassandra_password='query-pass'
+            )
+            await processor.connect_cassandra()
+            assert isinstance(
+                mock_cluster.call_args.kwargs['ssl_context'], ssl.SSLContext
+            )
+
+            processor = RowsQuery(taskgroup=MagicMock())
+            await processor.connect_cassandra()
+            assert 'ssl_context' not in mock_cluster.call_args.kwargs
 
 
 class TestTriplesQueryConfiguration:
