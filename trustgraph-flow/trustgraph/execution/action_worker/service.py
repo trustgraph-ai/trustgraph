@@ -38,13 +38,19 @@ from ... base.librarian_spec import LibrarianSpec
 
 from . handlers import BUILTIN_HANDLERS
 from . common import HandlerError
-from . invocation import Invocation
+from . invocation import DEFAULT_RAG_TIMEOUT, Invocation
 from . remote_handler import RemoteActionHandler
 
 logger = logging.getLogger(__name__)
 
 default_ident = "action"
 DEFAULT_IDLE_TIMEOUT = 90
+
+
+def _positive_timeout(name, value):
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return value
 
 
 class Processor(ActionService):
@@ -241,22 +247,15 @@ class Processor(ActionService):
             types=["remote-action"],
         )
 
-        idle_timeout = params.get(
-            "idle_timeout", DEFAULT_IDLE_TIMEOUT,
+        self._idle_timeout = _positive_timeout(
+            "idle_timeout", params.get("idle_timeout", DEFAULT_IDLE_TIMEOUT),
         )
-        if (
-            isinstance(idle_timeout, bool)
-            or not isinstance(idle_timeout, int)
-            or idle_timeout <= 0
-        ):
-            raise ValueError(
-                f"idle_timeout must be a positive integer, "
-                f"got {idle_timeout!r}"
-            )
+        self._rag_timeout = _positive_timeout(
+            "rag_timeout", params.get("rag_timeout", DEFAULT_RAG_TIMEOUT),
+        )
 
         self._invocations = {}
         self._timers = {}
-        self._idle_timeout = idle_timeout
         self._explain_text_limit = params.get(
             "explain_text_limit", 1000,
         )
@@ -418,6 +417,7 @@ class Processor(ActionService):
                     flow=flow,
                     parent_uri=request.parent_uri,
                     explain_text_limit=self._explain_text_limit,
+                    rag_timeout=self._rag_timeout,
                 )
 
                 self._invocations[key] = (invocation, handler)
@@ -563,6 +563,16 @@ class Processor(ActionService):
     @staticmethod
     def add_args(parser):
         ActionService.add_args(parser)
+
+        parser.add_argument(
+            '--rag-timeout',
+            type=int,
+            default=DEFAULT_RAG_TIMEOUT,
+            help=(
+                'Graph and document RAG request timeout in seconds '
+                f'(default: {DEFAULT_RAG_TIMEOUT})'
+            ),
+        )
 
         parser.add_argument(
             '--idle-timeout',

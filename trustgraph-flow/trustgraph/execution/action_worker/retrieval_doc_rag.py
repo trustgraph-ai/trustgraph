@@ -88,7 +88,7 @@ class DocumentRagQueryHandler(ActionHandler):
             fetch_limit=fetch_limit,
             explain_callback=on_explain,
             parent_uri=invocation.parent_uri,
-            timeout=300,
+            timeout=invocation.rag_timeout,
         )
 
         await invocation.send(

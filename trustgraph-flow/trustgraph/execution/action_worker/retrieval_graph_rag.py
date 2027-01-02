@@ -178,7 +178,7 @@ class GraphRagQueryHandler(ActionHandler):
             languages=languages or None,
             traversal_instructions=traversal_instructions,
             graph=graph,
-            timeout=300,
+            timeout=invocation.rag_timeout,
             chunk_callback=on_chunk,
             explain_callback=on_explain,
             parent_uri=invocation.parent_uri,
