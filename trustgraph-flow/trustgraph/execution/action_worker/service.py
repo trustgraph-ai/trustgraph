@@ -34,6 +34,7 @@ from ... base import (
     DocumentRagClientSpec,
     ToolClientSpec,
 )
+from ... base.librarian_spec import LibrarianSpec
 
 from . handlers import BUILTIN_HANDLERS
 from . common import HandlerError
@@ -225,6 +226,10 @@ class Processor(ActionService):
                 response_name="mcp-tool-response",
                 optional=Exception,
             )
+        )
+
+        self.register_specification(
+            LibrarianSpec()
         )
 
         self.handlers = dict(BUILTIN_HANDLERS)
