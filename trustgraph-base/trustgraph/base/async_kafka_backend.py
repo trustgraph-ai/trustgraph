@@ -44,6 +44,36 @@ REDELIVERY_DELAY = 1.0                          # seconds
 # that an outage doesn't pull the whole topic into memory
 MAX_WAITING_REDELIVERY = 10
 
+DEFAULT_SESSION_TIMEOUT_MS = 10000
+DEFAULT_HEARTBEAT_INTERVAL_MS = 3000
+
+
+def _validate_consumer_timeouts(session_timeout_ms, heartbeat_interval_ms):
+    if (
+        isinstance(session_timeout_ms, bool)
+        or not isinstance(session_timeout_ms, int)
+        or session_timeout_ms <= 0
+    ):
+        raise ValueError(
+            "session_timeout_ms must be a positive integer, "
+            f"got {session_timeout_ms!r}"
+        )
+    if (
+        isinstance(heartbeat_interval_ms, bool)
+        or not isinstance(heartbeat_interval_ms, int)
+        or heartbeat_interval_ms <= 0
+    ):
+        raise ValueError(
+            "heartbeat_interval_ms must be a positive integer, "
+            f"got {heartbeat_interval_ms!r}"
+        )
+    if heartbeat_interval_ms >= session_timeout_ms:
+        raise ValueError(
+            f"heartbeat_interval_ms ({heartbeat_interval_ms}) must be less "
+            f"than session_timeout_ms ({session_timeout_ms})"
+        )
+    return session_timeout_ms, heartbeat_interval_ms
+
 
 class AsyncKafkaMessage:
     """Wrapper for aiokafka messages to match Message protocol."""
@@ -232,12 +262,20 @@ class AsyncKafkaBackend:
         sasl_mechanism=None,
         sasl_username=None,
         sasl_password=None,
+        session_timeout_ms=DEFAULT_SESSION_TIMEOUT_MS,
+        heartbeat_interval_ms=DEFAULT_HEARTBEAT_INTERVAL_MS,
     ):
+        session_timeout_ms, heartbeat_interval_ms = _validate_consumer_timeouts(
+            session_timeout_ms, heartbeat_interval_ms,
+        )
+
         self._bootstrap_servers = bootstrap_servers
         self._security_protocol = security_protocol
         self._sasl_mechanism = sasl_mechanism
         self._sasl_username = sasl_username
         self._sasl_password = sasl_password
+        self.session_timeout_ms = session_timeout_ms
+        self.heartbeat_interval_ms = heartbeat_interval_ms
 
         self.max_consumer_concurrency = 1
 
@@ -341,8 +379,8 @@ class AsyncKafkaBackend:
             auto_offset_reset=auto_offset_reset,
             enable_auto_commit=False,
             max_partition_fetch_bytes=10485760,
-            session_timeout_ms=10000,
-            heartbeat_interval_ms=3000,
+            session_timeout_ms=self.session_timeout_ms,
+            heartbeat_interval_ms=self.heartbeat_interval_ms,
         )
         wrapped = AsyncKafkaConsumer(consumer, schema)
         consumer.subscribe([topic_name], listener=wrapped)
