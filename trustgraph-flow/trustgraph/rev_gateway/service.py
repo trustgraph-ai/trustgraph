@@ -74,13 +74,14 @@ class ReverseGateway:
         self.auth = IamAuth(**auth_kwargs)
 
         config_receiver_kwargs = {
-            "backend": self.backend,
             "auth": self.auth,
         }
         if "config_timeout" in config:
             config_receiver_kwargs["config_timeout"] = config["config_timeout"]
 
-        self.config_receiver = ConfigReceiver(**config_receiver_kwargs)
+        self.config_receiver = ConfigReceiver(
+            self.backend, **config_receiver_kwargs,
+        )
 
         self.dispatcher = MessageDispatcher(
             self.max_workers, self.config_receiver, self.backend,
