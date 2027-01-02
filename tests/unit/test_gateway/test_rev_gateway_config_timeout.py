@@ -29,40 +29,26 @@ def test_reverse_gateway_threads_config_timeout_into_config_receiver():
         assert custom_gw.config_receiver.config_timeout == 29
 
 
-def test_reverse_gateway_cli_parses_config_timeout(monkeypatch):
+@pytest.mark.parametrize("flags, expected", [
+    ([], 10),
+    (["--config-timeout", "41"], 41),
+])
+def test_reverse_gateway_cli_keeps_timeouts_independent(monkeypatch, flags, expected):
     from trustgraph.rev_gateway import service as rev_gateway_service
 
-    captured = {}
-
-    class FakeReverseGateway:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-            self.url = "ws://localhost:7650/out"
-            self.max_workers = 10
-
-        def run(self):
-            return None
-
-    monkeypatch.setattr(sys, "argv", ["reverse-gateway"])
-    with patch.object(rev_gateway_service, "setup_logging"), patch.object(
-        rev_gateway_service, "ReverseGateway", FakeReverseGateway
-    ), patch.object(rev_gateway_service.asyncio, "run"):
-        rev_gateway_service.run()
-
-    assert captured["config_timeout"] == 10
-
-    captured.clear()
     monkeypatch.setattr(
-        sys,
-        "argv",
-        ["reverse-gateway", "--config-timeout", "41"],
+        sys, "argv",
+        ["reverse-gateway", "--timeout", "90", "--iam-timeout", "15", *flags],
     )
-    with patch.object(rev_gateway_service, "setup_logging"), patch.object(
-        rev_gateway_service, "ReverseGateway", FakeReverseGateway
-    ), patch.object(rev_gateway_service.asyncio, "run"):
+    with patch.object(rev_gateway_service, "get_async_pubsub"), patch.object(
+        rev_gateway_service, "setup_logging"
+    ), patch.object(ReverseGateway, "run", autospec=True) as start:
         rev_gateway_service.run()
 
-    assert captured["config_timeout"] == 41
+    gateway = start.call_args.args[0]
+    assert gateway.config_receiver.config_timeout == expected
+    assert gateway.auth.iam_timeout == 15
+    assert gateway.dispatcher.dispatcher_manager.timeout == 90
 
 
 @pytest.mark.parametrize(
