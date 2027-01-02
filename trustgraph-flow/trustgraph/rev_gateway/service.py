@@ -73,11 +73,15 @@ class ReverseGateway:
 
         self.auth = IamAuth(**auth_kwargs)
 
-        receiver_kwargs = {"auth": self.auth}
+        config_receiver_kwargs = {
+            "auth": self.auth,
+        }
         if "config_timeout" in config:
-            receiver_kwargs["config_timeout"] = config["config_timeout"]
+            config_receiver_kwargs["config_timeout"] = config["config_timeout"]
 
-        self.config_receiver = ConfigReceiver(self.backend, **receiver_kwargs)
+        self.config_receiver = ConfigReceiver(
+            self.backend, **config_receiver_kwargs,
+        )
 
         self.dispatcher = MessageDispatcher(
             self.max_workers, self.config_receiver, self.backend,
@@ -224,22 +228,22 @@ def run():
     )
 
     parser.add_argument(
-        '--iam-timeout',
-        type=int,
-        default=default_iam_timeout,
-        help=(
-            'IAM request timeout in seconds '
-            f'(default: {default_iam_timeout})'
-        ),
-    )
-
-    parser.add_argument(
         '--config-timeout',
         type=int,
         default=default_config_timeout,
         help=(
             'Config receiver request timeout in seconds '
             f'(default: {default_config_timeout})'
+        ),
+    )
+
+    parser.add_argument(
+        '--iam-timeout',
+        type=int,
+        default=default_iam_timeout,
+        help=(
+            'IAM request timeout in seconds '
+            f'(default: {default_iam_timeout})'
         ),
     )
 

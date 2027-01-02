@@ -233,6 +233,57 @@ class AsyncLibrarianClient:
         )
         return base64.b64decode(content).decode("utf-8")
 
+    async def iter_document_chunks(self, document_id, timeout=None):
+        if self._stopped:
+            raise LibrarianClientStopped("Librarian client stopped")
+        timeout = self._timeout(timeout)
+        request_id = str(uuid.uuid4())
+
+        q = asyncio.Queue()
+        self._streams[request_id] = q
+
+        try:
+            await self._producer.send(
+                LibrarianRequest(
+                    operation="stream-document",
+                    document_id=document_id,
+                ),
+                properties={"id": request_id},
+            )
+
+            while True:
+                response = await asyncio.wait_for(
+                    q.get(), timeout=timeout,
+                )
+
+                if response is None:
+                    raise LibrarianClientStopped(
+                        "Librarian client stopped"
+                    )
+                if response.error:
+                    raise RuntimeError(
+                        f"Librarian error: {response.error.type}: "
+                        f"{response.error.message}"
+                    )
+
+                if response.content:
+                    if isinstance(response.content, bytes):
+                        yield base64.b64decode(response.content)
+                    else:
+                        yield base64.b64decode(
+                            response.content.encode("utf-8")
+                        )
+
+                if response.is_final:
+                    break
+
+        except asyncio.TimeoutError:
+            raise RuntimeError(
+                "Timeout waiting for librarian document stream"
+            )
+        finally:
+            self._streams.pop(request_id, None)
+
     async def fetch_document_texts(self, document_ids, timeout=None):
         """Return complete small texts by ID. Stream any missing IDs separately."""
         ids = validate_batch_document_ids(document_ids)

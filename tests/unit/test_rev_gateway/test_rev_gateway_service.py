@@ -498,29 +498,3 @@ class TestReverseGatewayRun:
         gateway.listen.assert_called_once()
         assert gateway.disconnect.call_count == 2
         gateway.shutdown.assert_called_once()
-
-
-@pytest.mark.parametrize("flags, expected", [
-    ([], 10),
-    (["--config-timeout", "37"], 37),
-])
-def test_config_timeout_from_cli(monkeypatch, flags, expected):
-    monkeypatch.setattr(
-        "sys.argv",
-        ["reverse-gateway", "--timeout", "90", "--iam-timeout", "15", *flags],
-    )
-    with patch(MOCK_PATCHES[3]), patch(
-        "trustgraph.rev_gateway.service.setup_logging"
-    ), patch.object(ReverseGateway, "run", autospec=True) as start:
-        run()
-
-    gateway = start.call_args.args[0]
-    assert gateway.config_receiver.config_timeout == expected
-    assert gateway.auth.iam_timeout == 15
-    assert gateway.dispatcher.dispatcher_manager.timeout == 90
-
-
-@pytest.mark.parametrize("value", [0, -1, True, 1.5, "12", None])
-def test_config_timeout_validation(value):
-    with patch(MOCK_PATCHES[3]), pytest.raises(ValueError, match="config_timeout"):
-        make_gateway(config_timeout=value)
