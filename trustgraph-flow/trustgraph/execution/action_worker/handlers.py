@@ -23,6 +23,8 @@ from . transform import (
     TabularRedactHandler,
 )
 
+from . structured_data import StructuredDataHandler
+
 from . synthesis import LlmSynthesisHandler
 
 from . system1 import (
@@ -79,4 +81,5 @@ BUILTIN_HANDLERS = {
     "text-completion": TextCompletionHandler(),
     "prompt": PromptHandler(),
     "image-to-text": ImageToTextHandler(),
+    "structured-data-parse": StructuredDataHandler(),
 }
