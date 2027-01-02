@@ -32,8 +32,8 @@ well-understood scaling properties.
 | `ensure_topic` | `AdminClient.create_topics()` (idempotent) |
 | Producer | `KafkaProducer` |
 | Consumer | `KafkaConsumer` in a consumer group |
-| Message acknowledge | Commit offset |
-| Message negative acknowledge | Seek back to message offset |
+| Message acknowledge | Commit up to the oldest unfinished message |
+| Message negative acknowledge | Redeliver from the consumer, without committing past it |
 
 ### Topic Naming
 
@@ -61,9 +61,9 @@ retention policy rather than durability:
 | `response` | Short (e.g. 300s) | 1 | RPC responses, shared (see below) |
 | `notify` | Short (e.g. 300s) | 1 | Broadcast signals |
 
-Single partition per topic preserves message ordering and makes
-offset-based acknowledgment equivalent to per-message ack. This matches
-the current `prefetch_count=1` model used across all backends.
+Single partition per topic preserves message ordering. A consumer may
+still hold several messages at once, so offset-based acknowledgment needs
+the tracking described under Acknowledgment.
 
 ### Producers
 
@@ -104,25 +104,37 @@ coordination).
 
 #### Acknowledge (Success)
 
-Commit the message's offset. With a single partition and sequential
-processing, this is equivalent to per-message ack:
+Kafka stores one position per partition, not one acknowledgement per
+message. `ReceiverPool` receives the next message before the previous one
+has finished, and runs several at once when concurrency is above 1, so
+messages can finish in any order. The consumer tracks unfinished messages
+and commits only up to the oldest of them:
 
 ```
-consumer.commit(offsets={partition: offset + 1})
+position = min(unfinished, default=last_received + 1)
+consumer.commit(offsets={partition: position})
 ```
 
 #### Negative Acknowledge (Failure / Retry)
 
-Kafka has no native nack-with-redelivery. On processing failure, seek
-the consumer back to the failed message's offset:
+Kafka has no native nack-with-redelivery. The failed message stays
+unfinished, which holds the committed position, and the consumer returns
+it again from `receive()` after `REDELIVERY_DELAY` (1 second). Other
+messages are received in the meantime, so one bad message doesn't block
+the topic. Once `MAX_WAITING_REDELIVERY` (10) failed messages are waiting,
+no new ones are taken until some are retried, which limits memory use
+during an outage.
 
-```
-consumer.seek(partition, offset)
-```
+Seeking back to the failed offset is not enough. A later message that is
+already in progress can then commit past the failed one, or fail and seek
+forward past it, and the failed message is lost.
 
-The message is redelivered on the next poll. This matches the current
-RabbitMQ `basic_nack(requeue=True)` behaviour: the message is retried
-by the same consumer.
+While a message keeps failing, the position does not advance. If the
+consumer restarts, messages finished after the failed one are delivered
+again.
+
+When a partition is revoked, its tracking is discarded. The next owner
+starts from the committed position.
 
 ### Topic Lifecycle
 
@@ -173,9 +185,9 @@ build. `kafka-python-ng` is pure Python, simpler to install.
    topics. Avoids expensive dynamic topic creation for every RPC
    exchange. Acceptable because response traffic is low-volume.
 
-2. **Seek-back for negative acknowledge** over not-committing or retry
-   topics. Provides immediate redelivery consistent with the RabbitMQ
-   nack behaviour.
+2. **Redelivery from the consumer for negative acknowledge** over seeking
+   back or retry topics. Gives per-message redelivery like the other
+   backends, without losing messages that are in progress.
 
 3. **Single partition per topic** to preserve ordering and simplify
    offset management. Parallelism comes from multiple topics and

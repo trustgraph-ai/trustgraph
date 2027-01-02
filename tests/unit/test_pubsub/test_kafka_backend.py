@@ -74,6 +74,7 @@ class TestAsyncKafkaBackend(unittest.IsolatedAsyncioTestCase):
         assert kwargs["auto_offset_reset"] == "earliest"
         consumer_instance.start.assert_awaited_once()
 
+    @patch("trustgraph.base.async_kafka_backend.REDELIVERY_DELAY", 0)
     @patch("trustgraph.base.async_kafka_backend.OffsetAndMetadata")
     @patch("trustgraph.base.async_kafka_backend.TopicPartition")
     async def test_acknowledge_and_negative_acknowledge_offsets(
@@ -82,11 +83,6 @@ class TestAsyncKafkaBackend(unittest.IsolatedAsyncioTestCase):
         mock_tp.side_effect = lambda t, p: (t, p)
         mock_om.side_effect = lambda o, m: (o, m)
 
-        raw_consumer = MagicMock()
-        raw_consumer.commit = AsyncMock()
-        raw_consumer.seek = MagicMock()
-
-        consumer = AsyncKafkaConsumer(raw_consumer, dict)
         raw_msg = SimpleNamespace(
             topic="tg.flow.input",
             partition=0,
@@ -94,12 +90,22 @@ class TestAsyncKafkaBackend(unittest.IsolatedAsyncioTestCase):
             value=b"{}",
             headers=[],
         )
-        wrapped = AsyncKafkaMessage(raw_msg, dict)
+        raw_consumer = MagicMock()
+        raw_consumer.commit = AsyncMock()
+        raw_consumer.seek = MagicMock()
+        raw_consumer.__anext__ = AsyncMock(return_value=raw_msg)
 
-        await consumer.acknowledge(wrapped)
+        consumer = AsyncKafkaConsumer(raw_consumer, dict)
+        received = await consumer.receive()
+
+        await consumer.negative_acknowledge(received)
+        raw_consumer.commit.assert_not_awaited()
+        raw_consumer.seek.assert_not_called()
+
+        redelivered = await consumer.receive()
+        assert redelivered is received
+
+        await consumer.acknowledge(redelivered)
         raw_consumer.commit.assert_awaited_once_with(
             {("tg.flow.input", 0): (42, "")}
         )
-
-        await consumer.negative_acknowledge(wrapped)
-        raw_consumer.seek.assert_called_once_with(("tg.flow.input", 0), 41)
