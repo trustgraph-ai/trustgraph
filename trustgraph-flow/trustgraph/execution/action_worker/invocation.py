@@ -7,18 +7,23 @@ from ... schema import ActionResponse
 logger = logging.getLogger(__name__)
 
 
+DEFAULT_RAG_TIMEOUT = 300
+
+
 class Invocation:
 
     def __init__(
         self, run_id, step_id, user_context,
         input_ports, output_ports, sender, flow,
         parent_uri="", explain_text_limit=1000,
+        rag_timeout=DEFAULT_RAG_TIMEOUT,
     ):
         self.run_id = run_id
         self.step_id = step_id
         self.user_context = user_context
         self.parent_uri = parent_uri
         self.explain_text_limit = explain_text_limit
+        self.rag_timeout = rag_timeout
         self.flow = flow
 
         self._input_ports = input_ports
