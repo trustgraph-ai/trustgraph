@@ -61,6 +61,10 @@ class Processor(DocumentDecoderBase):
 
     def decode_pages(self, blob, mime_type=None):
 
+        # Match the PDF and Tesseract decoders without echoing document bytes.
+        if not blob or b"%PDF-" not in blob[:1024]:
+            raise ValueError("Invalid PDF content: missing %PDF- header")
+
         pdfbuf = BytesIO(blob)
         pdf = PdfReader(pdfbuf)
 

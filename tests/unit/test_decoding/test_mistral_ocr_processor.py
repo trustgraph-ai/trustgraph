@@ -8,6 +8,7 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock, patch, Mock
 from unittest import IsolatedAsyncioTestCase
 from io import BytesIO
+from pypdf import PdfWriter
 
 from trustgraph.decoding.mistral_ocr.processor import Processor
 from trustgraph.schema import Document, TextDocument, Metadata, Triples
@@ -24,6 +25,65 @@ class MockAsyncProcessor:
 
 class TestMistralOcrProcessor(IsolatedAsyncioTestCase):
     """Test Mistral OCR processor functionality"""
+
+    def test_rejects_non_pdf_before_parsing_or_upload(self):
+        processor = Processor.__new__(Processor)
+        processor.mistral = MagicMock()
+        with patch("trustgraph.decoding.mistral_ocr.processor.PdfReader") as reader:
+            for blob in (b"", b'{"message": "not a PDF"}', b"x" * 1024 + b"%PDF-"):
+                with self.subTest(size=len(blob)):
+                    with self.assertRaisesRegex(ValueError, "missing %PDF- header"):
+                        list(processor.decode_pages(blob, "application/pdf"))
+            reader.assert_not_called()
+        processor.mistral.files.upload.assert_not_called()
+
+    async def test_bad_pdf_does_not_block_next_decode_request(self):
+        processor = Processor.__new__(Processor)
+        processor.unique_id = "test"
+        processor.mistral = MagicMock()
+        processor.mistral.ocr.process.return_value.pages = [
+            Mock(markdown="page text", images=[]),
+        ]
+
+        pdf = PdfWriter()
+        pdf.add_blank_page(width=72, height=72)
+        buf = BytesIO()
+        pdf.write(buf)
+        processor._fetch_from_librarian = AsyncMock(side_effect=[
+            (b"private document text", "application/pdf"),
+            (buf.getvalue(), "application/pdf"),
+        ])
+        flow = MagicMock()
+        flow.librarian.save_child_document = AsyncMock()
+        response = flow.return_value.send = AsyncMock()
+        msg = MagicMock()
+        msg.value.return_value.mode = "page"
+        msg.value.return_value.document_id = "bad"
+        msg.properties.return_value = {"id": "first"}
+
+        await processor.on_decode_request(msg, None, flow)
+
+        response.assert_awaited_once()
+        failure = response.await_args.args[0]
+        self.assertTrue(failure.end_of_stream)
+        self.assertEqual(failure.error.type, "document-decode-error")
+        self.assertIn("missing %PDF- header", failure.error.message)
+        self.assertNotIn("private document text", failure.error.message)
+        processor.mistral.files.upload.assert_not_called()
+        flow.librarian.save_child_document.assert_not_awaited()
+
+        response.reset_mock()
+        msg.value.return_value.document_id = "good"
+        msg.properties.return_value = {"id": "second"}
+        await processor.on_decode_request(msg, None, flow)
+
+        processor.mistral.files.upload.assert_called_once()
+        flow.librarian.save_child_document.assert_awaited_once()
+        page, end = response.await_args_list
+        self.assertEqual(page.args[0].page, 1)
+        self.assertEqual(page.kwargs["properties"], {"id": "second"})
+        self.assertTrue(end.args[0].end_of_stream)
+        self.assertIsNone(end.args[0].error)
 
     @patch('trustgraph.decoding.mistral_ocr.processor.Mistral')
     @patch('trustgraph.base.async_processor.AsyncProcessor', MockAsyncProcessor)
@@ -107,7 +167,7 @@ class TestMistralOcrProcessor(IsolatedAsyncioTestCase):
                 mock_pdf_writer_class.return_value = mock_pdf_writer
 
                 processor = Processor(**config)
-                result = list(processor.decode_pages(b"fake pdf content"))
+                result = list(processor.decode_pages(b"%PDF-1.7\nfake pdf content"))
 
         # Returns list of (markdown, page_num, section_type) tuples
         assert len(result) == 2
@@ -152,7 +212,7 @@ class TestMistralOcrProcessor(IsolatedAsyncioTestCase):
         with patch('trustgraph.decoding.mistral_ocr.processor.PdfReader', return_value=mock_pdf_reader):
             with patch('trustgraph.decoding.mistral_ocr.processor.PdfWriter'):
                 with pytest.raises(RuntimeError, match="OCR API error"):
-                    list(processor.decode_pages(b"fake pdf content"))
+                    list(processor.decode_pages(b"%PDF-1.7\nfake pdf content"))
 
         mock_mistral.files.delete.assert_called_once_with(file_id="file-err")
 
