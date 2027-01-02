@@ -6,6 +6,7 @@ from .. exceptions import RequestError
 from .. tables.library import (
     CHUNK_BODY_REPLICA_IO_TIMEOUT, LibraryTableStore, object_id_as_uuid,
     validate_chunk_body_replica_buckets,
+    validate_chunk_body_replica_io_timeout,
 )
 from . blob_store import BlobStore
 import asyncio
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 # Default chunk size for multipart uploads
 DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024  # 2MB default
 LIBRARIAN_BATCH_MAX_IN_FLIGHT_READS = 4
+_UNSET = object()
 
 
 def _received_bytes(session):
@@ -46,11 +48,18 @@ class Librarian:
             min_chunk_size=1,  # Default: no minimum (for Garage)
             replication_factor=1,
             chunk_body_replica_buckets=0,
+            chunk_body_replica_io_timeout=_UNSET,
     ):
 
         self.chunk_body_replica_buckets = validate_chunk_body_replica_buckets(
             chunk_body_replica_buckets
         )
+        if chunk_body_replica_io_timeout is _UNSET:
+            self._chunk_body_replica_io_timeout = None
+        else:
+            self._chunk_body_replica_io_timeout = validate_chunk_body_replica_io_timeout(
+                chunk_body_replica_io_timeout
+            )
 
         self.blob_store = BlobStore(
             object_store_endpoint, object_store_access_key, object_store_secret_key, bucket_name,
@@ -61,6 +70,7 @@ class Librarian:
             cassandra_host, cassandra_username, cassandra_password, keyspace,
             replication_factor=replication_factor,
             chunk_body_replica_buckets=self.chunk_body_replica_buckets,
+            chunk_body_replica_io_timeout=self.chunk_body_replica_io_timeout,
         )
 
         self.load_document = load_document
@@ -71,6 +81,19 @@ class Librarian:
 
     def _chunk_body_replicas_enabled(self):
         return getattr(self, "chunk_body_replica_buckets", 0) > 0
+
+    @property
+    def chunk_body_replica_io_timeout(self):
+        configured = getattr(self, "_chunk_body_replica_io_timeout", None)
+        if configured is None:
+            return CHUNK_BODY_REPLICA_IO_TIMEOUT
+        return configured
+
+    @chunk_body_replica_io_timeout.setter
+    def chunk_body_replica_io_timeout(self, value):
+        self._chunk_body_replica_io_timeout = validate_chunk_body_replica_io_timeout(
+            value
+        )
 
     async def _write_chunk_body_replica(
             self, workspace, object_id, body, document_metadata
@@ -155,7 +178,7 @@ class Librarian:
 
         # Charge only optional I/O to one budget shared by the entire cascade.
         replicas_enabled = self._chunk_body_replicas_enabled()
-        remaining = CHUNK_BODY_REPLICA_IO_TIMEOUT
+        remaining = self.chunk_body_replica_io_timeout
         loop = asyncio.get_running_loop()
 
         async def remove_replica(object_id):

@@ -28,6 +28,7 @@ import ssl
 
 import uuid
 import time
+import math
 import asyncio
 import logging
 
@@ -37,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 LIBRARY_CHUNK_BODY_REPLICA_MAX_IN_FLIGHT_READS = 4
 CHUNK_BODY_REPLICA_IO_TIMEOUT = 1.0
+_UNSET = object()
 
 
 def validate_chunk_body_replica_buckets(value):
@@ -44,6 +46,20 @@ def validate_chunk_body_replica_buckets(value):
     if type(value) is not int or not 0 <= value <= 2 ** 31:
         raise ValueError("chunk_body_replica_buckets must be an integer from 0 to 2147483648")
     return value
+
+
+def validate_chunk_body_replica_io_timeout(value):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(
+            "chunk_body_replica_io_timeout must be a positive finite number, "
+            f"got {value!r}"
+        )
+    return float(value)
 
 
 def object_id_as_uuid(value):
@@ -63,6 +79,7 @@ class LibraryTableStore:
             self,
             cassandra_host, cassandra_username, cassandra_password, keyspace,
             replication_factor=1, chunk_body_replica_buckets=0,
+            chunk_body_replica_io_timeout=_UNSET,
     ):
 
         self.keyspace = keyspace
@@ -70,6 +87,12 @@ class LibraryTableStore:
         self.chunk_body_replica_buckets = validate_chunk_body_replica_buckets(
             chunk_body_replica_buckets
         )
+        if chunk_body_replica_io_timeout is _UNSET:
+            self._chunk_body_replica_io_timeout = None
+        else:
+            self._chunk_body_replica_io_timeout = validate_chunk_body_replica_io_timeout(
+                chunk_body_replica_io_timeout
+            )
         self.chunk_body_replica_read_budget = asyncio.Semaphore(
             LIBRARY_CHUNK_BODY_REPLICA_MAX_IN_FLIGHT_READS
         )
@@ -616,6 +639,19 @@ class LibraryTableStore:
 
         return {row[0]: row[1] for row in rows}
 
+    @property
+    def chunk_body_replica_io_timeout(self):
+        configured = getattr(self, "_chunk_body_replica_io_timeout", None)
+        if configured is None:
+            return CHUNK_BODY_REPLICA_IO_TIMEOUT
+        return configured
+
+    @chunk_body_replica_io_timeout.setter
+    def chunk_body_replica_io_timeout(self, value):
+        self._chunk_body_replica_io_timeout = validate_chunk_body_replica_io_timeout(
+            value
+        )
+
     async def add_chunk_body_replica(self, workspace, object_id, body):
         if not self._chunk_body_replicas_enabled():
             return False
@@ -637,7 +673,7 @@ class LibraryTableStore:
                     bytes(body),
                 ),
             ),
-            timeout=CHUNK_BODY_REPLICA_IO_TIMEOUT,
+            timeout=self.chunk_body_replica_io_timeout,
         )
         return True
 
@@ -655,7 +691,7 @@ class LibraryTableStore:
         results = {}
         bucket_iter = iter(buckets.items())
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + CHUNK_BODY_REPLICA_IO_TIMEOUT
+        deadline = loop.time() + self.chunk_body_replica_io_timeout
 
         async def read_worker():
             for bucket, ids in bucket_iter:

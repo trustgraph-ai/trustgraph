@@ -33,7 +33,11 @@ from .. provenance import (
     document_uri, document_triples, get_vocabulary_triples,
 )
 
-from .. tables.library import validate_chunk_body_replica_buckets
+from .. tables.library import (
+    CHUNK_BODY_REPLICA_IO_TIMEOUT,
+    validate_chunk_body_replica_buckets,
+    validate_chunk_body_replica_io_timeout,
+)
 
 from . librarian import Librarian
 from . collection_manager import CollectionManager
@@ -78,6 +82,10 @@ def parse_replica_buckets(value):
     return validate_chunk_body_replica_buckets(int(value))
 
 
+def parse_replica_io_timeout(value):
+    return validate_chunk_body_replica_io_timeout(float(value))
+
+
 class Processor(WorkspaceProcessor):
 
     def __init__(self, **params):
@@ -86,6 +94,12 @@ class Processor(WorkspaceProcessor):
 
         chunk_body_replica_buckets = validate_chunk_body_replica_buckets(
             params.get("chunk_body_replica_buckets", 0)
+        )
+        chunk_body_replica_io_timeout = validate_chunk_body_replica_io_timeout(
+            params.get(
+                "chunk_body_replica_io_timeout",
+                CHUNK_BODY_REPLICA_IO_TIMEOUT,
+            )
         )
 
         self.librarian_request_queue_base = params.get(
@@ -196,6 +210,7 @@ class Processor(WorkspaceProcessor):
             object_store_region = object_store_region,
             min_chunk_size = min_chunk_size,
             chunk_body_replica_buckets = chunk_body_replica_buckets,
+            chunk_body_replica_io_timeout = chunk_body_replica_io_timeout,
         )
 
         # CollectionManager and config client are created in start()
@@ -717,6 +732,16 @@ class Processor(WorkspaceProcessor):
             '0 disables replicas (default). Copies are plaintext. '
             'Failed or skipped deletes, disabling replicas or changing '
             'the bucket count may require manual cleanup.',
+        )
+
+        parser.add_argument(
+            '--chunk-body-replica-io-timeout',
+            type=parse_replica_io_timeout,
+            default=CHUNK_BODY_REPLICA_IO_TIMEOUT,
+            help=(
+                'Cassandra chunk body replica I/O timeout in seconds '
+                f'(default: {CHUNK_BODY_REPLICA_IO_TIMEOUT})'
+            ),
         )
 
         add_cassandra_args(parser)
