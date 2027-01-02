@@ -3,6 +3,7 @@ Gets a schema configuration by key, displaying fields in a table
 """
 
 import argparse
+import sys
 import json
 import os
 
@@ -116,7 +117,8 @@ def main():
         )
 
     except Exception as e:
-        print("Exception:", e, flush=True)
+        print("Exception:", e, file=sys.stderr, flush=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

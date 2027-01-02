@@ -359,13 +359,18 @@ class TestErrorHandling:
 
     @patch('trustgraph.cli.get_config_item.Api')
     def test_get_handles_api_exception(self, mock_api_class, capsys):
-        """Test that get command handles API exceptions."""
+        """A get that failed says so on stderr and exits 1.
+
+        A script that reads a config item has to be able to tell a lookup that
+        failed from one that found nothing.
+        """
         mock_api_class.side_effect = Exception("API connection failed")
-        
-        get_main_with_args(['--type', 'prompt', '--key', 'test'])
-        
+
+        exit_info = get_main_with_args(['--type', 'prompt', '--key', 'test'])
+
+        assert exit_info is not None and exit_info.code == 1
         captured = capsys.readouterr()
-        assert "Exception: API connection failed" in captured.out
+        assert "Exception: API connection failed" in captured.err
 
     @patch('trustgraph.cli.put_config_item.Api')
     def test_put_handles_api_exception(self, mock_api_class, capsys):
@@ -448,13 +453,18 @@ def list_main_with_args(args):
             pass
 
 def get_main_with_args(args):
-    """Helper to test get_main with custom arguments."""
+    """Helper to test get_main with custom arguments.
+
+    Returns the ``SystemExit`` the command raised, if any, so a test can read
+    the exit code it answered with.
+    """
     test_args = ['tg-get-config-item'] + args
     with patch('sys.argv', test_args):
         try:
             get_main()
-        except SystemExit:
-            pass
+        except SystemExit as exc:
+            return exc
+    return None
 
 def put_main_with_args(args):
     """Helper to test put_main with custom arguments."""
